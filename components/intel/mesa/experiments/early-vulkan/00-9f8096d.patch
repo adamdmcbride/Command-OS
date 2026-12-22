@@ -1,0 +1,17 @@
+diff --git a/src/intel/common/intel_l3_config.c b/src/intel/common/intel_l3_config.c
+index 0b06681719832052b5e0cccce1e18d4a6d454872..d13399aeeceb5199685c364ffec476f9e994b5b2 100644
+--- a/src/intel/common/intel_l3_config.c
++++ b/src/intel/common/intel_l3_config.c
+@@ -291,7 +291,11 @@ intel_get_default_l3_weights(const struct intel_device_info *devinfo,
+    if (devinfo->ver >= 8) {
+       w.w[INTEL_L3P_ALL] = 1.0;
+    } else {
+-      w.w[INTEL_L3P_DC] = needs_dc ? 0.1 : 0;
++      /* Haswell compute and ray traversal are bound by data-port reads.
++       * A 0.1 weight selects 4 DC ways out of 64; an equal weight selects
++       * the 16 DC / 16 RO split, measured faster on the Iris 5100.
++       */
++      w.w[INTEL_L3P_DC] = needs_dc ? (devinfo->platform == INTEL_PLATFORM_HSW ? 1.0 : 0.1) : 0;
+       w.w[INTEL_L3P_RO] = devinfo->platform == INTEL_PLATFORM_BYT ? 0.5 : 1.0;
+    }
+ 

@@ -1,0 +1,11 @@
+[Unit]
+Description=Put the %i desktop on the Pi's screen
+# Command Modes, command-play and Steam ask for kde, omarchy, gaming, play or back.
+# The polkit rule lets the desktop account start only these five.
+ConditionPathExists=/usr/local/lib/command-os/switch-desktop
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/command-os/switch-desktop %i
+# gaming and play wait up to 30 s for the screen, then return on their own.
+TimeoutStartSec=180

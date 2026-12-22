@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Steam Gaming Mode
+Comment=Open Steam Big Picture in Gamescope. Exit Steam to return to KDE.
+Exec=/home/steamos/.local/share/command-gaming-mode/command-gaming-mode
+TryExec=/home/steamos/.local/share/command-gaming-mode/command-gaming-mode
+Terminal=false
+Icon=steam
+Categories=Game;
+OnlyShowIn=KDE;
+DBusActivatable=false
+StartupNotify=false

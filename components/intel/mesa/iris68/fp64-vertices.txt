@@ -1,0 +1,6 @@
+dEQP-VK.ray_query.acceleration_structures.format.traditional_structures.chit_shader.gpu_built.r64g64_sfloat.padded.index_none
+dEQP-VK.ray_query.acceleration_structures.format.traditional_structures.chit_shader.gpu_built.r64g64_sfloat.nopadding.index_none
+dEQP-VK.ray_query.acceleration_structures.format.traditional_structures.chit_shader.gpu_built.r64g64b64_sfloat.padded.index_none
+dEQP-VK.ray_query.acceleration_structures.format.traditional_structures.chit_shader.gpu_built.r64g64b64_sfloat.nopadding.index_none
+dEQP-VK.ray_query.acceleration_structures.format.traditional_structures.chit_shader.gpu_built.r64g64b64a64_sfloat.padded.index_none
+dEQP-VK.ray_query.acceleration_structures.format.traditional_structures.chit_shader.gpu_built.r64g64b64a64_sfloat.nopadding.index_none

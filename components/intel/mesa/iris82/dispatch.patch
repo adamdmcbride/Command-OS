@@ -1,0 +1,226 @@
+diff --git a/src/intel/vulkan_hasvk/anv_command_nir.cpp b/src/intel/vulkan_hasvk/anv_command_nir.cpp
+index 4375d51..99dff96 100644
+--- a/src/intel/vulkan_hasvk/anv_command_nir.cpp
++++ b/src/intel/vulkan_hasvk/anv_command_nir.cpp
+@@ -357,3 +357,4 @@ anv_command_narrow_push(nir_builder *b, nir_intrinsic_instr *op,
+    return nir_vec(b, items, op->def.num_components);
+ }
+ #include "anv_hsw_grid_nir.hpp"
++#include "anv_hsw_dispatch_impl.hpp"
+diff --git a/src/intel/vulkan_hasvk/anv_hsw_dispatch.hpp b/src/intel/vulkan_hasvk/anv_hsw_dispatch.hpp
+new file mode 100644
+index 0000000..f2f4322
+--- /dev/null
++++ b/src/intel/vulkan_hasvk/anv_hsw_dispatch.hpp
+@@ -0,0 +1,30 @@
++// SPDX-License-Identifier: MIT
++#pragma once
++#include "anv_hsw_windows.hpp"
++#include <vulkan/vulkan.h>
++namespace hsw {
++// Private HasVK ABI, synchronous. The caller owns an idle resettable primary
++// command buffer, its queue, the shader and the TLAS through return. Providers
++// must be independent, non-reentrant and must not throw across this boundary.
++struct Dispatch {
++   PFN_vkGetInstanceProcAddr proc;
++   VkInstance instance;
++   VkPhysicalDevice gpu;
++   VkDevice device;
++   VkQueue queue;
++   VkCommandBuffer cmd;
++   VkAccelerationStructureKHR top;
++   VkShaderModule module;
++   Logical input, output;
++   uint64_t src, dst, items;
++   size_t budget;
++   uint32_t lanes;
++};
++struct Report {
++   uint64_t completed=0;
++   uint32_t submissions=0;
++   size_t peak=0;
++   uint32_t limit=0;
++};
++using Run = VkResult (*)(const Dispatch *,Report *);
++} // namespace hsw
+diff --git a/src/intel/vulkan_hasvk/anv_hsw_dispatch_impl.hpp b/src/intel/vulkan_hasvk/anv_hsw_dispatch_impl.hpp
+new file mode 100644
+index 0000000..e8f707b
+--- /dev/null
++++ b/src/intel/vulkan_hasvk/anv_hsw_dispatch_impl.hpp
+@@ -0,0 +1,163 @@
++// SPDX-License-Identifier: MIT
++#pragma once
++#include "anv_hsw_dispatch.hpp"
++#include <cstring>
++// Dispatch through the application's loader. No libvulkan dependency for
++// the ICD, no private casts of loader handles and no shared dispatch state.
++#define HSW_INSTANCE(X) X(GetDeviceProcAddr) X(GetPhysicalDeviceProperties2) \
++   X(GetPhysicalDeviceExternalBufferProperties) X(GetPhysicalDeviceMemoryProperties)
++#define HSW_DEVICE(X) X(CreateBuffer) X(DestroyBuffer) X(AllocateMemory) X(FreeMemory) \
++   X(BindBufferMemory) X(GetBufferMemoryRequirements) X(CreateFence) X(DestroyFence) \
++   X(QueueSubmit) X(ResetFences) X(WaitForFences) X(DeviceWaitIdle) \
++   X(CreateDescriptorSetLayout) X(DestroyDescriptorSetLayout) X(CreateDescriptorPool) \
++   X(DestroyDescriptorPool) X(AllocateDescriptorSets) X(UpdateDescriptorSets) \
++   X(CreatePipelineLayout) X(DestroyPipelineLayout) X(CreateComputePipelines) \
++   X(DestroyPipeline) X(ResetCommandBuffer) X(BeginCommandBuffer) X(EndCommandBuffer) \
++   X(CmdBindPipeline) X(CmdBindDescriptorSets) X(CmdDispatch) X(CmdPipelineBarrier)
++namespace hsw {
++#define SLOT(n) static thread_local PFN_vk##n vk##n;
++HSW_INSTANCE(SLOT)
++HSW_DEVICE(SLOT)
++#undef SLOT
++static thread_local bool dispatching;
++static bool load_api(const Dispatch &j) {
++#define INSTANCE(n) vk##n=reinterpret_cast<PFN_vk##n>(j.proc(j.instance,"vk" #n)); if (!vk##n) return false;
++   HSW_INSTANCE(INSTANCE)
++#undef INSTANCE
++#define DEVICE(n) vk##n=reinterpret_cast<PFN_vk##n>(vkGetDeviceProcAddr(j.device,"vk" #n)); if (!vk##n) return false;
++   HSW_DEVICE(DEVICE)
++#undef DEVICE
++   return true;
++}
++#undef HSW_INSTANCE
++#undef HSW_DEVICE
++} // namespace hsw
++#include "anv_hsw_residency.hpp"
++
++namespace hsw {
++#define HSW_TRY(call) do { VkResult r_=(call); if (r_!=VK_SUCCESS) return r_; } while (0)
++struct Job {
++   const Dispatch &j;
++   Report &report;
++   Proof proof;
++   VkPipeline pipe{};
++   VkPipelineLayout layout{};
++   VkDescriptorSetLayout bindings{};
++   VkDescriptorPool pool{};
++   VkDescriptorSet set{};
++
++   ~Job() {
++      if (pipe) vkDestroyPipeline(j.device,pipe,nullptr);
++      if (layout) vkDestroyPipelineLayout(j.device,layout,nullptr);
++      if (pool) vkDestroyDescriptorPool(j.device,pool,nullptr);
++      if (bindings) vkDestroyDescriptorSetLayout(j.device,bindings,nullptr);
++   }
++   VkResult prepare() {
++      constexpr auto accel=VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
++      constexpr auto storage=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
++      constexpr auto cs=VK_SHADER_STAGE_COMPUTE_BIT;
++      VkDescriptorSetLayoutBinding slots[]={{0,accel,1,cs,nullptr},
++                                             {1,storage,1,cs,nullptr},{2,storage,1,cs,nullptr}};
++      VkDescriptorSetLayoutCreateInfo desc{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,nullptr,0,3,slots};
++      HSW_TRY(vkCreateDescriptorSetLayout(j.device,&desc,nullptr,&bindings));
++      VkDescriptorPoolSize sizes[]={{accel,1},{storage,2}};
++      VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,nullptr,0,1,2,sizes};
++      HSW_TRY(vkCreateDescriptorPool(j.device,&pi,nullptr,&pool));
++      VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,nullptr,pool,1,&bindings};
++      HSW_TRY(vkAllocateDescriptorSets(j.device,&ai,&set));
++      VkPipelineLayoutCreateInfo li{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,nullptr,0,1,&bindings};
++      HSW_TRY(vkCreatePipelineLayout(j.device,&li,nullptr,&layout));
++      VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
++      ci.stage={VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,nullptr,0,cs,j.module,"main",nullptr};
++      ci.layout=layout;
++      capture=&proof;
++      VkResult r=vkCreateComputePipelines(j.device,VK_NULL_HANDLE,1,&ci,nullptr,&pipe);
++      capture=nullptr;
++      if (r!=VK_SUCCESS) return r;
++      if (!proof.limit || !proof.local || j.items>proof.limit || j.lanes%proof.local)
++         return VK_ERROR_FEATURE_NOT_PRESENT;
++      report.limit=proof.limit;
++      return VK_SUCCESS;
++   }
++   VkResult execute(ResidentSet<2> &pages, const Windows &plan, const Window &s) {
++      HSW_TRY(pages.pin(0,0,plan.inBytes));
++      HSW_TRY(pages.pin(1,0,plan.outBytes));
++      if (pages.used()>j.budget) return VK_ERROR_OUT_OF_DEVICE_MEMORY;
++      report.peak=std::max(report.peak,pages.used());
++      if (!j.input.get(s.source,pages.host(0),s.read)) return VK_ERROR_UNKNOWN;
++      auto *dst=static_cast<unsigned char*>(pages.host(1));
++      std::memset(dst,0xff,plan.outBytes);
++      HSW_TRY(vkResetCommandBuffer(j.cmd,0));
++      VkDescriptorBufferInfo in{pages.buffer(0),0,s.read};
++      VkDescriptorBufferInfo out{pages.buffer(1),0,s.write};
++      VkWriteDescriptorSetAccelerationStructureKHR acc{
++         VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR,nullptr,1,&j.top};
++      VkWriteDescriptorSet updates[]={
++         {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,&acc,set,0,0,1,VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR},
++         {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,nullptr,set,1,0,1,VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,nullptr,&in},
++         {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,nullptr,set,2,0,1,VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,nullptr,&out}};
++      vkUpdateDescriptorSets(j.device,3,updates,0,nullptr);
++      VkCommandBufferBeginInfo start{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,nullptr,
++                                     VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
++      HSW_TRY(vkBeginCommandBuffer(j.cmd,&start));
++      vkCmdBindPipeline(j.cmd,VK_PIPELINE_BIND_POINT_COMPUTE,pipe);
++      vkCmdBindDescriptorSets(j.cmd,VK_PIPELINE_BIND_POINT_COMPUTE,layout,0,1,&set,0,nullptr);
++      vkCmdDispatch(j.cmd,j.lanes/proof.local,1,1);
++      VkMemoryBarrier visible{VK_STRUCTURE_TYPE_MEMORY_BARRIER,nullptr,
++                              VK_ACCESS_SHADER_WRITE_BIT,VK_ACCESS_HOST_READ_BIT};
++      vkCmdPipelineBarrier(j.cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_HOST_BIT,
++                           0,1,&visible,0,nullptr,0,nullptr);
++      HSW_TRY(vkEndCommandBuffer(j.cmd));
++      HSW_TRY(pages.submit(j.queue,j.cmd));
++      ++report.submissions;
++      HSW_TRY(pages.wait(15000000000ull));
++      for (size_t n=s.write;n<plan.outBytes;n++)
++         if (dst[n]!=0xff) return VK_ERROR_UNKNOWN;
++      if (!j.output.put(s.dest,dst,s.write)) return VK_ERROR_UNKNOWN;
++      report.completed+=s.count;
++      if (pages.evict(1) || pages.evict(0) || pages.used()) return VK_ERROR_MEMORY_MAP_FAILED;
++      return VK_SUCCESS;
++   }
++   VkResult dispatch() {
++      VkPhysicalDeviceExternalMemoryHostPropertiesEXT host{
++         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_MEMORY_HOST_PROPERTIES_EXT};
++      VkPhysicalDeviceProperties2 props{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,&host};
++      vkGetPhysicalDeviceProperties2(j.gpu,&props);
++      const auto &limits=props.properties.limits;
++      long page=sysconf(_SC_PAGESIZE);
++      if (page<=0 || !host.minImportedHostPointerAlignment ||
++          host.minImportedHostPointerAlignment>SIZE_MAX) return VK_ERROR_FEATURE_NOT_PRESENT;
++      Windows plan;
++      const size_t alignment=std::max(size_t(page),size_t(host.minImportedHostPointerAlignment));
++      if (!plan.plan(j.input,j.output,j.src,j.dst,j.items,j.lanes,16,4,
++                     limits.maxStorageBufferRange,j.budget,alignment))
++         return VK_ERROR_INITIALIZATION_FAILED;
++      HSW_TRY(prepare());
++      if (j.lanes/proof.local>limits.maxComputeWorkGroupCount[0]) return VK_ERROR_FEATURE_NOT_PRESENT;
++      // Two reusable scratch buffers, independent of logical backing length.
++      ResidentSet<2> pages(j.gpu,j.device,j.budget);
++      if (pages.open(0,plan.inBytes,plan.inBytes) || pages.open(1,plan.outBytes,plan.outBytes))
++         return VK_ERROR_OUT_OF_HOST_MEMORY;
++      Window s{};
++      while (plan.slice(report.completed,s))
++         HSW_TRY(execute(pages,plan,s));
++      return report.completed==j.items ? VK_SUCCESS : VK_ERROR_UNKNOWN;
++   }
++};
++#undef HSW_TRY
++
++extern "C" __attribute__((visibility("default"))) VkResult
++hasvkDispatch82(const Dispatch *j, Report *out) {
++   if (!out) return VK_ERROR_INITIALIZATION_FAILED;
++   *out={};
++   if (!j || !j->proc || !j->instance || !j->gpu || !j->device ||
++       !j->module || !j->lanes || dispatching || capture ||
++       anv_hsw_grid_lanes()) return VK_ERROR_INITIALIZATION_FAILED;
++   struct Scope { Scope(){dispatching=true;} ~Scope(){dispatching=false;} } scope;
++   if (!load_api(*j)) return VK_ERROR_EXTENSION_NOT_PRESENT;
++   Job job{*j,*out,{j->lanes}};
++   if (!j->queue && !j->cmd && !j->top && !j->items) return job.prepare();
++   if (!j->queue || !j->cmd || !j->top) return VK_ERROR_INITIALIZATION_FAILED;
++   return job.dispatch();
++}
++} // namespace hsw
+diff --git a/src/vulkan/vulkan.sym b/src/vulkan/vulkan.sym
+index c85a22e..1c4ddb6 100644
+--- a/src/vulkan/vulkan.sym
++++ b/src/vulkan/vulkan.sym
+@@ -1,6 +1,7 @@
+ {
+ 	global:
+ 		vk_icdGetInstanceProcAddr;
++        hasvkDispatch82;
+ 		vk_icdGetPhysicalDeviceProcAddr;
+ 		vk_icdNegotiateLoaderICDInterfaceVersion;
+ 

@@ -1,0 +1,203 @@
+--- a/points.cpp
++++ b/points.cpp
+@@ -57,41 +57,49 @@
+     TEST(glGetError()==GL_NO_ERROR);
+ }
+
+-static GLuint program(const std::string &ver,bool gs) {
++static GLuint program(const std::string &ver,bool controlWrites) {
+     GLuint p=glCreateProgram();
+     const std::string block=R"(
+         layout(std430,binding=0) buffer Sink { highp uint word[]; };
+         uniform highp uint tag;
+     )";
+-    attach(p,GL_VERTEX_SHADER,ver+block+R"(
+-        flat out highp uint value;
+-        void main() {
+-            int i=gl_VertexID;
+-            gl_Position=vec4(i==1?3.:-1.,i==2?3.:-1.,0.,1.);
+-            value=tag;
+-            atomicAdd(word[8+i],1u);
+-            word[16+i]=tag+uint(i);
+-        }
++    attach(p,GL_VERTEX_SHADER,ver+R"(
++        void main(){ gl_Position=vec4(0.,0.,0.,1.); }
+     )");
+-    if(gs) attach(p,GL_GEOMETRY_SHADER,ver+block+R"(
+-        layout(triangles) in;
+-        layout(triangle_strip,max_vertices=3) out;
+-        flat in highp uint value[];
+-        flat out highp uint nextValue;
++    attach(p,GL_TESS_CONTROL_SHADER,ver+(controlWrites?"#define WRITE_CONTROL\n":"")+block+R"(
++        layout(vertices=1) out;
++        patch out highp uint controlTag;
+         void main(){
++            gl_out[gl_InvocationID].gl_Position=gl_in[0].gl_Position;
++            gl_TessLevelOuter[0]=1.; gl_TessLevelOuter[1]=1.;
++            gl_TessLevelOuter[2]=1.; gl_TessLevelInner[0]=1.;
++#ifdef WRITE_CONTROL
+             atomicAdd(word[11],1u);
+             word[19]=tag+3u;
+-            for(int i=0;i<3;i++){
+-                gl_Position=gl_in[i].gl_Position;
+-                nextValue=value[i]+1u;
+-                EmitVertex();
+-            }
+-            EndPrimitive();
++            controlTag=tag+1u;
++#else
++            controlTag=tag;
++#endif
+         }
+     )");
+-    attach(p,GL_FRAGMENT_SHADER,ver+(gs?"flat in highp uint nextValue;\n":"flat in highp uint value;\n")+
+-        "layout(location=0) out highp uvec4 color;void main(){color=uvec4("+
+-        (gs?"nextValue":"value")+",33,71,255);}\n");
++    attach(p,GL_TESS_EVALUATION_SHADER,ver+block+R"(
++        layout(triangles,equal_spacing,ccw) in;
++        patch in highp uint controlTag;
++        flat out highp uint value;
++        void main(){
++            int i=gl_TessCoord.y>.5 ? 1 : gl_TessCoord.z>.5 ? 2 : 0;
++            atomicAdd(word[8+i],1u);
++            word[16+i]=tag+uint(i);
++            value=controlTag;
++            gl_Position=gl_in[0].gl_Position+
++                vec4(i==1?3.:-1.,i==2?3.:-1.,0.,0.);
++        }
++    )");
++    attach(p,GL_FRAGMENT_SHADER,ver+R"(
++        flat in highp uint value;
++        layout(location=0) out highp uvec4 color;
++        void main(){color=uvec4(value,33,71,255);}
++    )");
+     glLinkProgram(p);
+     GLint linked=0;
+     glGetProgramiv(p,GL_LINK_STATUS,&linked);
+@@ -99,7 +107,7 @@
+     return p;
+ }
+
+-static void draw(GLuint p,bool gs,bool discard,bool readback) {
++static void draw(GLuint p,bool controlWrites,bool discard,bool readback) {
+     ++row;
+     glUseProgram(p);
+     GLint loc=glGetUniformLocation(p,"tag");
+@@ -120,7 +128,8 @@
+ #endif
+     glClearBufferuiv(GL_COLOR,0,clear);
+     if(discard)glEnable(GL_RASTERIZER_DISCARD);
+-    glDrawArrays(GL_TRIANGLES,0,3);
++    glPatchParameteri(GL_PATCH_VERTICES,1);
++    glDrawArrays(GL_PATCHES,0,1);
+     if(discard)glDisable(GL_RASTERIZER_DISCARD);
+     glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT | GL_SHADER_STORAGE_BARRIER_BIT);
+     glFlush();
+@@ -135,7 +144,7 @@
+         const auto *data=static_cast<const GLuint *>(glMapBufferRange(
+             GL_SHADER_STORAGE_BUFFER,0,sizeof init,GL_MAP_READ_BIT));
+         TEST(data);
+-        for(unsigned j=0;j<3u+unsigned(gs);j++){
++        for(unsigned j=0;j<3u+unsigned(controlWrites);j++){
+             init[8+j]=1;
+             init[16+j]=row+j;
+         }
+@@ -152,7 +161,7 @@
+         std::array<GLuint,32*32*4> pixels{};
+         glReadPixels(0,0,32,32,GL_RGBA_INTEGER,GL_UNSIGNED_INT,pixels.data());
+         checkpoint(2);
+-        const GLuint expect[]={row+unsigned(gs),33,71,255};
++        const GLuint expect[]={row+unsigned(controlWrites),33,71,255};
+         for(unsigned i=0;i<pixels.size();++i) TEST(pixels[i]==(discard?clear:expect)[i%4]);
+         for(auto x:pixels) mix(x);
+     }
+@@ -160,7 +169,7 @@
+     glDeleteBuffers(1,&buf);
+     TEST(glGetError()==GL_NO_ERROR);
+     if(readback) TEST(std::printf("DRAW %u hash=%08x\n",row,digest)>0);
+-    else TEST(std::printf("SUBMITTED %u gs=%d discard=%d\n",row,int(gs),int(discard))>0);
++    else TEST(std::printf("SUBMITTED %u controlWrites=%d discard=%d\n",row,int(controlWrites),int(discard))>0);
+ }
+
+ int main(int argc,char **argv) {
+@@ -226,8 +235,8 @@
+         ref?"#version 450 core\n":"#version 460 core\n";
+     const GLuint programs[]={program(ver,false),program(ver,true)};
+     for(int i=0;i<121;++i) {
+-        const bool gs=i%8>=4;
+-        draw(programs[gs],gs,i%4==1 || i%4==2,readback);
++        const bool controlWrites=i%8>=4;
++        draw(programs[controlWrites],controlWrites,i%4==1 || i%4==2,readback);
+     }
+     glUseProgram(0);
+     for(auto p:programs)glDeleteProgram(p);
+@@ -239,7 +248,7 @@
+ #endif
+     TEST(eglMakeCurrent(display,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT));
+     TEST(eglDestroyContext(display,c) && eglTerminate(display));
+-    if(readback) TEST(std::printf("STORE_PASS %s %s draws=121 pixels=123904 hash=%08x\n",mode,profile,digest)>0);
++    if(readback) TEST(std::printf("TESS_STORE_PASS %s %s draws=121 pixels=123904 hash=%08x\n",mode,profile,digest)>0);
+     else std::puts("COMPILE_ONLY_PASS");
+     TEST(std::fflush(stdout)==0);
+ }
+--- a/point_read.rs
++++ b/point_read.rs
+@@ -29,13 +29,13 @@
+     let mut rows = String::new();
+     let mut hash = 0x811c9dc5u32;
+     for n in 1..=121u32 {
+-        let gs = u32::from((n - 1) % 8 >= 4);
++        let control_writes = u32::from((n - 1) % 8 >= 4);
+         let discard = matches!(n % 4, 2 | 3);
+         let mut mix = |v: u32| hash = (hash ^ v).wrapping_mul(0x01000193);
+         for i in 0..64 {
+             mix(match i {
+-                8..=11 => u32::from(i < 11 + gs),
+-                16..=19 if i < 19 + gs => n + i - 16,
++                8..=11 => u32::from(i < 11 + control_writes),
++                16..=19 if i < 19 + control_writes => n + i - 16,
+                 _ => 0xabababab,
+             });
+         }
+@@ -43,7 +43,7 @@
+             for c in if discard {
+                 [3, 5, 7, 11]
+             } else {
+-                [n + gs, 33, 71, 255]
++                [n + control_writes, 33, 71, 255]
+             } {
+                 mix(c);
+             }
+@@ -133,7 +133,7 @@
+         ("reference", None) if err.is_empty() => rest,
+         _ => return None,
+     };
+-    let trailer = format!("STORE_PASS {mode} {api} draws=121 pixels=123904 hash=0ce74f6b\n");
++    let trailer = format!("TESS_STORE_PASS {mode} {api} draws=121 pixels=123904 hash=0ce74f6b\n");
+     (body.strip_prefix(rows)? == trailer).then_some(())
+ }
+
+@@ -156,12 +156,12 @@
+         Some((id, _, _)) => (id, 364),
+         None => (0, 0),
+     };
+-    println!("STORE_RECEIPT_OK {} {} draws=121 pixels=123904 hash=0ce74f6b checkpoints={checks} client={id}",a[1],a[2]);
++    println!("TESS_STORE_RECEIPT_OK {} {} draws=121 pixels=123904 hash=0ce74f6b checkpoints={checks} client={id}",a[1],a[2]);
+     Some(())
+ }
+ fn main() {
+     if run(&env::args().collect::<Vec<_>>()).is_none() {
+-        eprintln!("STORE_REFUSED expected reference API OUT ERR STATUS or device API OUT ERR STATUS DRM_ID BEGIN_US END_US");
++        eprintln!("TESS_STORE_REFUSED expected reference API OUT ERR STATUS or device API OUT ERR STATUS DRM_ID BEGIN_US END_US");
+         std::process::exit(1);
+     }
+ }
+@@ -184,7 +184,7 @@
+         }
+     }
+     let obs = Some((7, 1000, 2217));
+-    let out=format!("CONTEXT device gl46 renderer=V3D 7.1.10.2 version=4.6 (Core Profile) Mesa 27.0.0-devel (git-5040b58efe) glsl=4.60\nREADY\n{rows}STORE_PASS device gl46 draws=121 pixels=123904 hash=0ce74f6b\n");
++    let out=format!("CONTEXT device gl46 renderer=V3D 7.1.10.2 version=4.6 (Core Profile) Mesa 27.0.0-devel (git-5040b58efe) glsl=4.60\nREADY\n{rows}TESS_STORE_PASS device gl46 draws=121 pixels=123904 hash=0ce74f6b\n");
+     let valid = |o: &str, e: &str| verify("device", "gl46", o, e, "0\n", obs, &rows).is_some();
+     assert!(valid(&out, &err));
+     for row in out.split_inclusive('\n') {

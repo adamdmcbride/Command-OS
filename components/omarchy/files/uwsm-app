@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Omarchy bindings launch apps through uwsm. Start them in the compositor namespace.
+set -eu
+while (( $# )) && [[ $1 != -- ]]; do shift; done
+[[ ${1:-} == -- ]] && shift
+(( $# )) || exit 2
+case "$1" in
+    *.desktop)
+        app=$1; shift
+        if [[ $app = /* ]]; then exec gio launch "$app" "$@"; fi
+        exec gtk-launch "${app%.desktop}" "$@"
+        ;;
+    *) exec "$@" ;;
+esac

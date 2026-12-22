@@ -1,0 +1,8 @@
+[Unit]
+Description=Load the Omarchy desktop when selected
+
+[Automount]
+Where=/opt/commandos/omarchy/root
+
+[Install]
+WantedBy=multi-user.target

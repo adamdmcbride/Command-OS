@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+echo "chvt $1" >>"$FAKE/calls"
+echo "tty$1" >"$COMMAND_SWITCH_SYS/class/tty/tty0/active"

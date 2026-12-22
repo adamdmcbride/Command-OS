@@ -1,0 +1,24 @@
+#version 460
+#extension GL_EXT_buffer_reference : require
+// SPDX-License-Identifier: MIT
+// Physical addresses cross the low-word boundary. The unrelated storage
+// write straddles a 64 MiB region, including a 16-byte block header.
+layout(local_size_x = 64) in;
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer Pointer {
+    uint data[];
+};
+layout(push_constant, std430) uniform Args {
+    Pointer ptr;
+    uint delta;
+    uint first;
+} args;
+layout(set = 0, binding = 0, std430) buffer Report {
+    uvec4 header;
+    uint words[];
+} report;
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    uint x = args.ptr.data[i];
+    args.ptr.data[i + args.delta] = x ^ 0x6895ac3du;
+    report.words[args.first + i] = x * 17u + 19u;
+}

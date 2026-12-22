@@ -1,0 +1,218 @@
+{
+  "checked_utc": "2026-12-10T16:09:47.121660+00:00",
+  "latest_github_tags": {
+    "stable": "v4.6.1",
+    "prerelease": "v4.6.0-rc2"
+  },
+  "stable": {
+    "tag": "v4.6.1",
+    "released": "2026-12-10T00:47:25Z",
+    "prerelease": false,
+    "commit": "9cf54d3968224fa84cb3e8e8c326b62a0f6f4a6c",
+    "url": "https://iso.omarchy.org/omarchy-4.6.1-aarch64.iso",
+    "sha256": "22a8bed537f8983c06c2ce262f73810ea6f382ffd48807b1df221e48e2f0c37d",
+    "release": "https://github.com/omacom/omarchy/releases/tag/v4.6.1"
+  },
+  "rc": {
+    "tag": "v4.6.0-rc2",
+    "released": "2026-12-01T00:14:23Z",
+    "prerelease": true,
+    "commit": "c3bc97e5a35245fc57e81048227e214a1ca64ee5",
+    "url": "https://iso.omarchy.org/omarchy-4.6.0-rc2-aarch64.iso",
+    "sha256": "f005e4afab3cc74b542ff2e8fc8386e5f32f9609bc0b2b41a421a22de0b04757",
+    "release": "https://github.com/omacom/omarchy/releases/tag/v4.6.0-rc2"
+  },
+  "nightly": {
+    "version": "2026.12.10.537",
+    "channel": "edge-aarch64",
+    "arch": "aarch64",
+    "built_at": "2026-12-10T14:01:59Z",
+    "url": "https://nightly.omarchy.org/edge-aarch64/2026.12.10.537/omarchy-edge-2026.12.10.537-aarch64.iso",
+    "sha256": "a7a0bbcfa168b185084ab00ef73fbe20de1f6b1503818db13d4210662088c6b3",
+    "size": 5883287552,
+    "iso_commit": "8942f190496a2205f2f38536d3c7feb6ca427f96",
+    "omarchy_version": "4.6.0.r8990.g014774a-1",
+    "omarchy_commit": "014774ab14cd943b3292dbbd651c92b9b4c11bcd",
+    "kernel": "7.3.6-52-omarchy"
+  },
+  "feed_observations": [
+    {
+      "url": "https://pkgs.omarchy.org/stable/aarch64/omarchy.db",
+      "iso_expected_sha256": "4d9f742d0db080e4f8a1261cd88a6d533628edfbeb7cb49cfaa9cc29d236fcf4",
+      "live_sha256": "8198b0e25c3635e7371ed816f50484f9b342974aa201d969c37700607176dd62",
+      "matches_iso": false,
+      "selected_packages": {
+        "aquamarine": {
+          "VERSION": "0.16.0-1.4",
+          "ARCH": "aarch64",
+          "LICENSE": "BSD-3-Clause",
+          "SHA256SUM": "805f6b690bd41c5d8e1fb7d93103d7e94c7ef2b1d71a21495a13e3f3075825ae",
+          "FILENAME": "aquamarine-0.16.0-1.4-aarch64.pkg.tar.zst",
+          "DEPENDS": "libgcc\nlibstdc++\nglibc\nhyprutils\nlibhyprutils.so=13-64\nlibdisplay-info\nlibdisplay-info.so=3-64\nlibdrm\nlibglvnd\nlibEGL.so=1-64\nlibinput\nmesa\nopengl-driver\npixman\nseatd\nlibseat.so=1-64\nsystemd-libs\nlibudev.so=1-64\nwayland\nlibwayland-client.so=0-64\nwayland-protocols",
+          "PROVIDES": "libaquamarine.so=15-64",
+          "CONFLICTS": null
+        },
+        "hyprland": {
+          "VERSION": "0.57.2-12.1",
+          "ARCH": "aarch64",
+          "LICENSE": "BSD-3-Clause",
+          "SHA256SUM": "0ef1669a9f27bfe4c27aeffd1ff583ae989bc7ec256c8b728df0bc6399d8ea4c",
+          "FILENAME": "hyprland-0.57.2-12.1-aarch64.pkg.tar.zst",
+          "DEPENDS": "cairo\naquamarine>=0.16.0-1.2\nlibgcc\nlibstdc++\nglibc\nglib2\nglslang\nhyprcursor\nhyprgraphics\nhyprland-guiutils\nhyprlang\nhyprutils\nhyprwire\nlcms2\nlibcanberra\nlibdrm\nlibei\nlibglvnd\nlibinput\nlibx11\nlibxcb\nlibxcomposite\nlibxcursor\nlibxfixes\nlibxkbcommon\nlibxrender\nlua\nmesa\nmuparser\nopengl-driver\npango\npixman\nre2\nsdbus-cpp\ntomlplusplus\nutil-linux-libs\nwayland\nwayland-protocols\nxcb-proto\nxcb-util\nxcb-util-errors\nxcb-util-image\nxcb-util-keysyms\nxcb-util-renderutil\nxcb-util-wm\nxorg-xwayland\nlibEGL.so=1-64\nlibGLESv2.so=2-64\nlibaquamarine.so=15-64\nlibcanberra.so=0-64\nlibeis.so=1-64\nlibgio-2.0.so=0-64\nlibgobject-2.0.so=0-64\nlibhyprcursor.so=0-64\nlibhyprgraphics.so=6-64\nlibhyprlang.so\nlibhyprutils.so=13-64\nlibhyprwire.so=3-64\nliblcms2.so=2-64\nlibpango-1.0.so=0-64\nlibpangocairo-1.0.so=0-64\nlibpixman-1.so=0-64\nlibre2.so=11-64\nlibreadline.so=8-64\nlibsdbus-c++.so\nlibtomlplusplus.so\nlibuuid.so=1-64\nlibwayland-server.so=0-64\nlibxkbcommon.so=0-64",
+          "PROVIDES": "wayland-compositor",
+          "CONFLICTS": null
+        },
+        "linux-omarchy": {
+          "VERSION": "7.3.6-47",
+          "ARCH": "aarch64",
+          "LICENSE": "GPL-2.0-only",
+          "SHA256SUM": "a797fbcb978e49b13af18d444dad65cf913559cf7228117e750900251bdc5ab8",
+          "FILENAME": "linux-omarchy-7.3.6-47-aarch64.pkg.tar.zst",
+          "DEPENDS": "coreutils\ninitramfs\nkmod\nlinux-omarchy-dtbs",
+          "PROVIDES": "ADIOS-MODULE\nKSMBD-MODULE\nNTSYNC-MODULE\nVIRTUALBOX-GUEST-MODULES\nWIREGUARD-MODULE",
+          "CONFLICTS": "linux-omarchy-n1x"
+        },
+        "omarchy": {
+          "VERSION": "4.6.1-1",
+          "ARCH": "aarch64",
+          "LICENSE": "MIT",
+          "SHA256SUM": "af962aa484c8a491ce8070c7d9694248001b160ada563bfe784d82fe79abec59",
+          "FILENAME": "omarchy-4.6.1-1-aarch64.pkg.tar.zst",
+          "DEPENDS": "omarchy-keyring\nomarchy-themes-intros>=2026.11.18\nomarchy-themes-backgrounds>=2026.11.25\nomarchy-settings=4.6.1\nhyprland\nquickshell\nuwsm\nxdg-desktop-portal-hyprland\nwireplumber\npipewire\ngnome-keyring\ngum\njq\ngit\nperl\nomarchy-speedtest\nfakeroot\npacman-contrib\nttf-jetbrains-mono-nerd-basic\nnetworkmanager\nomarchy-security-functions\ngreetd\nsway\nseatd\nwlroots0.20\ninotify-tools\npython",
+          "PROVIDES": null,
+          "CONFLICTS": "omarchy-dev"
+        },
+        "quickshell": {
+          "VERSION": "0.3.2.r7.g2b4501a-15",
+          "ARCH": "aarch64",
+          "LICENSE": "LGPL-3.0-only",
+          "SHA256SUM": "bd2937fea9d85852b4b4c8d15ac726381f5f54a9d4ce299c332e089a66535e55",
+          "FILENAME": "quickshell-0.3.2.r7.g2b4501a-15-aarch64.pkg.tar.zst",
+          "DEPENDS": "cpptrace\nglibc\nhicolor-icon-theme\njemalloc\nlibdrm\nlibgcc\nlibglvnd\nlibpipewire\nlibstdc++\nlibxcb\nmesa\npam\npolkit\nqt6-base\nqt6-declarative\nqt6-svg\nqt6-wayland\nwayland",
+          "PROVIDES": "quickshell",
+          "CONFLICTS": "quickshell-git"
+        }
+      }
+    },
+    {
+      "url": "https://arm-stable-mirror.omarchy.org/aarch64/core/core.db",
+      "iso_expected_sha256": "35aff8083b417a78b238d9af57350276d569b259cd553e5c397e936157747e4e",
+      "live_sha256": "35aff8083b417a78b238d9af57350276d569b259cd553e5c397e936157747e4e",
+      "matches_iso": true,
+      "selected_packages": {
+        "archlinuxarm-keyring": {
+          "VERSION": "20240419-2",
+          "ARCH": "any",
+          "LICENSE": "GPL",
+          "SHA256SUM": "3cb36869edfe413672a6e932cc55d7f8386e1a9d3b38663cfb3bc6fe0d146e21",
+          "FILENAME": "archlinuxarm-keyring-20240419-2-any.pkg.tar.xz",
+          "DEPENDS": null,
+          "PROVIDES": null,
+          "CONFLICTS": null
+        }
+      }
+    },
+    {
+      "url": "https://arm-stable-mirror.omarchy.org/aarch64/extra/extra.db",
+      "iso_expected_sha256": "6a03f4986a61e6c437c7685c4cdb8e227f9c6f334ba9b27479fbc1a3635652cf",
+      "live_sha256": "6a03f4986a61e6c437c7685c4cdb8e227f9c6f334ba9b27479fbc1a3635652cf",
+      "matches_iso": true,
+      "selected_packages": {
+        "aquamarine": {
+          "VERSION": "0.16.0-1",
+          "ARCH": "aarch64",
+          "LICENSE": "BSD-3-Clause",
+          "SHA256SUM": "1c4c6766b1a56099044cd408b6788855c9d94adcff6409f9c1eafd4d1e650bb4",
+          "FILENAME": "aquamarine-0.16.0-1-aarch64.pkg.tar.xz",
+          "DEPENDS": null,
+          "PROVIDES": null,
+          "CONFLICTS": null
+        },
+        "bubblewrap": {
+          "VERSION": "0.13.1-1",
+          "ARCH": "aarch64",
+          "LICENSE": "LGPL-2.1-or-later",
+          "SHA256SUM": "d00ed77381839a07ba254c096242466c46aebe93e4f411842baf72fb24da5329",
+          "FILENAME": "bubblewrap-0.13.1-1-aarch64.pkg.tar.xz",
+          "DEPENDS": null,
+          "PROVIDES": null,
+          "CONFLICTS": null
+        },
+        "hyprland": {
+          "VERSION": "0.57.2-2",
+          "ARCH": "aarch64",
+          "LICENSE": "BSD-3-Clause",
+          "SHA256SUM": "fb094e82a65dc5fe2a18a743325e9a0d5f1f3cda988490bd97a68adcd70f0262",
+          "FILENAME": "hyprland-0.57.2-2-aarch64.pkg.tar.xz",
+          "DEPENDS": null,
+          "PROVIDES": null,
+          "CONFLICTS": null
+        },
+        "mesa": {
+          "VERSION": "1:26.3.1-3",
+          "ARCH": "aarch64",
+          "LICENSE": "MIT AND BSD-3-Clause AND SGI-B-2.0",
+          "SHA256SUM": "1aac151ff03544a0515a1d6d82a2c4bbab9c0371336ed26496ed46612d1d0c8c",
+          "FILENAME": "mesa-1:26.3.1-3-aarch64.pkg.tar.xz",
+          "DEPENDS": null,
+          "PROVIDES": null,
+          "CONFLICTS": null
+        },
+        "quickshell": {
+          "VERSION": "0.3.2-1",
+          "ARCH": "aarch64",
+          "LICENSE": "LGPL-3.0-only",
+          "SHA256SUM": "c4205ee12a1121470bddf81ea249450e74a94493dc503d4a790403897cd5ed6a",
+          "FILENAME": "quickshell-0.3.2-1-aarch64.pkg.tar.xz",
+          "DEPENDS": null,
+          "PROVIDES": null,
+          "CONFLICTS": null
+        },
+        "sddm": {
+          "VERSION": "0.21.0-7",
+          "ARCH": "aarch64",
+          "LICENSE": "GPL-2.0-or-later",
+          "SHA256SUM": "637f0b1dd727a695719b3e57102a9c071ce9eaf033a0fb0bb8f850bbec7e706c",
+          "FILENAME": "sddm-0.21.0-7-aarch64.pkg.tar.xz",
+          "DEPENDS": null,
+          "PROVIDES": null,
+          "CONFLICTS": null
+        },
+        "uwsm": {
+          "VERSION": "0.27.2-1",
+          "ARCH": "any",
+          "LICENSE": "MIT",
+          "SHA256SUM": "30441dc01b1bb88dee650a71035079380be5432699e4bc0ec18fc952be1b8742",
+          "FILENAME": "uwsm-0.27.2-1-any.pkg.tar.xz",
+          "DEPENDS": null,
+          "PROVIDES": null,
+          "CONFLICTS": null
+        },
+        "vulkan-broadcom": {
+          "VERSION": "1:26.3.1-3",
+          "ARCH": "aarch64",
+          "LICENSE": "MIT AND BSD-3-Clause AND SGI-B-2.0",
+          "SHA256SUM": "f4e5ba7ccb04fa257fdec6fe76a5c80510947580f8585f8b21b8fd67f17b6fa4",
+          "FILENAME": "vulkan-broadcom-1:26.3.1-3-aarch64.pkg.tar.xz",
+          "DEPENDS": null,
+          "PROVIDES": null,
+          "CONFLICTS": null
+        }
+      }
+    },
+    {
+      "url": "https://arm-stable-mirror.omarchy.org/aarch64/alarm/alarm.db",
+      "iso_expected_sha256": "f8c9c2192bbe546dbab23d642726677104c14bd4f8753868c80f90a25ba8575f",
+      "live_sha256": "f8c9c2192bbe546dbab23d642726677104c14bd4f8753868c80f90a25ba8575f",
+      "matches_iso": true,
+      "selected_packages": {}
+    },
+    {
+      "url": "https://arm-stable-mirror.omarchy.org/aarch64/aur/aur.db",
+      "iso_expected_sha256": "22edeefb28fca2576213caae657e5e5819a05302de93ab6f5916ca6d75dfe4cc",
+      "live_sha256": "22edeefb28fca2576213caae657e5e5819a05302de93ab6f5916ca6d75dfe4cc",
+      "matches_iso": true,
+      "selected_packages": {}
+    }
+  ]
+}

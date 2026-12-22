@@ -1,0 +1,218 @@
+MACGPU start pkg=73C limit=120s 19:50:31
+libva info: VA-API version 1.25.0
+libva info: User environment variable requested driver 'i965'
+libva info: Trying to open /home/deck/claude-intel-gl/kit-va1/lib/va/i965_drv_video.so
+libva info: Found init function __vaDriverInit_1_25
+failed to open /mnt/command-os/work/claude-intel-gl/va-prefix/lib/dri/hybrid_drv_video.so
+libva info: va_openDriver() returns 0
+Trying display: drm
+vainfo: VA-API version: 1.25 (libva 2.25.0.1)
+vainfo: Driver version: Intel i965 driver for Intel(R) Haswell - 2.4.6
+vainfo: Supported config attributes per profile/entrypoint pair
+VAProfileMPEG2Simple/VAEntrypointVLD
+    VAConfigAttribRTFormat                 : VA_RT_FORMAT_YUV420
+    VAConfigAttribDecSliceMode             : VA_DEC_SLICE_MODE_NORMAL
+    VAConfigAttribMaxPictureWidth          : 1920
+    VAConfigAttribMaxPictureHeight         : 1088
+
+VAProfileMPEG2Simple/VAEntrypointEncSlice
+    VAConfigAttribRTFormat                 : VA_RT_FORMAT_YUV420
+    VAConfigAttribRateControl              : VA_RC_CQP
+    VAConfigAttribEncPackedHeaders         : VA_ENC_PACKED_HEADER_SEQUENCE
+                                             VA_ENC_PACKED_HEADER_PICTURE
+                                             VA_ENC_PACKED_HEADER_MISC
+    VAConfigAttribEncMaxRefFrames          : l0=1
+                                             l1=1
+    VAConfigAttribMaxPictureWidth          : 1920
+    VAConfigAttribMaxPictureHeight         : 1088
+    VAConfigAttribEncQualityRange          : number of supported quality levels is 1
+
+VAProfileMPEG2Main/VAEntrypointVLD
+    VAConfigAttribRTFormat                 : VA_RT_FORMAT_YUV420
+    VAConfigAttribDecSliceMode             : VA_DEC_SLICE_MODE_NORMAL
+    VAConfigAttribMaxPictureWidth          : 1920
+    VAConfigAttribMaxPictureHeight         : 1088
+
+VAProfileMPEG2Main/VAEntrypointEncSlice
+    VAConfigAttribRTFormat                 : VA_RT_FORMAT_YUV420
+    VAConfigAttribRateControl              : VA_RC_CQP
+    VAConfigAttribEncPackedHeaders         : VA_ENC_PACKED_HEADER_SEQUENCE
+                                             VA_ENC_PACKED_HEADER_PICTURE
+                                             VA_ENC_PACKED_HEADER_MISC
+    VAConfigAttribEncMaxRefFrames          : l0=1
+                                             l1=1
+    VAConfigAttribMaxPictureWidth          : 1920
+    VAConfigAttribMaxPictureHeight         : 1088
+    VAConfigAttribEncQualityRange          : number of supported quality levels is 1
+
+VAProfileH264ConstrainedBaseline/VAEntrypointVLD
+    VAConfigAttribRTFormat                 : VA_RT_FORMAT_YUV420
+                                             VA_RT_FORMAT_YUV400
+    VAConfigAttribDecSliceMode             : VA_DEC_SLICE_MODE_NORMAL
+    VAConfigAttribMaxPictureWidth          : 4096
+    VAConfigAttribMaxPictureHeight         : 4096
+
+VAProfileH264ConstrainedBaseline/VAEntrypointEncSlice
+    VAConfigAttribRTFormat                 : VA_RT_FORMAT_YUV420
+    VAConfigAttribRateControl              : VA_RC_CBR
+                                             VA_RC_VBR
+                                             VA_RC_CQP
+    VAConfigAttribEncPackedHeaders         : VA_ENC_PACKED_HEADER_SEQUENCE
+                                             VA_ENC_PACKED_HEADER_PICTURE
+                                             VA_ENC_PACKED_HEADER_SLICE
+                                             VA_ENC_PACKED_HEADER_MISC
+                                             VA_ENC_PACKED_HEADER_RAW_DATA
+    VAConfigAttribEncMaxRefFrames          : l0=1
+                                             l1=1
+    VAConfigAttribEncMaxSlices             : 32
+    VAConfigAttribEncSliceStructure        : VA_ENC_SLICE_STRUCTURE_ARBITRARY_MACROBLOCKS
+    VAConfigAttribMaxPictureWidth          : 4096
+    VAConfigAttribMaxPictureHeight         : 4096
+    VAConfigAttribEncQualityRange          : number of supported quality levels is 2
+    VAConfigAttribEncROI                   : num_roi_regions=8
+                                             roi_rc_priority_support=0
+                                             roi_rc_qp_delta_support=1
+    VAConfigAttribEncRateControlExt        : max_num_temporal_layers_minus1=3 temporal_layer_bitrate_control_flag=1
+
+VAProfileH264Main/VAEntrypointVLD
+    VAConfigAttribRTFormat                 : VA_RT_FORMAT_YUV420
+                                             VA_RT_FORMAT_YUV400
+    VAConfigAttribDecSliceMode             : VA_DEC_SLICE_MODE_NORMAL
+    VAConfigAttribMaxPictureWidth          : 4096
+    VAConfigAttribMaxPictureHeight         : 4096
+
+VAProfileH264Main/VAEntrypointEncSlice
+    VAConfigAttribRTFormat                 : VA_RT_FORMAT_YUV420
+    VAConfigAttribRateControl              : VA_RC_CBR
+                                             VA_RC_VBR
+                                             VA_RC_CQP
+    VAConfigAttribEncPackedHeaders         : VA_ENC_PACKED_HEADER_SEQUENCE
+                                             VA_ENC_PACKED_HEADER_PICTURE
+                                             VA_ENC_PACKED_HEADER_SLICE
+                                             VA_ENC_PACKED_HEADER_MISC
+                                             VA_ENC_PACKED_HEADER_RAW_DATA
+    VAConfigAttribEncMaxRefFrames          : l0=1
+                                             l1=1
+    VAConfigAttribEncMaxSlices             : 32
+    VAConfigAttribEncSliceStructure        : VA_ENC_SLICE_STRUCTURE_ARBITRARY_MACROBLOCKS
+    VAConfigAttribMaxPictureWidth          : 4096
+    VAConfigAttribMaxPictureHeight         : 4096
+    VAConfigAttribEncQualityRange          : number of supported quality levels is 2
+    VAConfigAttribEncROI                   : num_roi_regions=8
+                                             roi_rc_priority_support=0
+                                             roi_rc_qp_delta_support=1
+    VAConfigAttribEncRateControlExt        : max_num_temporal_layers_minus1=3 temporal_layer_bitrate_control_flag=1
+
+VAProfileH264High/VAEntrypointVLD
+    VAConfigAttribRTFormat                 : VA_RT_FORMAT_YUV420
+                                             VA_RT_FORMAT_YUV400
+    VAConfigAttribDecSliceMode             : VA_DEC_SLICE_MODE_NORMAL
+    VAConfigAttribMaxPictureWidth          : 4096
+    VAConfigAttribMaxPictureHeight         : 4096
+
+VAProfileH264High/VAEntrypointEncSlice
+    VAConfigAttribRTFormat                 : VA_RT_FORMAT_YUV420
+    VAConfigAttribRateControl              : VA_RC_CBR
+                                             VA_RC_VBR
+                                             VA_RC_CQP
+    VAConfigAttribEncPackedHeaders         : VA_ENC_PACKED_HEADER_SEQUENCE
+                                             VA_ENC_PACKED_HEADER_PICTURE
+                                             VA_ENC_PACKED_HEADER_SLICE
+                                             VA_ENC_PACKED_HEADER_MISC
+                                             VA_ENC_PACKED_HEADER_RAW_DATA
+    VAConfigAttribEncMaxRefFrames          : l0=1
+                                             l1=1
+    VAConfigAttribEncMaxSlices             : 32
+    VAConfigAttribEncSliceStructure        : VA_ENC_SLICE_STRUCTURE_ARBITRARY_MACROBLOCKS
+    VAConfigAttribMaxPictureWidth          : 4096
+    VAConfigAttribMaxPictureHeight         : 4096
+    VAConfigAttribEncQualityRange          : number of supported quality levels is 2
+    VAConfigAttribEncROI                   : num_roi_regions=8
+                                             roi_rc_priority_support=0
+                                             roi_rc_qp_delta_support=1
+    VAConfigAttribEncRateControlExt        : max_num_temporal_layers_minus1=3 temporal_layer_bitrate_control_flag=1
+
+VAProfileH264MultiviewHigh/VAEntrypointVLD
+    VAConfigAttribRTFormat                 : VA_RT_FORMAT_YUV420
+                                             VA_RT_FORMAT_YUV400
+    VAConfigAttribDecSliceMode             : VA_DEC_SLICE_MODE_NORMAL
+    VAConfigAttribMaxPictureWidth          : 4096
+    VAConfigAttribMaxPictureHeight         : 4096
+
+VAProfileH264MultiviewHigh/VAEntrypointEncSlice
+    VAConfigAttribRTFormat                 : VA_RT_FORMAT_YUV420
+    VAConfigAttribRateControl              : VA_RC_CBR
+                                             VA_RC_VBR
+                                             VA_RC_CQP
+    VAConfigAttribEncPackedHeaders         : VA_ENC_PACKED_HEADER_SEQUENCE
+                                             VA_ENC_PACKED_HEADER_PICTURE
+                                             VA_ENC_PACKED_HEADER_SLICE
+                                             VA_ENC_PACKED_HEADER_MISC
+                                             VA_ENC_PACKED_HEADER_RAW_DATA
+    VAConfigAttribEncMaxRefFrames          : l0=1
+                                             l1=1
+    VAConfigAttribEncMaxSlices             : 32
+    VAConfigAttribEncSliceStructure        : VA_ENC_SLICE_STRUCTURE_ARBITRARY_MACROBLOCKS
+    VAConfigAttribMaxPictureWidth          : 4096
+    VAConfigAttribMaxPictureHeight         : 4096
+    VAConfigAttribEncQualityRange          : number of supported quality levels is 1
+
+VAProfileH264StereoHigh/VAEntrypointVLD
+    VAConfigAttribRTFormat                 : VA_RT_FORMAT_YUV420
+                                             VA_RT_FORMAT_YUV400
+    VAConfigAttribDecSliceMode             : VA_DEC_SLICE_MODE_NORMAL
+    VAConfigAttribMaxPictureWidth          : 4096
+    VAConfigAttribMaxPictureHeight         : 4096
+
+VAProfileH264StereoHigh/VAEntrypointEncSlice
+    VAConfigAttribRTFormat                 : VA_RT_FORMAT_YUV420
+    VAConfigAttribRateControl              : VA_RC_CBR
+                                             VA_RC_VBR
+                                             VA_RC_CQP
+    VAConfigAttribEncPackedHeaders         : VA_ENC_PACKED_HEADER_SEQUENCE
+                                             VA_ENC_PACKED_HEADER_PICTURE
+                                             VA_ENC_PACKED_HEADER_SLICE
+                                             VA_ENC_PACKED_HEADER_MISC
+                                             VA_ENC_PACKED_HEADER_RAW_DATA
+    VAConfigAttribEncMaxRefFrames          : l0=1
+                                             l1=1
+    VAConfigAttribEncMaxSlices             : 32
+    VAConfigAttribEncSliceStructure        : VA_ENC_SLICE_STRUCTURE_ARBITRARY_MACROBLOCKS
+    VAConfigAttribMaxPictureWidth          : 4096
+    VAConfigAttribMaxPictureHeight         : 4096
+    VAConfigAttribEncQualityRange          : number of supported quality levels is 1
+
+VAProfileVC1Simple/VAEntrypointVLD
+    VAConfigAttribRTFormat                 : VA_RT_FORMAT_YUV420
+    VAConfigAttribDecSliceMode             : VA_DEC_SLICE_MODE_NORMAL
+    VAConfigAttribMaxPictureWidth          : 4096
+    VAConfigAttribMaxPictureHeight         : 4096
+
+VAProfileVC1Main/VAEntrypointVLD
+    VAConfigAttribRTFormat                 : VA_RT_FORMAT_YUV420
+    VAConfigAttribDecSliceMode             : VA_DEC_SLICE_MODE_NORMAL
+    VAConfigAttribMaxPictureWidth          : 4096
+    VAConfigAttribMaxPictureHeight         : 4096
+
+VAProfileVC1Advanced/VAEntrypointVLD
+    VAConfigAttribRTFormat                 : VA_RT_FORMAT_YUV420
+    VAConfigAttribDecSliceMode             : VA_DEC_SLICE_MODE_NORMAL
+    VAConfigAttribMaxPictureWidth          : 4096
+    VAConfigAttribMaxPictureHeight         : 4096
+
+VAProfileNone/VAEntrypointVideoProc
+    VAConfigAttribRTFormat                 : VA_RT_FORMAT_YUV420
+                                             VA_RT_FORMAT_YUV422
+                                             VA_RT_FORMAT_RGB32
+
+VAProfileJPEGBaseline/VAEntrypointVLD
+    VAConfigAttribRTFormat                 : VA_RT_FORMAT_YUV420
+                                             VA_RT_FORMAT_YUV422
+                                             VA_RT_FORMAT_YUV444
+                                             VA_RT_FORMAT_YUV411
+                                             VA_RT_FORMAT_YUV400
+    VAConfigAttribDecSliceMode             : VA_DEC_SLICE_MODE_NORMAL
+    VAConfigAttribMaxPictureWidth          : 16384
+    VAConfigAttribMaxPictureHeight         : 16384
+
+MACGPU end rc=0 verdict=ok maxpkg=73C secs=1

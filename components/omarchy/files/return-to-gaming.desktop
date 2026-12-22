@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Return to Gaming
+Comment=Switch this seat to the Steam gaming session
+Exec=/mnt/command-host/command-os-session switch gaming
+Icon=steam
+Categories=Game;

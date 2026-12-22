@@ -1,0 +1,39 @@
+[Unit]
+Description=Command OS Gaming Mode (%i) on tty2
+# Started only by switch-desktop gaming|play, which switches to tty2 first and
+# records the desktop to return to. KDE or Omarchy keeps running on tty1.
+ConditionPathExists=/run/command-gaming-switch/reserve-tty2
+ConditionPathExists=/dev/tty2
+ConditionPathExists=/usr/local/lib/command-os/command-gaming-session
+Wants=systemd-logind.service
+After=systemd-logind.service systemd-user-sessions.service getty@tty2.service autovt@tty2.service
+Conflicts=getty@tty2.service autovt@tty2.service
+# Quitting Steam, the game ending, or a crash all go back to the desktop.
+OnSuccess=command-desktop-switch@back.service
+OnFailure=command-desktop-switch@back.service
+RequiresMountsFor=/home/steamos
+
+[Service]
+Type=exec
+User=steamos
+PAMName=login
+WorkingDirectory=/home/steamos
+TTYPath=/dev/tty2
+StandardInput=tty
+StandardOutput=journal
+StandardError=journal
+TTYReset=yes
+TTYVHangup=yes
+RuntimeDirectory=command-gaming
+RuntimeDirectoryMode=0700
+UMask=0077
+LimitCORE=0
+Environment=XDG_SEAT=seat0 XDG_VTNR=2 XDG_SESSION_TYPE=wayland XDG_SESSION_CLASS=user
+Environment=XDG_SESSION_DESKTOP=gamescope XDG_CURRENT_DESKTOP=gamescope
+Environment=PIPEWIRE_RUNTIME_DIR=/run/user/1000 PULSE_SERVER=unix:/run/user/1000/pulse/native
+ExecStartPre=/usr/bin/udevadm wait --timeout=15 /dev/dri/by-path/platform-gpu-card /dev/dri/by-path/platform-1002000000.gpu-render
+ExecStart=/usr/local/lib/command-os/command-gaming-session %i
+# The session script alone gets SIGTERM, so it can ask Steam to close first.
+KillMode=mixed
+TimeoutStopSec=25
+Restart=no

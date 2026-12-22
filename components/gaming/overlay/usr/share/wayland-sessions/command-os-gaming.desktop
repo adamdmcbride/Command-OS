@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=Omarchy (legacy session ID)
+Hidden=true
+Exec=/usr/local/bin/command-os-session run desktop
+TryExec=/usr/bin/command-omarchy-session
+Type=Application
+DesktopNames=Hyprland;Omarchy;

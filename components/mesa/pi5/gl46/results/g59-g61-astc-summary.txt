@@ -1,0 +1,28 @@
+ASTC full profile (coordinator decision B): LDR ASTC stays on the TMU; only textures whose
+data holds HDR blocks go to astcenc's decoder (decompress-only, Godot thirdparty/astcenc =
+ARM astc-encoder 5.3.0); 3D ASTC always through it. M5 shim, no GPU: pixels not checked.
+
+scripts/astc-check.sh (decoder against full astcenc, Lima guest, clean rerun from Mesa's copy):
+GEN 44 cases
+ASTCCHK PASS cases=44 bad=0 blocks=63742 hdr_blocks=4179
+
+g59 (0001-0060): TESTS fail=0; G1 PASS END checks=53 failed=0; VERDICT rc=0
+g60 (0001-0061, first astchdr probe): TESTS fail=0; G1 FAIL on probe bugs only (LOW-severity
+  debug messages are off by default; single-level textures were incomplete): fixed in the
+  probe, rerun with scripts/shim-probe.sh g60 astchdr -> every CPU check pass, END failed=0.
+g61 (0001-0062): TESTS fail=0; G1 PASS END checks=74 failed=0; VERDICT rc=0
+CHECK astchdr.advertised pass GL_KHR_texture_compression_astc_hdr
+CHECK astchdr.ldr_stays_native pass err=0x0 moves=0 (want 0)
+CHECK astchdr.hdr_moves pass err=0x0 moves=1 (want 1)
+CHECK astchdr.subimage_moves pass err=0x0 moves 2 -> 3 (want 2 -> 3)
+CHECK astchdr.get_compressed pass err=0x0
+CHECK astchdr.copy_moves pass err=0x0 moves=4 (want 4)
+CHECK astchdr.srgb_stays_native pass err=0x0 moves=4 (want 4)
+CHECK astc3d.advertised pass OpenGL ES 3.2 Mesa 27.0.0-devel (git-5040b58efe)
+CHECK astc3d.upload pass err=0x0 fbo=0x8cd5
+CHECK astc3d.subimage_upload pass err=0x0
+CHECK astc3d.partial_upload pass err=0x0
+CHECK astc3d.srgb_upload pass err=0x0
+(ldr/hdr/endpoint/slab/sRGB pixel values: "ran" under the shim; Pi GPU run queued)
+"moves" counts the driver's one performance message per texture moved to RGBA16F (debug
+context), so moves=0 for LDR data means no RGBA16F copy was made.

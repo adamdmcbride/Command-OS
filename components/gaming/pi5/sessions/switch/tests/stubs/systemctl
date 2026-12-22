@@ -1,0 +1,120 @@
+#!/usr/bin/env bash
+# A small systemd for the tests. Unit states live in $FAKE/units/NAME.
+#  - command-desktop-switch@X.service runs switch-desktop X (as its oneshot).
+#  - command-gaming@MODE.service runs command-gaming-session MODE in the
+#    background, with its ConditionPathExists, RuntimeDirectory and the
+#    OnSuccess/OnFailure return queued in $FAKE/queue for the test to run.
+#  - the KDE unit ($FAKE_KDE_UNIT, command-kde-console.service by default) runs a
+#    "kwin" process whose PID must survive.
+set -uo pipefail
+kde_unit=${FAKE_KDE_UNIT:-command-kde-console.service}
+# Like the real one, a unit never inherits the caller's descriptors (such as
+# switch-desktop's lock).
+[[ -n ${FAKE_SYSTEMCTL_CLEAN:-} ]] || FAKE_SYSTEMCTL_CLEAN=1 exec closefds "$0" "$@"
+unset FAKE_SYSTEMCTL_CLEAN
+echo "systemctl $*" >>"$FAKE/calls"
+units=$FAKE/units pids=$FAKE/pids
+mkdir -p "$units" "$pids"
+quiet=0 block=1
+args=()
+for a in "$@"; do
+    case $a in
+    --quiet) quiet=1 ;;
+    --no-block) block=0 ;;
+    --no-ask-password) ;;
+    *) args+=("$a") ;;
+    esac
+done
+set -- "${args[@]}"
+verb=$1
+shift
+
+state() {
+    local u=$1
+    if [[ -r $pids/$u ]] && kill -0 "$(<"$pids/$u")" 2>/dev/null; then
+        if [[ -e $pids/$u.stopping ]]; then echo deactivating; else echo active; fi
+        return
+    fi
+    [[ -r $units/$u ]] && cat "$units/$u" || echo inactive
+}
+
+start_gaming() {
+    local u=$1 mode=${1#command-gaming@}
+    mode=${mode%.service}
+    [[ -e $COMMAND_SWITCH_RUN/command-gaming-switch/reserve-tty2 ]] || return 0 # condition failed
+    [[ $(state "$u") != active ]] || return 0
+    mkdir -p -m 0700 "$COMMAND_SWITCH_RUN/command-gaming"
+    rm -f "$pids/$u.stopping"
+    (
+        closefds /usr/bin/env RUNTIME_DIRECTORY="$COMMAND_SWITCH_RUN/command-gaming" \
+            "$SESSION" "$mode" >>"$FAKE/session.log" 2>&1 &
+        echo $! >"$pids/$u.new"
+        mv "$pids/$u.new" "$pids/$u"
+        wait $!
+        rc=$?
+        if ((rc == 0)); then echo inactive >"$units/$u"; else echo failed >"$units/$u"; fi
+        rm -rf "$COMMAND_SWITCH_RUN/command-gaming"
+        rm -f "$pids/$u" "$pids/$u.stopping"
+        echo "back after $u rc=$rc" >>"$FAKE/queue"
+        echo "back after $u rc=$rc" >>"$FAKE/queue.all"
+    ) </dev/null >/dev/null 2>&1 &
+    # A failed Gamescope can exit and remove its pid before the first poll.
+    while [[ ! -e $pids/$u ]] && kill -0 "$!" 2>/dev/null; do sleep 0.01; done
+}
+
+stop_unit() {
+    local u=$1 pid i
+    case $u in
+    command-gaming@*)
+        [[ -r $pids/$u ]] || { [[ $(state "$u") == failed ]] || echo inactive >"$units/$u"; return; }
+        pid=$(<"$pids/$u")
+        : >"$pids/$u.stopping"
+        kill -TERM "$pid" 2>/dev/null
+        for ((i = 0; i < 600; i++)); do [[ -e $pids/$u ]] || return 0; sleep 0.05; done
+        kill -KILL "$pid" 2>/dev/null ;;
+    "$kde_unit")
+        [[ ! -r $FAKE/kwin.pid ]] || kill "$(<"$FAKE/kwin.pid")" 2>/dev/null
+        rm -f "$FAKE/kwin.pid"
+        echo inactive >"$units/$u" ;;
+    *) [[ $(state "$u") == failed ]] || echo inactive >"$units/$u" ;;
+    esac
+}
+
+case $verb in
+is-active)
+    s=$(state "$1")
+    ((quiet)) || echo "$s"
+    [[ $s == active ]] ;;
+show)
+    # show UNIT -p LoadState --value
+    if [[ -e $FAKE/installed/$1 || $1 == command-desktop-switch@* && -e $FAKE/installed/command-desktop-switch@.service ]]; then
+        echo loaded
+    else
+        echo not-found
+    fi ;;
+reset-failed)
+    for u; do [[ $(state "$u") != failed ]] || echo inactive >"$units/$u"; done ;;
+stop)
+    for u; do stop_unit "$u"; done ;;
+start)
+    for u; do
+        [[ ! -f $FAKE/refuse-$u ]] || exit 1
+        case $u in
+        command-desktop-switch@*)
+            inst=${u#command-desktop-switch@}
+            inst=${inst%.service}
+            if ((block)); then
+                closefds "$SWITCH" "$inst" >>"$FAKE/switch.log" 2>&1 || exit 1
+            else
+                closefds "$SWITCH" "$inst" >>"$FAKE/switch.log" 2>&1 </dev/null &
+            fi ;;
+        command-gaming@*) start_gaming "$u" ;;
+        "$kde_unit")
+            sleep 1000 &
+            echo $! >"$FAKE/kwin.pid"
+            echo active >"$units/$u" ;;
+        *) echo active >"$units/$u" ;;
+        esac
+    done ;;
+*) exit 0 ;;
+esac

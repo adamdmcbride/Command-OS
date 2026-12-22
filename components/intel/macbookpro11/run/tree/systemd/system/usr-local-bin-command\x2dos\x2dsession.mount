@@ -1,0 +1,16 @@
+# MacBookPro11,1: the Omarchy bindings call /usr/local/bin/command-os-session. The updated
+# controller (components/intel/src/session.cpp, with the desktop switch entries) comes from the
+# boot file and is bound over the installed one for this boot only. The disk is not changed.
+[Unit]
+Description=Command OS session controller from the boot file
+ConditionPathExists=/usr/local/bin/command-os-session
+ConditionPathExists=/run/command-os/bin/command-os-session
+
+[Mount]
+What=/run/command-os/bin/command-os-session
+Where=/usr/local/bin/command-os-session
+Type=none
+Options=bind,ro
+
+[Install]
+WantedBy=local-fs.target

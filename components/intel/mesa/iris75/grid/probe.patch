@@ -1,0 +1,75 @@
+--- a/rays.cpp
++++ b/rays.cpp
+@@ -7,6 +7,8 @@
+ // Source Project. Both under Apache 2.0, see ../iris70/LICENSE-2.0.txt.
+ // Changes: fixed depth, raw float storage, bounded passes and a miss control.
+ #include "anv_hsw_residency.hpp"
++// Additional changes: automatic grid-stride paging and fence-gated readback.
++#include "anv_hsw_grid.hpp"
+ #include <algorithm>
+ #include <cmath>
+ #include <cstring>
+@@ -484,16 +486,18 @@
+   hsw::ResidentSet<2> pages(gpu, device, inBytes + outBytes);
+   require(!pages.open(0, uint64_t(total) * 16, inBytes) &&
+           !pages.open(1, uint64_t(total) * 4, outBytes), "open stores");
+-  auto pass = [&](U part, bool control) {
+-    const uint64_t a = uint64_t(part) * inBytes;
+-    const uint64_t b = uint64_t(part) * outBytes;
+-    VK(pages.pin(0, a, inBytes));
+-    VK(pages.pin(1, b, outBytes));
+-    require(pages.used() == inBytes + outBytes, "unaccounted residency");
++  VkPhysicalDeviceProperties limits;
++  vkGetPhysicalDeviceProperties(gpu, &limits);
++  const hsw::Grid grid{total, 8u * 128, count, sizeof(Origin), sizeof(U)};
++  auto run = [&](U first, U last, bool control) {
++    require(hsw::run_grid(pages, grid, inBytes + outBytes,
++                          limits.limits.maxStorageBufferRange, sysconf(_SC_PAGESIZE),
++                          first, last, [&](const hsw::Grid::Slice &slice) {
++    const U part = U(slice.first / count);
+     auto *src = static_cast<Origin *>(pages.host(0));
+     for (U k = 0; k < count; ++k) {
+       src[k] = origin(part * count + k);
+-      if (control && (k & 1)) src[k].x += 2.f;
++      if (control && ((k + part) & 1)) src[k].x += 2.f;
+     }
+     std::memset(pages.host(1), 0xff, outBytes);
+     VkDescriptorBufferInfo in{pages.buffer(0), 0, VK_WHOLE_SIZE};
+@@ -522,26 +526,29 @@
+     const auto *dst = static_cast<const U *>(pages.host(1));
+     U hits = 0;
+     for (U k=0; k<count; ++k) {
+-      if (dst[k] != ((control && (k & 1)) ? 0u : 2u))
++      if (dst[k] != ((control && ((k + part) & 1)) ? 0u : 2u))
+         throw std::runtime_error("part " + std::to_string(part) + " index " +
+                                  std::to_string(k) + " observed " + std::to_string(dst[k]));
+       hits += (dst[k] == 2);
+     }
+-    require(!pages.evict(1) && !pages.evict(0) && !pages.used(), "eviction");
+-    require(!pages.discard(0, a, inBytes) && !pages.discard(1, b, outBytes),
+-            "decommit");
+     std::cout << "part=" << part << " control=" << control << " hits=" << hits
+-              << " miss=" << count-hits << " resident=" << pages.used() << std::endl;
++              << " miss=" << count-hits << " offset=" << slice.inputOffset << std::endl;
++    return true;
++    }, [&](const hsw::Grid::Slice &s) {
++      return !pages.discard(0, s.inputOffset, s.inputBytes) &&
++             !pages.discard(1, s.outputOffset, s.outputBytes);
++    }), "schedule");
++    require(!pages.used(), "idle");
+   };
+-  pass(parts-1, true);
++  run(total-count, total, true);
+   U n = full ? parts : 1;
+-  for (U i = 0; i < n; ++i) pass(parts-1-i, false);
++  run(full ? 0 : total-count, total, false);
+   vkDestroyPipeline(device, pipe, nullptr);
+   vkDestroyShaderModule(device, ci.stage.module, nullptr);
+   vkDestroyPipelineLayout(device, layout, nullptr);
+   vkDestroyDescriptorPool(device, descriptors, nullptr);
+   vkDestroyDescriptorSetLayout(device, setLayout, nullptr);
+-  std::cout << "PASS paged abi=" << sizeof(void*)*8 << " map=15 seed=1614676838"
++  std::cout << "PASS grid abi=" << sizeof(void*)*8 << " map=15 seed=1614676838"
+             << " shader=12 parts=" << n << " checked=" << uint64_t(count)*n << std::endl;
+ }
+ 

@@ -1,0 +1,30 @@
+[Unit]
+Description=Command OS VM desktop validation
+ConditionKernelCommandLine=command.vmseat=1
+ConditionVirtualization=qemu
+After=systemd-logind.service systemd-user-sessions.service command-verify.service
+Requires=opt-commandos-omarchy-root.mount
+Conflicts=getty@tty1.service
+Before=getty@tty1.service
+
+[Service]
+User=deck
+PAMName=login
+TTYPath=/dev/tty1
+StandardInput=tty
+StandardOutput=journal+console
+StandardError=journal+console
+TTYReset=yes
+TTYVHangup=yes
+Environment=XDG_SESSION_TYPE=wayland
+Environment=XDG_SESSION_CLASS=user
+Environment=LIBGL_ALWAYS_SOFTWARE=1
+Environment=LP_NUM_THREADS=2
+Environment=COMMAND_VM_TEST=1
+Environment=XDG_RUNTIME_DIR=/run/user/1000
+Environment=HYPRLAND_LOG_WLR=1
+WorkingDirectory=/home/deck
+ExecStart=/usr/bin/dbus-run-session -- /usr/bin/command-omarchy-session
+
+[Install]
+WantedBy=multi-user.target

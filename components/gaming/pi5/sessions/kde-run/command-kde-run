@@ -1,0 +1,19 @@
+#!/bin/bash
+# Put a window on the live KDE screen from a script or ssh session:
+#   command-kde-run [--wait] <program> [args...]
+# KDE's session program (command-kde-shell, started by kwin) writes its session settings to
+# /run/command-kde/session.env; this reads them, so callers never inspect KDE's processes.
+# Programs that need their own display (Gamescope, a private kwin) should use their own
+# XDG_RUNTIME_DIR and only WAYLAND_DISPLAY=/run/command-kde/kde02 from here.
+set -eu
+env_file=/run/command-kde/session.env
+[[ -r $env_file && -S /run/command-kde/kde02 ]] || { echo "command-kde-run: KDE is not running (no $env_file)" >&2; exit 3; }
+wait=0; [[ ${1:-} == --wait ]] && { wait=1; shift; }
+(( $# )) || { echo "usage: command-kde-run [--wait] program [args...]" >&2; exit 2; }
+vars=(XDG_MENU_PREFIX=plasma-)
+while IFS= read -r line; do
+    [[ $line =~ ^(DBUS_SESSION_BUS_ADDRESS|DISPLAY|XAUTHORITY|WAYLAND_DISPLAY|XDG_RUNTIME_DIR|XDG_CONFIG_HOME|XDG_CURRENT_DESKTOP|XDG_SESSION_TYPE|XDG_DATA_DIRS|KDE_SESSION_VERSION)= ]] && vars+=("$line")
+done < "$env_file"
+if (( wait )); then exec env "${vars[@]}" "$@"; fi
+setsid env "${vars[@]}" "$@" </dev/null >/dev/null 2>&1 &
+echo "command-kde-run: started $1 (pid $!)"

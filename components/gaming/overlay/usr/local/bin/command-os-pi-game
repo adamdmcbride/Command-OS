@@ -1,0 +1,120 @@
+#!/usr/bin/env python3
+"""Run an image-native client on a Pi V3D/Wayland seat with isolated compositor libraries."""
+import argparse
+import os
+from pathlib import Path
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+
+QUIET="/usr/local/bin/command-game-quiet"
+
+def stop(child):
+    if child and child.poll() is None:
+        child.terminate()
+        try: child.wait(timeout=4)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.wait()
+
+
+def run(args):
+    runtime = Path(os.environ["XDG_RUNTIME_DIR"])
+    if not runtime.is_absolute() or runtime.stat().st_uid != os.getuid() or runtime.stat().st_mode & 0o077:
+        raise RuntimeError("The seat requires its private login runtime directory.")
+    ring = Path(args.runtime).resolve(strict=True)
+    env = os.environ.copy()
+    if args.headless:
+        env.pop("DISPLAY", None)
+        env.pop("WAYLAND_DISPLAY", None)
+        env["WLR_BACKENDS"]="headless"
+        env["WLR_HEADLESS_OUTPUTS"]="1"
+    env["WLR_RENDERER"]="gles2"
+    if Path("/dev/dri/renderD128").exists(): env["WLR_RENDER_DRM_DEVICE"]="/dev/dri/renderD128"
+    def terminate(signum, _):
+        raise SystemExit(128+signum)
+    signal.signal(signal.SIGTERM,terminate)
+    signal.signal(signal.SIGHUP,terminate)
+    with tempfile.TemporaryDirectory(prefix="command-cage-", dir=runtime) as tmp:
+        home=Path(tmp)/"home"
+        home.mkdir(mode=0o700)
+        sock=Path(tmp)/"control"
+        x11=Path(tmp)/"X11-unix"
+        x11.mkdir(mode=0o700)
+        x11.chmod(0o1777)
+        args_bwrap=["bwrap","--die-with-parent","--ro-bind",str(ring),"/","--dev-bind","/dev","/dev",
+            "--ro-bind","/sys","/sys","--proc","/proc","--tmpfs","/tmp","--tmpfs","/etc","--tmpfs","/run",
+            "--dir","/tmp/.X11-unix","--bind",str(x11),"/tmp/.X11-unix",
+            "--dir",str(runtime.parent),"--dir",str(runtime),"--bind",str(runtime),str(runtime),
+            "--setenv","HOME",str(home),"--setenv","PATH","/usr/bin:/bin",
+            "--chdir","/"]
+        for shared in ["/run/udev","/run/dbus","/run/systemd","/etc/localtime","/etc/machine-id","/etc/passwd","/etc/group"]:
+            if Path(shared).exists(): args_bwrap += ["--ro-bind",shared,shared]
+        if os.path.exists("/run/seatd.sock"): args_bwrap += ["--bind","/run/seatd.sock","/run/seatd.sock"]
+        args_bwrap += ["/usr/bin/cage","-D","-s","--","/usr/local/lib/session-bridge",str(sock)]
+        client = compositor = None
+        with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as ctl:
+            ctl.bind(str(sock)); ctl.listen(1); ctl.settimeout(0.25)
+            try:
+                compositor=subprocess.Popen(args_bwrap,env=env)
+                for attempt in range(120):
+                    if compositor.poll() is not None: return compositor.returncode or 1
+                    try:
+                        peer,_=ctl.accept()
+                        break
+                    except socket.timeout: continue
+                else: raise RuntimeError("The Pi compositor did not publish its Wayland display.")
+                with peer, peer.makefile("rb") as stream:
+                    client_env=os.environ.copy()
+                    for name in ("WAYLAND_DISPLAY","DISPLAY","XAUTHORITY"):
+                        buf=stream.readline(1024)
+                        if not buf.endswith(b"\n"): raise RuntimeError("Broken seat handoff")
+                        value=buf[:-1].decode()
+                        if value: client_env[name]=value
+                        else: client_env.pop(name,None)
+                    cmd=args.client or ["/usr/bin/steam","-gamepadui"]
+                    if cmd[0]=="--": cmd=cmd[1:]
+                    # Pause unneeded desktop work while the client runs (components/gaming/quiet).
+                    if os.access(QUIET,os.X_OK): cmd=[QUIET,"run","--",*cmd]
+                    client=subprocess.Popen(cmd,env=client_env)
+                    while client.poll() is None:
+                        if compositor.poll() is not None: return compositor.returncode or 1
+                        try: client.wait(timeout=.25)
+                        except subprocess.TimeoutExpired: pass
+                    return client.returncode
+            finally:
+                stop(client)
+                stop(compositor)
+
+PLAY="/usr/local/bin/command-play"
+
+
+def full_screen(args):
+    """A seat game runs full screen in Gaming Mode unless asked otherwise.
+
+    command-play decides (per-app settings, COMMAND_PLAY) and runs this
+    launcher again inside Gaming Mode, where COMMAND_GAMING_SESSION is set."""
+    if args.headless or args.windowed or os.environ.get("COMMAND_GAMING_SESSION") == "1":
+        return
+    if not os.access(PLAY, os.X_OK):
+        return
+    # --windowed stops the second run from asking command-play again. Inside
+    # Gaming Mode the second run is already full screen.
+    again = [sys.executable, os.path.abspath(__file__), "--runtime", args.runtime, "--windowed", *args.client]
+    os.execv(PLAY, [PLAY, "--name", "command-game", "--", *again])
+
+
+if __name__=="__main__":
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--runtime",default="/opt/command-os/pi-gpu")
+    p.add_argument("--headless",action="store_true")
+    p.add_argument("--windowed",action="store_true",help="run on the desktop instead of Gaming Mode")
+    p.add_argument("client",nargs=argparse.REMAINDER)
+    try:
+        parsed=p.parse_args()
+        full_screen(parsed)
+        sys.exit(run(parsed))
+    except (OSError,RuntimeError,KeyError) as exc:
+        print("command-os-pi-game:",exc,file=sys.stderr); sys.exit(1)

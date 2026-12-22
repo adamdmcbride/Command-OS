@@ -1,0 +1,46 @@
+HASH probe rc=0 5aa1115af3a89e78 lines=3978 9bcdc935
+HASH fp64-determinant_dmat4 rc=0 768aabf8eb639652 lines=39833 b6fd47c0
+HASH fp64-inverse_dmat3 rc=0 e7a767948ed8e752 lines=33063 6b022d02
+HASH fp64-inverse_dmat4 rc=0 7ce614fd020a0f57 lines=118289 99f51a5d
+HASH fp64-inversesqrt_dvec4 rc=0 6e5daecf94ee3e82 lines=52479 bf65fe8d
+HASH fp64-refract_dvec4 rc=0 c9fd25c008a8e01d lines=49607 e92b5cb1
+HASH fp64-sqrt_dvec3 rc=0 f15f9eb46293276b lines=47779 9a47a047
+HASH fp64-sqrt_dvec4 rc=0 c4107ca72fa23f97 lines=63710 e7afe6e7
+HASH fp64-mix_dvec4 rc=0 9283a2e9c004df77 lines=7979 7e378265
+=== g62 (0063)
+HASH probe rc=0 7b582198a94bb298 lines=3978 9bcdc935
+HASH fp64-determinant_dmat4 rc=0 a2bae940303d3b5d lines=25 e3b0c442
+HASH fp64-inverse_dmat3 rc=0 a2bae940303d3b5d lines=25 e3b0c442
+HASH fp64-inverse_dmat4 rc=0 a2bae940303d3b5d lines=25 e3b0c442
+HASH fp64-inversesqrt_dvec4 rc=0 a2bae940303d3b5d lines=25 e3b0c442
+HASH fp64-refract_dvec4 rc=0 b66f267130c80f86 lines=49502 21f8ad50
+HASH fp64-sqrt_dvec3 rc=0 a2bae940303d3b5d lines=25 e3b0c442
+HASH fp64-sqrt_dvec4 rc=0 a2bae940303d3b5d lines=25 e3b0c442
+HASH fp64-mix_dvec4 rc=0 0c0f6a1b54973cb9 lines=12240 7a649f72
+=== g63 (0063 + test-only 9004)
+   1 SPILLWALK-OUT temp=15 type=0 range=[15,169] uses=[17,172] n=5 valid=0
+=== profiles (M5 shim, 8 GB cap)
+g52: TIME fp64time.inverse_dmat4 link_ms=2294 first_draw_ms=44240 rc=0  RSS peak 5132 MB, last 735 MB
+ 28.63% v3d_register_allocate
+  8.93% is_end_of_tmu_sequence
+  8.64% ra_allocate
+  7.91% v3d_update_spill_graph
+  6.63% ra_get_spill_benefit
+  3.95% vir_get_nsrc
+  3.89% ??
+g61: TIME fp64time.inverse_dmat4 link_ms=1303 first_draw_ms=33527 rc=0  RSS peak 5131 MB, last 735 MB
+ 29.42% v3d_register_allocate
+  9.69% is_end_of_tmu_sequence
+  9.44% ra_allocate
+  8.80% v3d_update_spill_graph
+  6.30% ra_get_spill_benefit
+  3.85% vir_get_nsrc
+  2.58% v3d_qpu_mul_op_num_src
+g62: TIME fp64time.inverse_dmat4 link_ms=1358 first_draw_ms=25040 rc=0  RSS peak 5865 MB, last 1089 MB
+ 21.88% v3d_register_allocate
+ 18.60% ra_allocate
+ 10.87% ra_get_spill_benefit
+  6.21% v3d_update_spill_graph
+  3.90% ra_compact_adjacency
+  3.37% vir_calculate_live_intervals
+  2.90% update_pq_info

@@ -1,0 +1,2958 @@
+diff --git a/include/vulkan/vulkan_core.h b/include/vulkan/vulkan_core.h
+index e9dc3d5..3694c88 100644
+--- a/include/vulkan/vulkan_core.h
++++ b/include/vulkan/vulkan_core.h
+@@ -65,7 +65,7 @@ extern "C" {
+ 
+ //#define VK_API_VERSION VK_MAKE_API_VERSION(0, 1, 0, 0) // Patch version should always be set to 0
+ // Version of this file
+-#define VK_HEADER_VERSION 370
++#define VK_HEADER_VERSION 371
+ // Complete version of this file
+ #define VK_HEADER_VERSION_COMPLETE VK_MAKE_API_VERSION(0, 1, 4, VK_HEADER_VERSION)
+ 
+@@ -180,6 +180,7 @@ typedef enum VKAPI_NODISCARD VkResult {
+     VK_OPERATION_NOT_DEFERRED_KHR = 1000268003,
+     VK_ERROR_INVALID_VIDEO_STD_PARAMETERS_KHR = -1000299000,
+     VK_ERROR_COMPRESSION_EXHAUSTED_EXT = -1000338000,
++    VK_ERROR_INCOMPATIBLE_APPLICATION_DRIVER_STATE_NV = -1000432000,
+     VK_INCOMPATIBLE_SHADER_BINARY_EXT = 1000482000,
+     VK_PIPELINE_BINARY_MISSING_KHR = 1000483000,
+     VK_ERROR_NOT_ENOUGH_SPACE_KHR = -1000483000,
+@@ -1084,6 +1085,9 @@ typedef enum VkStructureType {
+     VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_LINEAR_SWEPT_SPHERES_DATA_NV = 1000429009,
+     VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_SPHERES_DATA_NV = 1000429010,
+     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_LINEAR_COLOR_ATTACHMENT_FEATURES_NV = 1000430000,
++    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_APPLICATION_DRIVER_STATE_FEATURES_NV = 1000432000,
++    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_APPLICATION_DRIVER_STATE_PROPERTIES_NV = 1000432001,
++    VK_STRUCTURE_TYPE_APPLICATION_DRIVER_STATE_RESTORE_INFO_NV = 1000432002,
+     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_MAXIMAL_RECONVERGENCE_FEATURES_KHR = 1000434000,
+     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_COMPRESSION_CONTROL_SWAPCHAIN_FEATURES_EXT = 1000437000,
+     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_PROCESSING_FEATURES_QCOM = 1000440000,
+@@ -1499,6 +1503,15 @@ typedef enum VkStructureType {
+     VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_ALIGNMENT_ALLOCATE_INFO_VALVE = 1000709002,
+     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_YCBCR_IMAGE_MIPMAPS_FEATURES_NV = 1000714000,
+     VK_STRUCTURE_TYPE_YCBCR_IMAGE_MIPMAPS_IMAGE_FORMAT_PROPERTIES_NV = 1000714001,
++    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VIDEO_ENCODE_DOWNSAMPLED_PICTURES_FEATURES_NV = 1000715000,
++    VK_STRUCTURE_TYPE_VIDEO_ENCODE_DOWNSAMPLED_PICTURES_CAPABILITIES_NV = 1000715001,
++    VK_STRUCTURE_TYPE_VIDEO_ENCODE_QUALITY_LEVEL_DOWNSAMPLED_PICTURES_PROPERTIES_NV = 1000715002,
++    VK_STRUCTURE_TYPE_VIDEO_ENCODE_DOWNSAMPLED_PICTURES_INFO_NV = 1000715003,
++    VK_STRUCTURE_TYPE_VIDEO_ENCODE_DOWNSAMPLED_PICTURES_SESSION_CREATE_INFO_NV = 1000715005,
++    VK_STRUCTURE_TYPE_VIDEO_ENCODE_DOWNSAMPLED_PICTURE_IMAGE_CREATE_INFO_NV = 1000715006,
++    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VIDEO_ENCODE_RATE_LIMITED_QUANTIZATION_MAP_FEATURES_NV = 1000717000,
++    VK_STRUCTURE_TYPE_VIDEO_ENCODE_RATE_LIMITED_QUANTIZATION_MAP_CAPABILITIES_NV = 1000717001,
++    VK_STRUCTURE_TYPE_VIDEO_ENCODE_RATE_LIMITED_QUANTIZATION_MAP_INFO_NV = 1000717002,
+     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_HDR_SMPTE_ST_209450_FEATURES_GOOGLE = 1000718000,
+     VK_STRUCTURE_TYPE_HDR_SMPTE_ST_209450_GOOGLE = 1000718001,
+     VK_STRUCTURE_TYPE_SURFACE_CAPABILITIES_HDR_SMPTE_ST_209450_GOOGLE = 1000718002,
+@@ -6237,6 +6250,7 @@ typedef enum VkDriverId {
+     VK_DRIVER_ID_NIKKI = 33,
+     VK_DRIVER_ID_MOMOTEN = 34,
+     VK_DRIVER_ID_AURORA_BOREALIS = 35,
++    VK_DRIVER_ID_MESA_DORAJI = 36,
+     VK_DRIVER_ID_AMD_PROPRIETARY_KHR = VK_DRIVER_ID_AMD_PROPRIETARY,
+     VK_DRIVER_ID_AMD_OPEN_SOURCE_KHR = VK_DRIVER_ID_AMD_OPEN_SOURCE,
+     VK_DRIVER_ID_MESA_RADV_KHR = VK_DRIVER_ID_MESA_RADV,
+@@ -9285,6 +9299,7 @@ typedef enum VkVideoSessionCreateFlagBitsKHR {
+     VK_VIDEO_SESSION_CREATE_ALLOW_ENCODE_QUANTIZATION_DELTA_MAP_BIT_KHR = 0x00000008,
+     VK_VIDEO_SESSION_CREATE_ALLOW_ENCODE_EMPHASIS_MAP_BIT_KHR = 0x00000010,
+     VK_VIDEO_SESSION_CREATE_INLINE_SESSION_PARAMETERS_BIT_KHR = 0x00000020,
++    VK_VIDEO_SESSION_CREATE_ALLOW_ENCODE_DOWNSAMPLED_PICTURES_BIT_NV = 0x00000080,
+     VK_VIDEO_SESSION_CREATE_FLAG_BITS_MAX_ENUM_KHR = 0x7FFFFFFF
+ } VkVideoSessionCreateFlagBitsKHR;
+ typedef VkFlags VkVideoSessionCreateFlagsKHR;
+@@ -22931,6 +22946,51 @@ typedef struct VkPhysicalDeviceLinearColorAttachmentFeaturesNV {
+ 
+ 
+ 
++// VK_NV_application_driver_state is a preprocessor guard. Do not pass it to API calls.
++#define VK_NV_application_driver_state 1
++
++#define VK_NV_APPLICATION_DRIVER_STATE_SPEC_VERSION 1
++#define VK_NV_APPLICATION_DRIVER_STATE_EXTENSION_NAME "VK_NV_application_driver_state"
++
++typedef struct VkPhysicalDeviceApplicationDriverStateFeaturesNV {
++    VkStructureType    sType;
++    void*              pNext;
++    VkBool32           applicationDriverState;
++} VkPhysicalDeviceApplicationDriverStateFeaturesNV;
++
++typedef struct VkPhysicalDeviceApplicationDriverStatePropertiesNV {
++    VkStructureType    sType;
++    void*              pNext;
++    uint8_t            driverStateCompatUUID[VK_UUID_SIZE];
++} VkPhysicalDeviceApplicationDriverStatePropertiesNV;
++
++typedef struct VkApplicationDriverStateRestoreInfoNV {
++    VkStructureType    sType;
++    const void*        pNext;
++    size_t             restoreDataSize;
++    const void*        pRestoreData;
++} VkApplicationDriverStateRestoreInfoNV;
++
++
++typedef VkResult (VKAPI_PTR *PFN_vkGetApplicationDriverStateDataNV)(VkPhysicalDevice physicalDevice, size_t* pDataSize, void* pData);
++typedef VkResult (VKAPI_PTR *PFN_vkRestoreApplicationDriverStateNV)(VkPhysicalDevice physicalDevice, const VkApplicationDriverStateRestoreInfoNV* pRestoreInfo);
++
++#ifndef VK_NO_PROTOTYPES
++
++#ifndef VK_ONLY_EXPORTED_PROTOTYPES
++VKAPI_ATTR VkResult VKAPI_CALL vkGetApplicationDriverStateDataNV(
++    VkPhysicalDevice                            physicalDevice,
++    size_t*                                     pDataSize,
++    void*                                       pData);
++#endif
++#ifndef VK_ONLY_EXPORTED_PROTOTYPES
++VKAPI_ATTR VkResult VKAPI_CALL vkRestoreApplicationDriverStateNV(
++    VkPhysicalDevice                            physicalDevice,
++    const VkApplicationDriverStateRestoreInfoNV* pRestoreInfo);
++#endif
++#endif
++
++
+ // VK_GOOGLE_surfaceless_query is a preprocessor guard. Do not pass it to API calls.
+ #define VK_GOOGLE_surfaceless_query 1
+ 
+@@ -27380,6 +27440,133 @@ typedef struct VkYcbcrImageMipmapsImageFormatPropertiesNV {
+ 
+ 
+ 
++// VK_NV_video_encode_downsampled_pictures is a preprocessor guard. Do not pass it to API calls.
++#define VK_NV_video_encode_downsampled_pictures 1
++
++#define VK_NV_VIDEO_ENCODE_DOWNSAMPLED_PICTURES_SPEC_VERSION 1
++#define VK_NV_VIDEO_ENCODE_DOWNSAMPLED_PICTURES_EXTENSION_NAME "VK_NV_video_encode_downsampled_pictures"
++
++typedef enum VkVideoEncodeDownsamplingFilterClassNV {
++    VK_VIDEO_ENCODE_DOWNSAMPLING_FILTER_CLASS_LOW_PASS_NV = 0,
++    VK_VIDEO_ENCODE_DOWNSAMPLING_FILTER_CLASS_POINT_SAMPLED_NV = 1,
++    VK_VIDEO_ENCODE_DOWNSAMPLING_FILTER_CLASS_MAX_ENUM_NV = 0x7FFFFFFF
++} VkVideoEncodeDownsamplingFilterClassNV;
++
++typedef enum VkVideoEncodeDownsampledPicturesCapabilityFlagBitsNV {
++    VK_VIDEO_ENCODE_DOWNSAMPLED_PICTURES_CAPABILITY_DOWNSAMPLED_INPUT_BIT_NV = 0x00000001,
++    VK_VIDEO_ENCODE_DOWNSAMPLED_PICTURES_CAPABILITY_IMPLEMENTATION_DOWNSAMPLING_BIT_NV = 0x00000002,
++    VK_VIDEO_ENCODE_DOWNSAMPLED_PICTURES_CAPABILITY_ENCODE_INPUT_MARGIN_READ_BIT_NV = 0x00000004,
++    VK_VIDEO_ENCODE_DOWNSAMPLED_PICTURES_CAPABILITY_DOWNSAMPLED_MARGIN_READ_BIT_NV = 0x00000008,
++    VK_VIDEO_ENCODE_DOWNSAMPLED_PICTURES_CAPABILITY_FLAG_BITS_MAX_ENUM_NV = 0x7FFFFFFF
++} VkVideoEncodeDownsampledPicturesCapabilityFlagBitsNV;
++typedef VkFlags VkVideoEncodeDownsampledPicturesCapabilityFlagsNV;
++
++typedef enum VkVideoEncodeDownsampledReferenceSourceFlagBitsNV {
++    VK_VIDEO_ENCODE_DOWNSAMPLED_REFERENCE_SOURCE_NONE_NV = 0,
++    VK_VIDEO_ENCODE_DOWNSAMPLED_REFERENCE_SOURCE_IMPLEMENTATION_BIT_NV = 0x00000004,
++    VK_VIDEO_ENCODE_DOWNSAMPLED_REFERENCE_SOURCE_FLAG_BITS_MAX_ENUM_NV = 0x7FFFFFFF
++} VkVideoEncodeDownsampledReferenceSourceFlagBitsNV;
++typedef VkFlags VkVideoEncodeDownsampledReferenceSourceFlagsNV;
++
++typedef enum VkVideoEncodeDownsampleFactorFlagBitsNV {
++    VK_VIDEO_ENCODE_DOWNSAMPLE_FACTOR_2X2_BIT_NV = 0x00000001,
++    VK_VIDEO_ENCODE_DOWNSAMPLE_FACTOR_4X4_BIT_NV = 0x00000002,
++    VK_VIDEO_ENCODE_DOWNSAMPLE_FACTOR_8X8_BIT_NV = 0x00000004,
++    VK_VIDEO_ENCODE_DOWNSAMPLE_FACTOR_16X16_BIT_NV = 0x00000008,
++    VK_VIDEO_ENCODE_DOWNSAMPLE_FACTOR_FLAG_BITS_MAX_ENUM_NV = 0x7FFFFFFF
++} VkVideoEncodeDownsampleFactorFlagBitsNV;
++typedef VkFlags VkVideoEncodeDownsampleFactorFlagsNV;
++
++typedef enum VkVideoEncodeDownsampledPictureComponentFlagBitsNV {
++    VK_VIDEO_ENCODE_DOWNSAMPLED_PICTURE_COMPONENT_LUMA_BIT_NV = 0x00000001,
++    VK_VIDEO_ENCODE_DOWNSAMPLED_PICTURE_COMPONENT_CHROMA_BIT_NV = 0x00000002,
++    VK_VIDEO_ENCODE_DOWNSAMPLED_PICTURE_COMPONENT_FLAG_BITS_MAX_ENUM_NV = 0x7FFFFFFF
++} VkVideoEncodeDownsampledPictureComponentFlagBitsNV;
++typedef VkFlags VkVideoEncodeDownsampledPictureComponentFlagsNV;
++
++typedef struct VkPhysicalDeviceVideoEncodeDownsampledPicturesFeaturesNV {
++    VkStructureType    sType;
++    void*              pNext;
++    VkBool32           videoEncodeDownsampledPictures;
++} VkPhysicalDeviceVideoEncodeDownsampledPicturesFeaturesNV;
++
++typedef struct VkVideoEncodeDownsampledPicturesCapabilitiesNV {
++    VkStructureType                                      sType;
++    void*                                                pNext;
++    VkVideoEncodeDownsampledPicturesCapabilityFlagsNV    flags;
++    VkVideoEncodeDownsampledReferenceSourceFlagsNV       supportedReferenceSources;
++    VkExtent2D                                           minEncodeInputCodedExtent;
++    VkVideoEncodeDownsampleFactorFlagsNV                 supportedDownsampleFactors;
++    VkVideoEncodeDownsampledPictureComponentFlagsNV      requiredComponents;
++    VkExtent2D                                           downsampledPictureGranularity;
++} VkVideoEncodeDownsampledPicturesCapabilitiesNV;
++
++typedef struct VkVideoEncodeQualityLevelDownsampledPicturesPropertiesNV {
++    VkStructureType                                      sType;
++    void*                                                pNext;
++    VkBool32                                             prefersDownsampledPictures;
++    VkVideoEncodeDownsampledReferenceSourceFlagBitsNV    preferredReferenceSource;
++    VkVideoEncodeDownsampleFactorFlagsNV                 usedDownsampleFactors;
++} VkVideoEncodeQualityLevelDownsampledPicturesPropertiesNV;
++
++typedef struct VkVideoEncodeDownsampledPicturesInfoNV {
++    VkStructureType                                      sType;
++    const void*                                          pNext;
++    VkVideoEncodeDownsampleFactorFlagsNV                 downsampleFactors;
++    uint32_t                                             downsampledInputPictureCount;
++    const VkVideoPictureResourceInfoKHR*                 pDownsampledInputPictures;
++    VkVideoEncodeDownsamplingFilterClassNV               filterClass;
++    VkVideoEncodeDownsampledReferenceSourceFlagBitsNV    referenceSource;
++    VkVideoEncodeDownsampledPictureComponentFlagsNV      components;
++} VkVideoEncodeDownsampledPicturesInfoNV;
++
++typedef struct VkVideoEncodeDownsampledPicturesSessionCreateInfoNV {
++    VkStructureType                         sType;
++    const void*                             pNext;
++    VkVideoEncodeDownsampleFactorFlagsNV    downsampleFactors;
++} VkVideoEncodeDownsampledPicturesSessionCreateInfoNV;
++
++typedef struct VkVideoEncodeDownsampledPictureImageCreateInfoNV {
++    VkStructureType                         sType;
++    const void*                             pNext;
++    VkVideoEncodeDownsampleFactorFlagsNV    downsampleFactors;
++} VkVideoEncodeDownsampledPictureImageCreateInfoNV;
++
++
++
++// VK_NV_video_encode_rate_limited_quantization_map is a preprocessor guard. Do not pass it to API calls.
++#define VK_NV_video_encode_rate_limited_quantization_map 1
++
++#define VK_NV_VIDEO_ENCODE_RATE_LIMITED_QUANTIZATION_MAP_SPEC_VERSION 1
++#define VK_NV_VIDEO_ENCODE_RATE_LIMITED_QUANTIZATION_MAP_EXTENSION_NAME "VK_NV_video_encode_rate_limited_quantization_map"
++
++typedef enum VkVideoEncodeRateLimitedQuantizationMapFlagBitsNV {
++    VK_VIDEO_ENCODE_RATE_LIMITED_QUANTIZATION_MAP_LIMIT_NEGATIVE_DELTAS_BIT_NV = 0x00000001,
++    VK_VIDEO_ENCODE_RATE_LIMITED_QUANTIZATION_MAP_LIMIT_POSITIVE_DELTAS_BIT_NV = 0x00000002,
++    VK_VIDEO_ENCODE_RATE_LIMITED_QUANTIZATION_MAP_FLAG_BITS_MAX_ENUM_NV = 0x7FFFFFFF
++} VkVideoEncodeRateLimitedQuantizationMapFlagBitsNV;
++typedef VkFlags VkVideoEncodeRateLimitedQuantizationMapFlagsNV;
++
++typedef struct VkPhysicalDeviceVideoEncodeRateLimitedQuantizationMapFeaturesNV {
++    VkStructureType    sType;
++    void*              pNext;
++    VkBool32           videoEncodeRateLimitedQuantizationMap;
++} VkPhysicalDeviceVideoEncodeRateLimitedQuantizationMapFeaturesNV;
++
++typedef struct VkVideoEncodeRateLimitedQuantizationMapCapabilitiesNV {
++    VkStructureType                                   sType;
++    void*                                             pNext;
++    VkVideoEncodeRateLimitedQuantizationMapFlagsNV    rateLimitedDeltaFlags;
++} VkVideoEncodeRateLimitedQuantizationMapCapabilitiesNV;
++
++typedef struct VkVideoEncodeRateLimitedQuantizationMapInfoNV {
++    VkStructureType    sType;
++    const void*        pNext;
++    VkBool32           rateLimited;
++} VkVideoEncodeRateLimitedQuantizationMapInfoNV;
++
++
++
+ // VK_GOOGLE_hdr_smpte_st_209450_metadata is a preprocessor guard. Do not pass it to API calls.
+ #define VK_GOOGLE_hdr_smpte_st_209450_metadata 1
+ 
+diff --git a/src/gallium/drivers/crocus/crocus_state.c b/src/gallium/drivers/crocus/crocus_state.c
+index e74c6fb..770526b 100644
+--- a/src/gallium/drivers/crocus/crocus_state.c
++++ b/src/gallium/drivers/crocus/crocus_state.c
+@@ -3073,12 +3073,16 @@ crocus_set_shader_images(struct pipe_context *ctx,
+    struct crocus_genx_state *genx = ice->state.genx;
+    struct isl_image_param *image_params = genx->shaders[stage].image_param;
+ 
+-   shs->bound_image_views &= ~u_bit_consecutive64(start_slot, count);
++   /* Trailing slots have no input descriptor but still own a resource. */
++   const unsigned end = count + unbind_num_trailing_slots;
++   assert(start_slot + end <= PIPE_MAX_SHADER_IMAGES);
++   assert(start_slot + end <= 64);
++   shs->bound_image_views &= ~u_bit_consecutive64(start_slot, end);
+ 
+-   for (unsigned i = 0; i < count; i++) {
++   for (unsigned i = 0; i < end; i++) {
+       struct crocus_image_view *iv = &shs->image[start_slot + i];
+ 
+-      if (p_images && p_images[i].resource) {
++      if (i < count && p_images && p_images[i].resource) {
+          const struct pipe_image_view *img = &p_images[i];
+          struct crocus_resource *res = (void *) img->resource;
+ 
+diff --git a/src/intel/compiler/elk/elk_compiler.c b/src/intel/compiler/elk/elk_compiler.c
+index f0e11bc..4d4953f 100644
+--- a/src/intel/compiler/elk/elk_compiler.c
++++ b/src/intel/compiler/elk/elk_compiler.c
+@@ -27,7 +27,11 @@ elk_compiler_create(void *mem_ctx, const struct intel_device_info *devinfo)
+    if (devinfo->ver < 8)
+       elk_vec4_alloc_reg_set(compiler);
+ 
+-   compiler->precise_trig = debug_get_bool_option("INTEL_PRECISE_TRIG", false);
++   /* On Haswell the native SIN and COS instructions overshoot +/-1.
++    * Enable ELK's existing amplitude correction. precise_trig is already
++    * part of the compiler configuration used to identify cached code. */
++   compiler->precise_trig = debug_get_bool_option(
++      "INTEL_PRECISE_TRIG", devinfo->platform == INTEL_PLATFORM_HSW);
+ 
+    compiler->has_negative_rhw_bug = devinfo->verx10 == 40;
+ 
+diff --git a/src/intel/compiler/elk/elk_compiler.h b/src/intel/compiler/elk/elk_compiler.h
+index 6b0af51..a1c3432 100644
+--- a/src/intel/compiler/elk/elk_compiler.h
++++ b/src/intel/compiler/elk/elk_compiler.h
+@@ -362,7 +362,7 @@ struct elk_gs_prog_key
+     */
+    unsigned nr_userclip_plane_consts:4;
+    unsigned clamp_pointsize:1;
+-   unsigned padding:27;
++   unsigned preserve_streams_for_stats:1, padding:26;
+ };
+ 
+ enum elk_sf_primitive {
+@@ -1222,6 +1222,8 @@ struct elk_gs_prog_data
+    unsigned control_data_format;
+ 
+    bool include_primitive_id;
++   /* Post-lowering EmitStreamVertex targets, including uncaptured streams. */
++   uint8_t active_stream_mask;
+ 
+    /**
+     * The number of vertices emitted, if constant - otherwise -1.
+diff --git a/src/intel/compiler/elk/elk_fs_nir.cpp b/src/intel/compiler/elk/elk_fs_nir.cpp
+index 535ed81..0c66389 100644
+--- a/src/intel/compiler/elk/elk_fs_nir.cpp
++++ b/src/intel/compiler/elk/elk_fs_nir.cpp
+@@ -2280,11 +2280,11 @@ emit_gs_vertex(nir_to_elk_state &ntb, const nir_src &vertex_count_nir_src,
+     * If the SOL stage is enabled, "Render Stream Select" is honored and
+     * primitives bound to non-zero streams are discarded after stream output.
+     *
+-    * Since the only purpose of primives sent to non-zero streams is to
+-    * be recorded by transform feedback, we can simply discard all geometry
+-    * bound to these streams when transform feedback is disabled.
++    * Generated primitive queries can observe nonzero streams even when
++    * no outputs are captured. The driver must enable SOL for this mode.
+     */
+-   if (stream_id > 0 && !s.nir->info.has_transform_feedback_varyings)
++   if (stream_id > 0 && !s.nir->info.has_transform_feedback_varyings &&
++       !s.gs_compile->key.preserve_streams_for_stats)
+       return;
+ 
+    /* If we're outputting 32 control data bits or less, then we can wait
+diff --git a/src/intel/compiler/elk/elk_nir.c b/src/intel/compiler/elk/elk_nir.c
+index cad226a..265d901 100644
+--- a/src/intel/compiler/elk/elk_nir.c
++++ b/src/intel/compiler/elk/elk_nir.c
+@@ -970,6 +970,37 @@ hsw_f64_dot(const nir_instr *instr, UNUSED const void *data)
+           (a->op == nir_op_fdot2 || a->op == nir_op_fdot3 || a->op == nir_op_fdot4);
+ }
+ 
++/* Perform lane permutations on full dwords on Haswell. Zero-extension and
++ * truncation preserve the payload bits, including signed values. Neither
++ * arithmetic reductions nor lane selectors should change their width.
++ */
++static bool
++hsw_widen_lane_move(nir_builder *b, nir_intrinsic_instr *intr, void *data)
++{
++   switch (intr->intrinsic) {
++   case nir_intrinsic_read_invocation:
++   case nir_intrinsic_read_first_invocation:
++   case nir_intrinsic_shuffle:
++   case nir_intrinsic_quad_broadcast:
++   case nir_intrinsic_quad_swap_horizontal:
++   case nir_intrinsic_quad_swap_vertical:
++   case nir_intrinsic_quad_swap_diagonal:
++      break;
++   default:
++      return false;
++   }
++   const unsigned bits = intr->def.bit_size;
++   if (bits != 8 && bits != 16)
++      return false;
++   b->cursor = nir_before_instr(&intr->instr);
++   nir_src_rewrite(&intr->src[0], nir_u2u32(b, intr->src[0].ssa));
++   intr->def.bit_size = 32;
++   b->cursor = nir_after_instr(&intr->instr);
++   nir_def *result = nir_u2uN(b, &intr->def, bits);
++   nir_def_rewrite_uses_after(&intr->def, result);
++   return true;
++}
++
+ /* Does some simple lowering and runs the standard suite of optimizations
+  *
+  * This is intended to be called more-or-less directly after you get the
+@@ -1086,6 +1117,9 @@ elk_preprocess_nir(const struct elk_compiler *compiler, nir_shader *nir,
+       .lower_shuffle_to_32bit = devinfo->platform == INTEL_PLATFORM_HSW,
+    };
+    OPT(nir_lower_subgroups, &subgroups_options);
++   if (devinfo->platform == INTEL_PLATFORM_HSW)
++      nir_shader_intrinsics_pass(nir, hsw_widen_lane_move,
++                                 nir_metadata_control_flow, NULL);
+ 
+    nir_variable_mode indirect_mask =
+       elk_nir_no_indirect_mask(compiler, nir->info.stage);
+@@ -1332,6 +1366,18 @@ get_mem_access_size_align(nir_intrinsic_op intrin, uint8_t bytes,
+ {
+    const uint32_t align = nir_combined_align(align_mul, align_offset);
+ 
++   /* Keep narrow temporary arrays on the byte-scattered path on HSW.
++    * A vec3 of words has a six-byte stride. Using dword stores for
++    * aligned components mixes two message paths with the indirect reads. */
++   if (cb_data && bit_size == 16 && align >= 2 && bytes >= 2 &&
++       (intrin == nir_intrinsic_load_scratch ||
++        intrin == nir_intrinsic_store_scratch)) {
++      return (nir_mem_access_size_align) {
++         .bit_size = 16, .num_components = 1, .align = 2,
++         .shift = nir_mem_access_shift_method_scalar,
++      };
++   }
++
+    if (cb_data && (intrin == nir_intrinsic_load_ubo ||
+                    (!*(const bool *)cb_data &&
+                     (intrin == nir_intrinsic_load_ssbo ||
+@@ -1514,6 +1560,7 @@ hsw_vec4_int_width(const nir_instr *instr, UNUSED void *data)
+    case nir_op_imul:
+    case nir_op_isub:
+    case nir_op_ineg:
++   case nir_op_iabs:
+    case nir_op_inot:
+       return 32;
+    default:
+@@ -1532,6 +1579,10 @@ hsw_vec4_word(nir_builder *b, const nir_alu_src *input, unsigned lane,
+          return nir_channel(b, input->src.ssa, c);
+       if (width != 16 && width != 8)
+          return NULL;
++      /* A missing incoming value may take any bit pattern. Materialize
++       * zero before extending it to avoid a narrow Align16 conversion. */
++      if (nir_src_is_undef(input->src))
++         return nir_imm_int(b, 0);
+       if (nir_src_is_const(input->src))
+          return nir_imm_int(b, nir_src_comp_as_uint(input->src, c));
+       if (nir_def_instr(input->src.ssa)->type == nir_instr_type_undef)
+@@ -1938,6 +1989,16 @@ elk_postprocess_nir(nir_shader *nir, const struct elk_compiler *compiler,
+       OPT(intel_nir_lower_non_uniform_barycentric_at_sample);
+    }
+ 
++   /* Preserve both halves independently across divergent physical loads
++    * on Haswell. In particular a 32-bit use of the low half must not
++    * inherit the lane spacing of an interleaved 64-bit register. */
++   if (is_scalar && devinfo->platform == INTEL_PLATFORM_HSW &&
++       OPT(nir_lower_64bit_phis)) {
++      OPT(nir_opt_algebraic);
++      OPT(nir_opt_copy_prop);
++      OPT(nir_opt_dce);
++   }
++
+    if (!is_scalar && devinfo->platform == INTEL_PLATFORM_HSW) {
+       OPT(nir_shader_alu_pass, hsw_narrow_cast, nir_metadata_control_flow, NULL);
+       OPT(nir_lower_bit_size, hsw_vec4_int_width, NULL);
+diff --git a/src/intel/compiler/elk/elk_vec4_generator.cpp b/src/intel/compiler/elk/elk_vec4_generator.cpp
+index fa49ade..0c04014 100644
+--- a/src/intel/compiler/elk/elk_vec4_generator.cpp
++++ b/src/intel/compiler/elk/elk_vec4_generator.cpp
+@@ -1060,7 +1060,7 @@ generate_tcs_get_primitive_id(struct elk_codegen *p, struct elk_reg dst)
+ static void
+ generate_tcs_create_barrier_header(struct elk_codegen *p,
+                                    struct elk_vue_prog_data *prog_data,
+-                                   struct elk_reg dst)
++                                   struct elk_reg dst, const struct elk_reg *ack)
+ {
+    const struct intel_device_info *devinfo = p->devinfo;
+    const bool ivb = devinfo->platform == INTEL_PLATFORM_IVB ||
+@@ -1073,7 +1073,13 @@ generate_tcs_create_barrier_header(struct elk_codegen *p,
+    elk_set_default_mask_control(p, ELK_MASK_DISABLE);
+ 
+    /* Zero the message header */
+-   elk_MOV(p, retype(dst, ELK_REGISTER_TYPE_UD), elk_imm_ud(0u));
++   if (ack) {
++      /* Keep a hardware read-after-write dependency on the URB response. */
++      elk_AND(p, retype(dst, ELK_REGISTER_TYPE_UD),
++              retype(*ack, ELK_REGISTER_TYPE_UD), elk_imm_ud(0u));
++   } else {
++      elk_MOV(p, retype(dst, ELK_REGISTER_TYPE_UD), elk_imm_ud(0u));
++   }
+ 
+    /* Copy "Barrier ID" from r0.2, bits 16:13 (Gfx7.5+) or 15:12 (Gfx7) */
+    elk_AND(p, m0_2,
+@@ -2218,7 +2224,8 @@ generate_code(struct elk_codegen *p,
+          break;
+ 
+       case ELK_TCS_OPCODE_CREATE_BARRIER_HEADER:
+-         generate_tcs_create_barrier_header(p, prog_data, dst);
++         generate_tcs_create_barrier_header(p, prog_data, dst,
++                                            inst->src[0].file == BAD_FILE ? nullptr : &src[0]);
+          break;
+ 
+       case ELK_TES_OPCODE_CREATE_INPUT_READ_HEADER:
+diff --git a/src/intel/compiler/elk/elk_vec4_gs_visitor.cpp b/src/intel/compiler/elk/elk_vec4_gs_visitor.cpp
+index 4509ad2..f79baad 100644
+--- a/src/intel/compiler/elk/elk_vec4_gs_visitor.cpp
++++ b/src/intel/compiler/elk/elk_vec4_gs_visitor.cpp
+@@ -410,11 +410,11 @@ vec4_gs_visitor::gs_emit_vertex(int stream_id)
+     * If the SOL stage is enabled, "Render Stream Select" is honored and
+     * primitives bound to non-zero streams are discarded after stream output.
+     *
+-    * Since the only purpose of primives sent to non-zero streams is to
+-    * be recorded by transform feedback, we can simply discard all geometry
+-    * bound to these streams when transform feedback is disabled.
++    * Generated primitive queries can observe nonzero streams even when
++    * no outputs are captured. The driver must enable SOL for this mode.
+     */
+-   if (stream_id > 0 && !nir->info.has_transform_feedback_varyings)
++   if (stream_id > 0 && !nir->info.has_transform_feedback_varyings &&
++       !c->key.preserve_streams_for_stats)
+       return;
+ 
+    /* If we're outputting 32 control data bits or less, then we can wait
+@@ -612,6 +612,7 @@ elk_compile_gs(const struct elk_compiler *compiler,
+       BITSET_TEST(nir->info.system_values_read, SYSTEM_VALUE_PRIMITIVE_ID);
+ 
+    prog_data->invocations = nir->info.gs.invocations;
++   prog_data->active_stream_mask = nir->info.gs.active_stream_mask;
+ 
+    if (compiler->devinfo->ver >= 8)
+       nir_gs_count_vertices_and_primitives(
+diff --git a/src/intel/compiler/elk/elk_vec4_nir.cpp b/src/intel/compiler/elk/elk_vec4_nir.cpp
+index 401004c..f090f02 100644
+--- a/src/intel/compiler/elk/elk_vec4_nir.cpp
++++ b/src/intel/compiler/elk/elk_vec4_nir.cpp
+@@ -364,7 +364,8 @@ vec4_visitor::get_nir_ssbo_intrinsic_index(nir_intrinsic_instr *instr)
+       /* The untyped send builder already picks the live SIMD4x2 half.
+        * Repeating the broadcast can select an unwritten upper half when
+        * only the second tessellation invocation is active. */
+-      if (devinfo->platform == INTEL_PLATFORM_HSW && stage == MESA_SHADER_TESS_EVAL &&
++      if (devinfo->platform == INTEL_PLATFORM_HSW &&
++          (stage == MESA_SHADER_TESS_EVAL || stage == MESA_SHADER_VERTEX) &&
+           (instr->intrinsic == nir_intrinsic_load_ssbo ||
+            instr->intrinsic == nir_intrinsic_store_ssbo))
+          return get_nir_src(instr->src[src]);
+@@ -1550,8 +1551,15 @@ vec4_visitor::nir_emit_alu(nir_alu_instr *instr)
+       }
+       break;
+ 
+-   case nir_op_pack_half_2x16_split:
+-      UNREACHABLE("not reached: should not occur in vertex shader");
++   case nir_op_pack_half_2x16_split: {
++      /* Image format conversion emits two scalar sources. Reuse the
++       * packed-vector implementation after explicitly assembling XY. */
++      dst_reg pair(this, glsl_vec2_type());
++      emit(MOV(writemask(pair, WRITEMASK_X), swizzle(op[0], ELK_SWIZZLE_XXXX)));
++      emit(MOV(writemask(pair, WRITEMASK_Y), swizzle(op[1], ELK_SWIZZLE_XXXX)));
++      emit_pack_half_2x16(dst, src_reg(pair));
++      break;
++   }
+ 
+    case nir_op_unpack_snorm_2x16:
+    case nir_op_unpack_unorm_2x16:
+@@ -2239,7 +2247,22 @@ vec4_visitor::nir_emit_texture(nir_tex_instr *instr)
+       src_reg swizzled(dest);
+       swizzled.swizzle = ELK_SWIZZLE4(ELK_SWIZZLE_W, ELK_SWIZZLE_W,
+                                       ELK_SWIZZLE_W, ELK_SWIZZLE_W);
+-      emit(MOV(dest, swizzled));
++      if (devinfo->platform == INTEL_PLATFORM_HSW) {
++         /* Wa_1940217, as in the scalar ELK backend. Null surfaces have
++          * width zero but the mip count in W is undefined. Use the width
++          * from this same RESINFO response for each SIMD4x2 invocation.
++          */
++         src_reg width = retype(src_reg(dest), ELK_REGISTER_TYPE_D);
++         width.swizzle = ELK_SWIZZLE_XXXX;
++         emit(CMP(dst_null_d(), width, elk_imm_d(0), ELK_CONDITIONAL_NZ));
++         vec4_instruction *sel = emit(ELK_OPCODE_SEL,
++                                      retype(dest, ELK_REGISTER_TYPE_D),
++                                      retype(swizzled, ELK_REGISTER_TYPE_D),
++                                      elk_imm_d(0));
++         sel->predicate = ELK_PREDICATE_NORMAL;
++      } else {
++         emit(MOV(dest, swizzled));
++      }
+    }
+ }
+ 
+diff --git a/src/intel/compiler/elk/elk_vec4_tcs.cpp b/src/intel/compiler/elk/elk_vec4_tcs.cpp
+index a91b4c5..f6405b8 100644
+--- a/src/intel/compiler/elk/elk_vec4_tcs.cpp
++++ b/src/intel/compiler/elk/elk_vec4_tcs.cpp
+@@ -292,7 +292,17 @@ vec4_tcs_visitor::nir_emit_intrinsic(nir_intrinsic_instr *instr)
+          vec4_visitor::nir_emit_intrinsic(instr);
+       if (nir_intrinsic_execution_scope(instr) == SCOPE_WORKGROUP) {
+          dst_reg header = dst_reg(this, glsl_uvec4_type());
+-         emit(ELK_TCS_OPCODE_CREATE_BARRIER_HEADER, header);
++         if (devinfo->verx10 == 75) {
++            /* Order outstanding patch writes against the gateway message.
++             * The generator uses a returned URB word to zero the header.
++             * The data itself must never affect the payload.
++             */
++            dst_reg ack(this, glsl_uvec4_type());
++            emit_output_urb_read(ack, 0, 0, src_reg());
++            emit(ELK_TCS_OPCODE_CREATE_BARRIER_HEADER, header, src_reg(ack));
++         } else {
++            emit(ELK_TCS_OPCODE_CREATE_BARRIER_HEADER, header);
++         }
+          emit(ELK_SHADER_OPCODE_BARRIER, dst_null_ud(), src_reg(header));
+       }
+       break;
+diff --git a/src/intel/compiler/elk/elk_vec4_tes.cpp b/src/intel/compiler/elk/elk_vec4_tes.cpp
+index 0b21d73..3cb73fe 100644
+--- a/src/intel/compiler/elk/elk_vec4_tes.cpp
++++ b/src/intel/compiler/elk/elk_vec4_tes.cpp
+@@ -157,10 +157,14 @@ vec4_tes_visitor::nir_emit_intrinsic(nir_intrinsic_instr *instr)
+          emit(ELK_TES_OPCODE_ADD_INDIRECT_URB_OFFSET, dst_reg(header),
+               input_read_header, clamped_indirect_offset);
+       } else {
+-         /* Arbitrarily only push up to 24 vec4 slots worth of data,
+-          * which is 12 registers (since each holds 2 vec4 slots).
++         /* setup_payload reserves eight GRFs per two pushed slots. On
++          * Haswell a 24-slot prefix can pin 96 GRFs before uniforms, leaving
++          * too few registers for large patch interfaces. Keep the first
++          * twelve slots in the payload and pull higher offsets through the
++          * existing URB read path.
+           */
+-         const unsigned max_push_slots = 24;
++         const unsigned max_push_slots =
++            devinfo->platform == INTEL_PLATFORM_HSW ? 12 : 24;
+          if (imm_offset < max_push_slots) {
+             src_reg src = src_reg(ATTR, imm_offset, glsl_ivec4_type());
+             src.swizzle = ELK_SWZ_COMP_INPUT(first_component);
+diff --git a/src/intel/isl/isl.c b/src/intel/isl/isl.c
+index 7c66a29..21671b1 100644
+--- a/src/intel/isl/isl.c
++++ b/src/intel/isl/isl.c
+@@ -3987,6 +3987,19 @@ isl_surf_from_mem(const struct isl_device *isl_dev,
+    struct isl_extent4d extent =
+       get_2d_array_extent(isl_dev, &tile_info, max_tiles);
+ 
++   /* Haswell clears linear memory through the rasterizer. A single
++    * scanline leaves part of each pixel quad outside the rectangle.
++    * Fold complete groups of four cache lines into four rows. Keep the
++    * same byte extent, array length, format and aligned linear pitch.
++    */
++   if (isl_dev->info->platform == INTEL_PLATFORM_HSW &&
++       tiling == ISL_TILING_LINEAR && extent.a == 1 && extent.h == 1 &&
++       fmtl->bpb == 128 && (offset & 63) == 0 &&
++       extent.w >= 32 && extent.w % 16 == 0) {
++      extent.w /= 4;
++      extent.h = 4;
++   }
++
+    /* Create the surface. */
+    isl_surf_usage_flags_t usage = ISL_SURF_USAGE_TEXTURE_BIT |
+                                   ISL_SURF_USAGE_RENDER_TARGET_BIT |
+@@ -4973,8 +4986,13 @@ isl_tile_info_get_intratile_range_el(const struct isl_tile_info *tile_info,
+        * last pixel (what we just calculated) is inclusive. Add one and round up
+        * to the tile size.
+        */
+-      *end_offset_B = ALIGN_NPOT(*end_offset_B + 1, tile_info->phys_extent_B.w *
+-                                                    tile_info->phys_extent_B.h);
++      /* Preserve the full range until isl_calc_final_size checks the
++       * device limit. ALIGN_NPOT takes uintptr_t, which truncates large
++       * byte offsets in a 32-bit client. The end tile is inclusive.
++       */
++      const uint32_t tile_B = tile_info->phys_extent_B.w *
++                              tile_info->phys_extent_B.h;
++      *end_offset_B = ROUND_DOWN_TO_NPOT(*end_offset_B, tile_B) + tile_B;
+    } else {
+       *end_offset_B += bpb / 8;
+    }
+diff --git a/src/intel/tools/intel_noop_drm_shim.c b/src/intel/tools/intel_noop_drm_shim.c
+index 5c4b843..3e50684 100644
+--- a/src/intel/tools/intel_noop_drm_shim.c
++++ b/src/intel/tools/intel_noop_drm_shim.c
+@@ -25,6 +25,7 @@
+ #include <stdlib.h>
+ #include <unistd.h>
+ #include <sys/ioctl.h>
++#include <unistd.h>
+ #include <sys/mman.h>
+ #include <sys/types.h>
+ #include <sys/socket.h>
+@@ -54,6 +55,84 @@ struct i915_bo {
+ static struct i915_device i915 = {};
+ static bool i915_device_from_json = false;
+ 
++/* Offline test only. Reuse the shim's allocation offsets as simulated
++ * GPU addresses. No command execution, synchronization or readback.
++ */
++static int
++i915_test_offsets(int fd, unsigned long request, void *arg)
++{
++   struct shim_fd *s = drm_shim_fd_lookup(fd);
++   struct drm_i915_gem_execbuffer2 *exec = arg;
++   struct drm_i915_gem_exec_object2 *objects = (void *)(uintptr_t)exec->buffers_ptr;
++   unsigned relocs = 0;
++   for (unsigned i = 0; i < exec->buffer_count; i++) {
++      struct shim_bo *bo = drm_shim_bo_lookup(s, objects[i].handle);
++      if (!bo)
++         return -1;
++      uint64_t addr = bo->mem_addr + 65536;
++      bool valid = !(addr & 4095) && addr + bo->size < (1ull << 32);
++      drm_shim_bo_put(bo);
++      if (!valid)
++         return -1;
++      objects[i].offset = addr;
++      relocs += objects[i].relocation_count;
++   }
++   if (relocs) {
++      const bool cold = !(exec->flags & I915_EXEC_NO_RELOC);
++      if (!(exec->flags & I915_EXEC_HANDLE_LUT))
++         return -1;
++      uint64_t digest = 14695981039346656037ULL;
++      for (unsigned i = 0; i < exec->buffer_count; i++) {
++         struct drm_i915_gem_relocation_entry *rs =
++            (void *)(uintptr_t)objects[i].relocs_ptr;
++         if (!objects[i].relocation_count)
++            continue;
++         struct shim_bo *bo = drm_shim_bo_lookup(s, objects[i].handle);
++         if (!bo)
++            return -1;
++         for (unsigned j = 0; j < objects[i].relocation_count; j++) {
++            struct drm_i915_gem_relocation_entry *r = &rs[j];
++            uint32_t word = 0;
++            if (r->target_handle >= exec->buffer_count || bo->size < 4 ||
++                r->offset > bo->size - 4 ||
++                pread(shim_device.mem_fd, &word, 4, bo->mem_addr + r->offset) != 4) {
++               drm_shim_bo_put(bo);
++               return -1;
++            }
++            const uint64_t target = objects[r->target_handle].offset;
++            if (cold) {
++               const uint32_t initial = target + r->delta;
++               if (pwrite(shim_device.mem_fd, &initial, 4, bo->mem_addr + r->offset) != 4) {
++                  drm_shim_bo_put(bo);
++                  return -1;
++               }
++               r->presumed_offset = target;
++               continue;
++            }
++            /* Deliberately damage a sampled word in the negative test.
++             * Do not modify the buffer or the target address.
++             */
++            if (getenv("HSW9_TEST_STALE_WORD"))
++               word ^= 4096;
++            if (r->presumed_offset != target || word != (uint32_t)(target + r->delta)) {
++               fprintf(stderr, "BAD object=%u reloc=%u word=%x expected=%x\n",
++                       i, j, word, (uint32_t)(target + r->delta));
++               drm_shim_bo_put(bo);
++               return -1;
++            }
++            digest = (digest ^ word) * 1099511628211ULL;
++         }
++         drm_shim_bo_put(bo);
++      }
++      if (!cold)
++         fprintf(stderr, "WORDS verified=%u digest=%016llx\n", relocs,
++                 (unsigned long long)digest);
++   }
++   fprintf(stderr, "MODEL bos=%u relocs=%u no_reloc=%d\n",
++           exec->buffer_count, relocs, !!(exec->flags & I915_EXEC_NO_RELOC));
++   return 0;
++}
++
+ static int
+ i915_ioctl_noop(int fd, unsigned long request, void *arg)
+ {
+@@ -553,7 +632,7 @@ static ioctl_fn_t driver_ioctls[] = {
+    [DRM_I915_GEM_CONTEXT_DESTROY] = i915_ioctl_noop,
+    [DRM_I915_GEM_CONTEXT_GETPARAM] = i915_ioctl_gem_context_getparam,
+    [DRM_I915_GEM_CONTEXT_SETPARAM] = i915_ioctl_noop,
+-   [DRM_I915_GEM_EXECBUFFER2] = i915_ioctl_noop,
++   [DRM_I915_GEM_EXECBUFFER2] = i915_test_offsets,
+    /* [DRM_I915_GEM_EXECBUFFER2_WR] = i915_ioctl_noop,
+        same value as DRM_I915_GEM_EXECBUFFER2. */
+ 
+diff --git a/src/intel/vulkan_hasvk/anv_batch_chain.c b/src/intel/vulkan_hasvk/anv_batch_chain.c
+index 8a0ad24..2244cc2 100644
+--- a/src/intel/vulkan_hasvk/anv_batch_chain.c
++++ b/src/intel/vulkan_hasvk/anv_batch_chain.c
+@@ -1186,8 +1186,8 @@ anv_cmd_buffer_add_secondary(struct anv_cmd_buffer *primary,
+  * between queues or command buffers.
+  */
+ struct anv_submit_storage {
+-   struct drm_i915_gem_exec_object2 objects[64];
+-   struct anv_bo *bos[64];
++   struct drm_i915_gem_exec_object2 objects[128];
++   struct anv_bo *bos[128];
+    struct drm_i915_gem_exec_fence fences[16];
+ };
+ 
+@@ -1230,6 +1230,67 @@ struct anv_execbuf {
+    int                                       perf_query_pass;
+ };
+ 
++/* Inspect only the failed submission, while its objects are still referenced.
++ * Never resubmit a failed batch or turn a device loss into success.
++ */
++static unsigned
++hsw_check_relocations(const struct anv_execbuf *exec)
++{
++   if (!(exec->execbuf.flags & I915_EXEC_HANDLE_LUT))
++      return 0;
++   unsigned bad = 0;
++   for (uint32_t i = 0; i < exec->bo_count; ++i) {
++      const struct drm_i915_gem_exec_object2 *obj = &exec->objects[i];
++      const struct drm_i915_gem_relocation_entry *relocs =
++         (const void *)(uintptr_t)obj->relocs_ptr;
++      for (uint32_t j = 0; j < obj->relocation_count; ++j)
++         bad += relocs[j].target_handle >= exec->bo_count;
++   }
++   return bad;
++}
++
++static void
++hsw_report_failed_submit(struct anv_device *device, struct anv_execbuf *exec,
++                         unsigned invalid)
++{
++   const int original = errno;
++   uint32_t active = 0, pending = 0;
++   int rc = anv_gem_context_get_reset_stats(device->fd, device->context_id,
++                                             &active, &pending);
++   const int ctx_error = rc == 0 ? 0 : errno;
++   unsigned missing = 0, unknown = 0, sync_errors = 0;
++   for (uint32_t i = 0; i < exec->bo_count; ++i) {
++      const struct drm_i915_gem_exec_object2 *obj = &exec->objects[i];
++      int64_t timeout = 0;
++      if (anv_gem_wait(device, obj->handle, &timeout) < 0) {
++         const int e = errno;
++         if (e == ENOENT) {
++            missing++;
++            fprintf(stderr, "HSW submit missing BO slot=%u handle=%u relocs=%u\n",
++                    i, obj->handle, obj->relocation_count);
++         } else if (e != ETIME && e != EBUSY) {
++            unknown++;
++         }
++      }
++   }
++   for (uint32_t i = 0; i < exec->syncobj_count; ++i) {
++      uint64_t value = 0;
++      uint32_t handle = exec->syncobjs[i].handle;
++      errno = 0;
++      int ret = drmSyncobjQuery(device->fd, &handle, &value, 1);
++      if (ret) {
++         sync_errors++;
++         fprintf(stderr, "HSW submit sync slot=%u handle=%u rc=%d errno=%d\n",
++                 i, handle, ret, errno);
++      }
++   }
++   fprintf(stderr, "HSW submit errno=%d context_error=%d active=%u pending=%u "
++           "objects=%u missing=%u unverified=%u bad_lut=%u syncs=%u sync_errors=%u\n",
++           original, ctx_error, active, pending, exec->bo_count, missing,
++           unknown, invalid, exec->syncobj_count, sync_errors);
++   errno = original;
++}
++
+ static void
+ anv_execbuf_finish(struct anv_execbuf *exec)
+ {
+@@ -1357,8 +1418,17 @@ anv_execbuf_add_bo(struct anv_device *device,
+ 
+             /* A quick sanity check on relocations */
+             assert(relocs->relocs[i].offset < bo->size);
+-            result = anv_execbuf_add_bo(device, exec, relocs->reloc_bos[i],
+-                                        NULL, extra_flags);
++            /* Multiple bindings often point at the same backing allocation.
++             * A cached index alone is stale across submissions. Check both
++             * the current table and the unwrapped allocation. Writes still
++             * have to merge EXEC_OBJECT_WRITE and clear EXEC_OBJECT_ASYNC.
++             */
++            struct anv_bo *target = anv_bo_unwrap(relocs->reloc_bos[i]);
++            const uint32_t index = target->exec_obj_index;
++            if (extra_flags == 0 && index < exec->bo_count &&
++                exec->bos[index] == target)
++               continue;
++            result = anv_execbuf_add_bo(device, exec, target, NULL, extra_flags);
+             if (result != VK_SUCCESS)
+                return result;
+          }
+@@ -2045,8 +2115,11 @@ anv_queue_exec_utrace_locked(struct anv_queue *queue,
+ 
+    int ret = queue->device->info->no_hw ? 0 :
+       anv_gem_execbuffer(queue->device, &execbuf.execbuf);
+-   if (ret)
++   if (ret) {
++      if (device->info->platform == INTEL_PLATFORM_HSW && errno == ENOENT)
++         hsw_report_failed_submit(device, &execbuf, UINT32_MAX);
+       result = vk_queue_set_lost(&queue->vk, "execbuf2 failed: %m");
++   }
+ 
+    struct drm_i915_gem_exec_object2 *objects = execbuf.objects;
+    for (uint32_t k = 0; k < execbuf.bo_count; k++) {
+@@ -2279,10 +2352,28 @@ anv_queue_exec_locked(struct anv_queue *queue,
+          result = vk_queue_set_lost(&queue->vk, "execbuf2 failed: %m");
+    }
+ 
++   const bool hsw_trace = device->info->platform == INTEL_PLATFORM_HSW &&
++                          INTEL_DEBUG(DEBUG_PERF);
++   const unsigned invalid = hsw_trace ? hsw_check_relocations(&execbuf) : UINT32_MAX;
++   if (hsw_trace && invalid) {
++      result = vk_queue_set_lost(&queue->vk, "HSW invalid relocation before submit: %u", invalid);
++      goto error;
++   }
+    int ret = queue->device->info->no_hw ? 0 :
+       anv_gem_execbuffer(queue->device, &execbuf.execbuf);
+-   if (ret)
++   if (ret) {
++      if (hsw_trace) {
++         const int saved = errno;
++         fprintf(stderr, "HSW submit mode=%u worker=%d waits=%u signals=%u invalid_before=%u\n",
++                 (unsigned)queue->vk.submit.mode,
++                 queue->vk.submit.mode == VK_QUEUE_SUBMIT_MODE_THREADED &&
++                 thrd_equal(queue->vk.submit.thread, thrd_current()),
++                 wait_count, signal_count, invalid);
++         errno = saved;
++         hsw_report_failed_submit(device, &execbuf, invalid);
++      }
+       result = vk_queue_set_lost(&queue->vk, "execbuf2 failed: %m");
++   }
+ 
+    if (result == VK_SUCCESS && queue->sync) {
+       result = vk_sync_wait(&device->vk, queue->sync, 0,
+diff --git a/src/intel/vulkan_hasvk/anv_blorp.c b/src/intel/vulkan_hasvk/anv_blorp.c
+index 6cc4af2..c2757b8 100644
+--- a/src/intel/vulkan_hasvk/anv_blorp.c
++++ b/src/intel/vulkan_hasvk/anv_blorp.c
+@@ -1605,10 +1605,9 @@ anv_image_clear_color(struct anv_cmd_buffer *cmd_buffer,
+                       uint32_t level, uint32_t base_layer, uint32_t layer_count,
+                       VkRect2D area, union isl_color_value clear_color)
+ {
+-   assert(image->vk.aspects == VK_IMAGE_ASPECT_COLOR_BIT);
+-
+-   /* We don't support planar images with multisampling yet */
+-   assert(image->n_planes == 1);
++   assert(util_bitcount(aspect) == 1);
++   assert(aspect & image->vk.aspects & VK_IMAGE_ASPECT_ANY_COLOR_BIT_ANV);
++   assert(image->n_planes == 1 || image->vk.samples == 1);
+ 
+    struct blorp_batch batch;
+    anv_blorp_batch_init(cmd_buffer, &batch, 0);
+diff --git a/src/intel/vulkan_hasvk/anv_cmd_buffer.c b/src/intel/vulkan_hasvk/anv_cmd_buffer.c
+index 0108b99..2bfc2fe 100644
+--- a/src/intel/vulkan_hasvk/anv_cmd_buffer.c
++++ b/src/intel/vulkan_hasvk/anv_cmd_buffer.c
+@@ -991,11 +991,14 @@ hsw_prepare_draw(struct anv_cmd_buffer *cmd)
+    k.topology = dyn->ia.primitive_topology;
+    k.polygon = dyn->rs.polygon_mode;
+    k.line_mode = dyn->rs.line.mode;
++   k.stippled = dyn->rs.line.stipple.enable;
+    k.samples = dyn->ms.rasterization_samples ? dyn->ms.rasterization_samples : VK_SAMPLE_COUNT_1_BIT;
+    k.mask = dyn->ms.sample_mask;
+    k.alpha_coverage = dyn->ms.alpha_to_coverage_enable;
+    k.alpha_one = dyn->ms.alpha_to_one_enable;
+    k.clamp = dyn->rs.depth_clamp_enable;
++   k.negative_one_to_one = dyn->vp.depth_clip_negative_one_to_one;
++   k.clip_depth = vk_rasterization_state_depth_clip_enable(&dyn->rs);
+    k.discard = dyn->rs.rasterizer_discard_enable;
+    k.logic = dyn->cb.logic_op_enable;
+    k.op = dyn->cb.logic_op;
+diff --git a/src/intel/vulkan_hasvk/anv_command_nir.cpp b/src/intel/vulkan_hasvk/anv_command_nir.cpp
+index 8b03f7f..8f15f8f 100644
+--- a/src/intel/vulkan_hasvk/anv_command_nir.cpp
++++ b/src/intel/vulkan_hasvk/anv_command_nir.cpp
+@@ -1,5 +1,63 @@
+ #include "nir/nir_builder.h"
+ 
++// Replace a long chain of scalar integer additions by a scaled add.
++// The transformation is exact modulo 2^32. Never duplicate a live prefix,
++// cross a control-flow edge, or reinterpret floating point operations.
++static bool
++command_fold_add(nir_builder *b, nir_alu_instr *alu, void *)
++{
++   auto eligible = [](const nir_alu_instr *a) {
++      return a && a->op == nir_op_iadd && a->def.bit_size == 32 &&
++             a->def.num_components == 1 &&
++             a->src[0].src.ssa->num_components == 1 &&
++             a->src[1].src.ssa->num_components == 1;
++   };
++   if (!eligible(alu) || nir_def_is_unused(&alu->def))
++      return false;
++
++   // Walk a chain only from its last instruction.
++   if (list_is_singular(&alu->def.uses)) {
++      nir_foreach_use(use, &alu->def) {
++         nir_instr *user = nir_src_use_instr(use);
++         if (user->type == nir_instr_type_alu && user->block == alu->instr.block &&
++             eligible(nir_instr_as_alu(user)))
++            return false;
++      }
++   }
++
++   for (unsigned side = 0; side < 2; ++side) {
++      nir_def *term = alu->src[side].src.ssa;
++      auto *rest = &alu->src[1 - side].src;
++      unsigned count = 1;
++      while (list_is_singular(&rest->ssa->uses)) {
++         nir_alu_instr *prev = nir_src_as_alu(*rest);
++         if (!eligible(prev) || prev->instr.block != alu->instr.block)
++            break;
++         if (prev->src[0].src.ssa == term)
++            rest = &prev->src[1].src;
++         else if (prev->src[1].src.ssa == term)
++            rest = &prev->src[0].src;
++         else
++            break;
++         ++count;
++      }
++      if (count < 16)
++         continue;
++      b->cursor = nir_before_instr(&alu->instr);
++      nir_def *scaled = nir_imul_imm(b, term, count);
++      nir_def_rewrite_uses(&alu->def, nir_iadd(b, rest->ssa, scaled));
++      return true;
++   }
++   return false;
++}
++
++extern "C" void
++anv_command_fold_adds(nir_shader *shader)
++{
++   if (nir_shader_alu_pass(shader, command_fold_add, nir_metadata_control_flow, nullptr))
++      nir_opt_dce(shader);
++}
++
+ namespace {
+ struct AddressLowering {
+    unsigned slot;
+diff --git a/src/intel/vulkan_hasvk/anv_descriptor_set.c b/src/intel/vulkan_hasvk/anv_descriptor_set.c
+index 9304689..7709119 100644
+--- a/src/intel/vulkan_hasvk/anv_descriptor_set.c
++++ b/src/intel/vulkan_hasvk/anv_descriptor_set.c
+@@ -851,17 +851,22 @@ VkResult anv_CreatePipelineLayout(
+       ANV_FROM_HANDLE(anv_descriptor_set_layout, set_layout,
+                       pCreateInfo->pSetLayouts[set]);
+       layout->set[set].layout = set_layout;
+-      anv_descriptor_set_layout_ref(set_layout);
+-
+       layout->set[set].dynamic_offset_start = dynamic_offset_count;
+-      dynamic_offset_count += set_layout->dynamic_offset_count;
++      if (set_layout) {
++         anv_descriptor_set_layout_ref(set_layout);
++         dynamic_offset_count += set_layout->dynamic_offset_count;
++      }
+    }
+    assert(dynamic_offset_count < MAX_DYNAMIC_BUFFERS);
+ 
+    blake3_hasher ctx;
+    _mesa_blake3_init(&ctx);
+    for (unsigned s = 0; s < layout->num_sets; s++) {
+-      blake3_update_descriptor_set_layout(&ctx, layout->set[s].layout);
++      /* Independent layouts preserve the slot number even for empty slots. */
++      const uint32_t present = layout->set[s].layout != NULL;
++      _mesa_blake3_update(&ctx, &present, sizeof(present));
++      if (present)
++         blake3_update_descriptor_set_layout(&ctx, layout->set[s].layout);
+       _mesa_blake3_update(&ctx, &layout->set[s].dynamic_offset_start,
+                         sizeof(layout->set[s].dynamic_offset_start));
+    }
+@@ -885,7 +890,8 @@ void anv_DestroyPipelineLayout(
+       return;
+ 
+    for (uint32_t i = 0; i < pipeline_layout->num_sets; i++)
+-      anv_descriptor_set_layout_unref(device, pipeline_layout->set[i].layout);
++      if (pipeline_layout->set[i].layout)
++         anv_descriptor_set_layout_unref(device, pipeline_layout->set[i].layout);
+ 
+    vk_object_free(&device->vk, pAllocator, pipeline_layout);
+ }
+diff --git a/src/intel/vulkan_hasvk/anv_device.c b/src/intel/vulkan_hasvk/anv_device.c
+index c01df52..ac225f5 100644
+--- a/src/intel/vulkan_hasvk/anv_device.c
++++ b/src/intel/vulkan_hasvk/anv_device.c
+@@ -273,9 +273,6 @@ get_device_extensions(const struct anv_physical_device *device,
+ #ifdef ANV_USE_WSI_PLATFORM
+       .KHR_present_id                        = true,
+       .KHR_present_id2                       = true,
+-      /* Common WSI decides: on for KHR_display-only instances. */
+-      .GOOGLE_display_timing = wsi_instance_supports_google_display_timing(
+-                                  &device->instance->vk, NULL),
+       /* Common WSI: X11 and Wayland present it on the MAILBOX path. */
+       .KHR_present_mode_fifo_latest_ready    = device->info.platform == INTEL_PLATFORM_HSW,
+       .EXT_present_mode_fifo_latest_ready    = device->info.platform == INTEL_PLATFORM_HSW,
+@@ -717,8 +714,10 @@ get_features(const struct anv_physical_device *pdevice,
+ 
+       /* VK_EXT_primitives_generated_query */
+       .primitivesGeneratedQuery = true,
+-      .primitivesGeneratedQueryWithRasterizerDiscard = false,
+-      .primitivesGeneratedQueryWithNonZeroStreams = false,
++      .primitivesGeneratedQueryWithRasterizerDiscard =
++         pdevice->info.platform == INTEL_PLATFORM_HSW,
++      .primitivesGeneratedQueryWithNonZeroStreams =
++         pdevice->info.platform == INTEL_PLATFORM_HSW,
+ 
+       /* VK_EXT_provoking_vertex */
+       .provokingVertexLast = true,
+@@ -1058,7 +1057,7 @@ get_properties_1_2(const struct anv_physical_device *pdevice,
+    p->maxUpdateAfterBindDescriptorsInAllPools            = max_bindless_views;
+    p->shaderUniformBufferArrayNonUniformIndexingNative   = false;
+    p->shaderSampledImageArrayNonUniformIndexingNative    = false;
+-   p->shaderStorageBufferArrayNonUniformIndexingNative   = true;
++   p->shaderStorageBufferArrayNonUniformIndexingNative   = pdevice->has_a64_buffer_access;
+    p->shaderStorageImageArrayNonUniformIndexingNative    = false;
+    p->shaderInputAttachmentArrayNonUniformIndexingNative = false;
+    p->robustBufferAccessUpdateAfterBind                  = true;
+@@ -2753,6 +2752,13 @@ anv_device_init_border_colors(struct anv_device *device)
+ {
+    if (device->info->platform == INTEL_PLATFORM_HSW) {
+       static const struct hsw_border_color border_colors[] = {
++         /* Haswell sampler dwords 16 and 18 overlap the 32-bit entries.
++          * Keep both narrow variants available for combined descriptors.
++          */
++         [6] = { .uint32 = { 0x01000000, 0, 0, 0 } },
++         [7] = { .uint32 = { 0x01010101, 0, 0, 0 } },
++         [8] = { .uint32 = { 0, 0, 0x00010000, 0 } },
++         [9] = { .uint32 = { 0x00010001, 0, 0x00010001, 0 } },
+          [VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK] =  { .float32 = { 0.0, 0.0, 0.0, 0.0 } },
+          [VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK] =       { .float32 = { 0.0, 0.0, 0.0, 1.0 } },
+          [VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE] =       { .float32 = { 1.0, 1.0, 1.0, 1.0 } },
+@@ -3225,6 +3231,11 @@ VkResult anv_CreateDevice(
+         ef->shaderBufferFloat64AtomicMinMax || ef->shaderSharedFloat64AtomicMinMax ||
+         ef->accelerationStructure || ef->rayQuery || ef->rayTracingPipeline)) {
+       uint64_t heap_size = physical_device->memory.heaps[0].size;
++      /* i915 binds the entire arena alongside images on every BDA draw.
++       * Permit a per-process budget. Keep the existing default unchanged. */
++      const long arena_mib = debug_get_num_option("HASVK_HSW_ARENA_MIB", 0);
++      if (arena_mib >= 64 && (uint64_t)arena_mib <= (heap_size >> 20))
++         heap_size = (uint64_t)arena_mib << 20;
+       result = anv_device_alloc_bo(device, "command-arena", heap_size,
+                                    0, 0, &device->command_arena);
+       if (result != VK_SUCCESS)
+@@ -3717,10 +3728,16 @@ VkResult anv_AllocateMemory(
+          goto fail;
+       }
+       uint64_t pos = 0;
++      const uint64_t capacity = device->command_arena->size;
++      if (aligned_alloc_size > capacity) {
++         result = client_address ? VK_ERROR_INVALID_OPAQUE_CAPTURE_ADDRESS
++                                 : VK_ERROR_OUT_OF_DEVICE_MEMORY;
++         goto fail;
++      }
+       if (client_address &&
+           (!(vk_flags & VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_CAPTURE_REPLAY_BIT) ||
+            (client_address >> 32) != 1 || (client_address & 65535) ||
+-           (uint32_t)client_address > mem_heap->size - aligned_alloc_size)) {
++           (uint32_t)client_address > capacity - aligned_alloc_size)) {
+          result = VK_ERROR_INVALID_OPAQUE_CAPTURE_ADDRESS;
+          goto fail;
+       }
+@@ -4026,7 +4043,10 @@ VkResult anv_MapMemory(
+       if (mem->map)
+          return VK_ERROR_MEMORY_MAP_FAILED;
+       offset += mem->command_offset;
+-      if (device->physical->info.has_mmap_offset) {
++      /* A full-arena CPU mapping may exceed the free virtual address
++       * range in a 32-bit process. Keep 64-bit GPU addresses unchanged.
++       */
++      if (sizeof(void *) > 4 && device->physical->info.has_mmap_offset) {
+          pthread_mutex_lock(&device->mutex);
+          VkResult map_result = VK_SUCCESS;
+          if (!device->command_host)
+@@ -4078,7 +4098,8 @@ VkResult anv_MapMemory(
+ 
+    /* GEM will fail to map if the offset isn't 4k-aligned.  Round down. */
+    uint64_t map_offset;
+-   if (!device->physical->info.has_mmap_offset)
++   if (!device->physical->info.has_mmap_offset ||
++       (sizeof(void *) == 4 && mem->command_size))
+       map_offset = offset & ~4095ull;
+    else
+       map_offset = 0;
+@@ -4112,7 +4133,8 @@ void anv_UnmapMemory(
+    if (mem == NULL || mem->host_ptr)
+       return;
+ 
+-   if (!mem->command_size || !device->physical->info.has_mmap_offset)
++   if (!mem->command_size || sizeof(void *) == 4 ||
++       !device->physical->info.has_mmap_offset)
+       anv_device_unmap_bo(device, mem->bo, mem->map, mem->map_size);
+ 
+    mem->map = NULL;
+diff --git a/src/intel/vulkan_hasvk/anv_formats.c b/src/intel/vulkan_hasvk/anv_formats.c
+index dbc791b..47268fe 100644
+--- a/src/intel/vulkan_hasvk/anv_formats.c
++++ b/src/intel/vulkan_hasvk/anv_formats.c
+@@ -329,11 +329,11 @@ static const struct anv_format main_formats[] = {
+    fmt_unsupported(VK_FORMAT_B8G8R8_SINT),
+    fmt_unsupported(VK_FORMAT_B8G8R8_SRGB),
+    fmt1(VK_FORMAT_B8G8R8A8_UNORM,                    ISL_FORMAT_B8G8R8A8_UNORM),
+-   fmt_unsupported(VK_FORMAT_B8G8R8A8_SNORM),
++   swiz_fmt1(VK_FORMAT_B8G8R8A8_SNORM,               ISL_FORMAT_R8G8B8A8_SNORM, BGRA),
+    fmt_unsupported(VK_FORMAT_B8G8R8A8_USCALED),
+    fmt_unsupported(VK_FORMAT_B8G8R8A8_SSCALED),
+-   fmt_unsupported(VK_FORMAT_B8G8R8A8_UINT),
+-   fmt_unsupported(VK_FORMAT_B8G8R8A8_SINT),
++   swiz_fmt1(VK_FORMAT_B8G8R8A8_UINT,                ISL_FORMAT_R8G8B8A8_UINT, BGRA),
++   swiz_fmt1(VK_FORMAT_B8G8R8A8_SINT,                ISL_FORMAT_R8G8B8A8_SINT, BGRA),
+    fmt1(VK_FORMAT_B8G8R8A8_SRGB,                     ISL_FORMAT_B8G8R8A8_UNORM_SRGB),
+ };
+ 
+@@ -561,6 +561,14 @@ anv_get_image_format_features2_base(const struct intel_device_info *devinfo,
+                                     VkImageTiling vk_tiling,
+                                     const struct isl_drm_modifier_info *isl_mod_info);
+ 
++static bool
++hsw_bgra_texture(VkFormat fmt)
++{
++   return fmt == VK_FORMAT_B8G8R8A8_SNORM ||
++          fmt == VK_FORMAT_B8G8R8A8_UINT ||
++          fmt == VK_FORMAT_B8G8R8A8_SINT;
++}
++
+ VkFormatFeatureFlags2
+ anv_get_image_format_features2(const struct intel_device_info *devinfo,
+                                VkFormat vk_format,
+@@ -666,6 +674,21 @@ anv_get_image_format_features2_base(const struct intel_device_info *devinfo,
+          flags |= VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+    }
+ 
++   /* Haswell texture channel selects exchange R and B without converting
++    * the underlying bytes.  BLORP consumes both plane swizzles in
++    * blit_image.  Typed stores and vertex fetch need separate handling.
++    */
++   if (hsw_bgra_texture(vk_format)) {
++      if (devinfo->verx10 != 75 || isl_mod_info ||
++          !(flags & VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_BIT))
++         return 0;
++      if (isl_format_supports_rendering(devinfo, plane_format.isl_format))
++         flags |= VK_FORMAT_FEATURE_2_BLIT_DST_BIT;
++      return flags | VK_FORMAT_FEATURE_2_BLIT_SRC_BIT |
++                     VK_FORMAT_FEATURE_2_TRANSFER_SRC_BIT |
++                     VK_FORMAT_FEATURE_2_TRANSFER_DST_BIT;
++   }
++
+    /* We can render to swizzled formats.  However, if the alpha channel is
+     * moved, then blending won't work correctly.  The PRM tells us
+     * straight-up not to render to such a surface.
+@@ -857,7 +880,7 @@ get_buffer_format_features2_hw(const struct intel_device_info *devinfo,
+ {
+    VkFormatFeatureFlags2 flags = 0;
+ 
+-   if (anv_format == NULL)
++   if (anv_format == NULL || hsw_bgra_texture(vk_format))
+       return 0;
+ 
+    const enum isl_format isl_format = anv_format->planes[0].isl_format;
+@@ -1168,6 +1191,14 @@ anv_get_image_format_properties(
+       sampleCounts = VK_SAMPLE_COUNT_1_BIT;
+    }
+ 
++   /* Gen7.5 cannot express the per-level slice spacing of a compressed
++    * volume reinterpreted as uncompressed texels. ISL rejects that layout.
++    */
++   if (devinfo->platform == INTEL_PLATFORM_HSW &&
++       info->type == VK_IMAGE_TYPE_3D &&
++       (info->flags & VK_IMAGE_CREATE_BLOCK_TEXEL_VIEW_COMPATIBLE_BIT))
++      goto unsupported;
++
+    /* Our hardware doesn't support 1D compressed textures.
+     *    From the SKL PRM, RENDER_SURFACE_STATE::SurfaceFormat:
+     *    * This field cannot be a compressed (BC*, DXT*, FXT*, ETC*, EAC*) format
+@@ -1185,7 +1216,8 @@ anv_get_image_format_properties(
+                                 VK_FORMAT_FEATURE_2_DEPTH_STENCIL_ATTACHMENT_BIT)) &&
+        !(info->flags & VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT) &&
+        !(image_usage & VK_IMAGE_USAGE_STORAGE_BIT) &&
+-       isl_format_supports_multisampling(devinfo, format->planes[0].isl_format)) {
++       isl_format_supports_multisampling(devinfo, anv_msaa_layout_format(
++          devinfo, format->planes[0].isl_format, image_usage))) {
+       sampleCounts = isl_device_get_sample_counts(&physical_device->isl_dev);
+       /* Gfx7 doesn't support 8xMSAA with depth/stencil images when their width
+        * is greater than 8192 pixels. */
+diff --git a/src/intel/vulkan_hasvk/anv_gem.c b/src/intel/vulkan_hasvk/anv_gem.c
+index 63dfcfd..229f549 100644
+--- a/src/intel/vulkan_hasvk/anv_gem.c
++++ b/src/intel/vulkan_hasvk/anv_gem.c
+@@ -117,7 +117,10 @@ anv_gem_mmap(struct anv_device *device, uint32_t gem_handle,
+              uint64_t offset, uint64_t size, uint32_t flags)
+ {
+    void *map;
+-   if (device->physical->info.has_mmap_offset)
++   /* Only the legacy i915 mapping API accepts a byte offset into a BO.
++    * Haswell uses this for page-aligned subranges of its address arena.
++    */
++   if (device->physical->info.has_mmap_offset && offset == 0)
+       map = anv_gem_mmap_offset(device, gem_handle, offset, size, flags);
+    else
+       map = anv_gem_mmap_legacy(device, gem_handle, offset, size, flags);
+diff --git a/src/intel/vulkan_hasvk/anv_hsw_shader.cpp b/src/intel/vulkan_hasvk/anv_hsw_shader.cpp
+index b5a17d1..f502c22 100644
+--- a/src/intel/vulkan_hasvk/anv_hsw_shader.cpp
++++ b/src/intel/vulkan_hasvk/anv_hsw_shader.cpp
+@@ -249,12 +249,25 @@ VkResult hsw_resolve_variant(VkDevice dev, hsw_variants **list, const hsw_draw_k
+    if (k.stages[1]) g.pTessellationState=&tess;
+    VkPipelineViewportStateCreateInfo vp{};
+    vp.sType=VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
++   VkPipelineViewportDepthClipControlCreateInfoEXT depth_range{};
++   depth_range.sType=VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_DEPTH_CLIP_CONTROL_CREATE_INFO_EXT;
++   depth_range.negativeOneToOne=k.negative_one_to_one;
++   if (k.negative_one_to_one) vp.pNext=&depth_range;
+    g.pViewportState=&vp;
+    VkPipelineRasterizationLineStateCreateInfoKHR line{};
+    line.sType=VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_LINE_STATE_CREATE_INFO_KHR;
+    line.lineRasterizationMode=k.line_mode;
++   // Haswell bakes enable into SF and WM. Pattern and repeat count
++   // remain dynamic across draws, even when the variant is reused.
++   line.stippledLineEnable=k.stippled;
++   line.lineStippleFactor=1;
++   line.lineStipplePattern=0xffff;
+    VkPipelineRasterizationStateCreateInfo rs{};
+    rs.sType=VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
++   VkPipelineRasterizationDepthClipStateCreateInfoEXT depth_clip{};
++   depth_clip.sType=VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_DEPTH_CLIP_STATE_CREATE_INFO_EXT;
++   depth_clip.depthClipEnable=k.clip_depth;
++   if (bool(k.clip_depth)==bool(k.clamp)) line.pNext=&depth_clip;
+    rs.pNext=&line;
+    rs.depthClampEnable=k.clamp;
+    rs.rasterizerDiscardEnable=k.discard;
+@@ -280,9 +293,11 @@ VkResult hsw_resolve_variant(VkDevice dev, hsw_variants **list, const hsw_draw_k
+    g.pColorBlendState=&cb;
+    static const VkDynamicState states[]={
+       VK_DYNAMIC_STATE_COLOR_WRITE_ENABLE_EXT,VK_DYNAMIC_STATE_VERTEX_INPUT_EXT,
++      VK_DYNAMIC_STATE_SAMPLE_LOCATIONS_ENABLE_EXT,VK_DYNAMIC_STATE_SAMPLE_LOCATIONS_EXT,
+       VK_DYNAMIC_STATE_VIEWPORT_WITH_COUNT,
+       VK_DYNAMIC_STATE_SCISSOR_WITH_COUNT,VK_DYNAMIC_STATE_CULL_MODE,
+       VK_DYNAMIC_STATE_FRONT_FACE,VK_DYNAMIC_STATE_LINE_WIDTH,
++      VK_DYNAMIC_STATE_LINE_STIPPLE_KHR,
+       VK_DYNAMIC_STATE_DEPTH_BIAS,VK_DYNAMIC_STATE_DEPTH_BIAS_ENABLE,
+       VK_DYNAMIC_STATE_BLEND_CONSTANTS,VK_DYNAMIC_STATE_DEPTH_TEST_ENABLE,
+       VK_DYNAMIC_STATE_DEPTH_WRITE_ENABLE,VK_DYNAMIC_STATE_DEPTH_COMPARE_OP,
+diff --git a/src/intel/vulkan_hasvk/anv_hsw_shader.h b/src/intel/vulkan_hasvk/anv_hsw_shader.h
+index 9518076..f687f30 100644
+--- a/src/intel/vulkan_hasvk/anv_hsw_shader.h
++++ b/src/intel/vulkan_hasvk/anv_hsw_shader.h
+@@ -18,10 +18,12 @@ struct hsw_draw_key {
+    VkSampleCountFlagBits samples;
+    VkSampleMask mask;
+    VkBool32 alpha_coverage, alpha_one, clamp, discard, logic;
++   VkBool32 negative_one_to_one, clip_depth;
+    VkLogicOp op;
+    uint32_t patch_size;
+    VkTessellationDomainOrigin origin;
+    VkLineRasterizationModeKHR line_mode;
++   VkBool32 stippled;
+ };
+ struct hsw_binding {
+    VkShaderEXT stages[5];
+diff --git a/src/intel/vulkan_hasvk/anv_image.c b/src/intel/vulkan_hasvk/anv_image.c
+index 8f24931..a271197 100644
+--- a/src/intel/vulkan_hasvk/anv_image.c
++++ b/src/intel/vulkan_hasvk/anv_image.c
+@@ -716,6 +716,10 @@ add_primary_surface(struct anv_device *device,
+    struct anv_surface *anv_surf = &image->planes[plane].primary_surface;
+    bool ok;
+ 
++   if (image->vk.samples > 1)
++      plane_format.isl_format = anv_msaa_layout_format(
++         device->info, plane_format.isl_format, image->vk.usage);
++
+    ok = isl_surf_init(&device->isl_dev, &anv_surf->isl,
+       .dim = vk_to_isl_surf_dim[image->vk.image_type],
+       .format = plane_format.isl_format,
+@@ -1254,6 +1258,11 @@ anv_image_init(struct anv_device *device, struct anv_image *image,
+    const struct isl_drm_modifier_info *isl_mod_info = NULL;
+    VkResult r;
+ 
++   if (device->info->platform == INTEL_PLATFORM_HSW &&
++       pCreateInfo->imageType == VK_IMAGE_TYPE_3D &&
++       (pCreateInfo->flags & VK_IMAGE_CREATE_BLOCK_TEXEL_VIEW_COMPATIBLE_BIT))
++      return vk_error(device, VK_ERROR_FORMAT_NOT_SUPPORTED);
++
+    vk_image_init(&device->vk, &image->vk, pCreateInfo);
+ 
+    image->vk.usage = anv_image_create_usage(pCreateInfo, image->vk.usage);
+diff --git a/src/intel/vulkan_hasvk/anv_nir_apply_pipeline_layout.c b/src/intel/vulkan_hasvk/anv_nir_apply_pipeline_layout.c
+index f8603ea..e51762a 100644
+--- a/src/intel/vulkan_hasvk/anv_nir_apply_pipeline_layout.c
++++ b/src/intel/vulkan_hasvk/anv_nir_apply_pipeline_layout.c
+@@ -24,6 +24,7 @@
+ #include "anv_nir.h"
+ #include "anv_command_check.h"
+ #include "nir/nir_builder.h"
++#include "nir/nir_xfb_info.h"
+ #include "compiler/elk/elk_nir.h"
+ #include "util/mesa-blake3.h"
+ #include "util/set.h"
+@@ -38,6 +39,7 @@
+ #define sizeof_field(type, field) sizeof(((type *)0)->field)
+ 
+ struct apply_pipeline_layout_state {
++   struct anv_pipeline_bind_map *map;
+    const struct anv_physical_device *pdevice;
+    bool arena_buffers;
+ 
+@@ -674,10 +676,11 @@ try_lower_direct_buffer_intrinsic(nir_builder *b,
+    nir_address_format addr_format = descriptor_address_format(desc, state);
+ 
+    if (nir_deref_mode_is(deref, nir_var_mem_ssbo)) {
+-      /* Normal binding table-based messages can't handle non-uniform access
+-       * so we have to fall back to A64.
++      /* Use A64 when available. On Haswell keep the descriptor index
++       * explicit until NIR serializes lanes which use different entries.
+        */
+-      if (nir_intrinsic_access(intrin) & ACCESS_NON_UNIFORM)
++      if ((nir_intrinsic_access(intrin) & ACCESS_NON_UNIFORM) &&
++          state->pdevice->info.platform != INTEL_PLATFORM_HSW)
+          return false;
+ 
+       if (!descriptor_has_bti(desc, state))
+@@ -1082,6 +1085,54 @@ lower_tex_deref(nir_builder *b, nir_tex_instr *tex,
+       }
+    }
+ 
++   /* Cube gradient lowering needs the size of the original base level.
++    * Keep the query binding separate so sample_l retains ResourceMinLOD.
++    * Dynamic descriptor arrays require a contiguous sequence of bindings.
++    */
++   /* The same view can be gathered with different components. Only the
++    * selected component can tell us if an RG32 view needs the LD format.
++    */
++   const unsigned view =
++      tex->op == nir_texop_tg4 ? ANV_HSW_GATHER + tex->component :
++      tex->op == nir_texop_txs && tex->sampler_dim == GLSL_SAMPLER_DIM_CUBE ?
++      ANV_HSW_QUERY : ANV_HSW_NORMAL;
++   if (view != ANV_HSW_NORMAL &&
++       state->pdevice->info.platform == INTEL_PLATFORM_HSW &&
++       deref_src_type == nir_tex_src_texture_deref &&
++       binding_offset < MAX_BINDING_TABLE_SIZE) {
++      struct anv_pipeline_bind_map *map = state->map;
++      const unsigned count = index ? array_size : 1;
++      const unsigned first = *base_index;
++      if (first < map->surface_count && count <= map->surface_count - first) {
++         const struct anv_pipeline_binding *src = &map->surface_to_descriptor[first];
++         unsigned slot = 0;
++         for (; slot < map->surface_count; slot++) {
++            const struct anv_pipeline_binding *other = &map->surface_to_descriptor[slot];
++            if (other->hsw_view != view || count > map->surface_count - slot)
++               continue;
++            unsigned i = 0;
++            for (; i < count; i++) {
++               if (other[i].hsw_view != view || other[i].set != src[i].set ||
++                   other[i].index != src[i].index || other[i].plane != src[i].plane)
++                  break;
++            }
++            if (i == count)
++               break;
++         }
++         /* Reserve the two tail entries used for address translation. */
++         if (slot == map->surface_count && slot + count + 2 <= MAX_BINDING_TABLE_SIZE) {
++            for (unsigned i = 0; i < count; i++) {
++               struct anv_pipeline_binding *dst = &map->surface_to_descriptor[slot+i];
++               *dst = src[i];
++               dst->hsw_view = view;
++            }
++            map->surface_count += count;
++         }
++         if (slot < map->surface_count)
++            *base_index = slot;
++      }
++   }
++
+    if (index) {
+       nir_src_rewrite(&tex->src[deref_src_idx].src, index);
+       tex->src[deref_src_idx].src_type = offset_src_type;
+@@ -1189,6 +1240,17 @@ lower_tex(nir_builder *b, nir_tex_instr *tex,
+ {
+    unsigned plane = tex_instr_get_and_remove_plane_src(tex);
+ 
++   /* For descriptor-backed subpass loads NIR carries both the render
++    * attachment offset and the descriptor array deref. HasVK uses the
++    * latter to select the surface. Applying both skips every other layer.
++    */
++   if (tex->input_attachment_index &&
++       nir_tex_instr_src_index(tex, nir_tex_src_texture_deref) >= 0) {
++      int offset = nir_tex_instr_src_index(tex, nir_tex_src_texture_offset);
++      if (offset >= 0)
++         nir_tex_instr_remove_src(tex, offset);
++   }
++
+    /* On Ivy Bridge and Bay Trail, we have to swizzle in the shader.  Do this
+     * before we lower the derefs away so we can still find the descriptor.
+     */
+@@ -1268,6 +1330,68 @@ compare_binding_infos(const void *_a, const void *_b)
+    return a->binding - b->binding;
+ }
+ 
++struct hsw_point_query {
++   unsigned mask;
++   unsigned bti[MAX_XFB_STREAMS];
++};
++
++static bool
++hsw_count_point(nir_builder *b, nir_intrinsic_instr *intr, void *data)
++{
++   const struct hsw_point_query *q = data;
++   if (intr->intrinsic != nir_intrinsic_emit_vertex &&
++       intr->intrinsic != nir_intrinsic_emit_vertex_with_counter)
++      return false;
++
++   unsigned stream = nir_intrinsic_stream_id(intr);
++   if (!(q->mask & BITFIELD_BIT(stream)))
++      return false;
++
++   /* Point-list outputs generate exactly one primitive per emission.
++    * Count wraps of the low word. No reader samples a partial update.
++    */
++   b->cursor = nir_before_instr(&intr->instr);
++   nir_def *surface = nir_imm_int(b, q->bti[stream]);
++   nir_def *old = nir_ssbo_atomic(b, 32, surface, nir_imm_int(b, 0),
++                                  nir_imm_int(b, 1), .atomic_op = nir_atomic_op_iadd);
++   nir_def *carry = nir_b2i32(b, nir_ieq_imm(b, old, -1));
++   nir_ssbo_atomic(b, 32, surface, nir_imm_int(b, 4), carry,
++                   .atomic_op = nir_atomic_op_iadd);
++   return true;
++}
++
++static void
++hsw_lower_point_queries(nir_shader *shader, struct anv_pipeline_bind_map *map)
++{
++   if (shader->info.stage != MESA_SHADER_GEOMETRY ||
++       shader->info.gs.output_primitive != MESA_PRIM_POINTS || !shader->xfb_info)
++      return;
++
++   /* Match emit_3dstate_streamout. The clipper sees stream zero and real
++    * XFB outputs already have a counter. The first remaining streams use
++    * spare hardware slots in increasing order. Count only the remainder.
++    */
++   const nir_xfb_info *xfb = shader->xfb_info;
++   unsigned mask = shader->info.gs.active_stream_mask &
++                   BITFIELD_MASK(MAX_XFB_STREAMS) & ~(1u | xfb->streams_written);
++   unsigned spare = MAX_XFB_BUFFERS - util_bitcount(xfb->buffers_written);
++   for (; spare && mask; --spare)
++      mask &= mask - 1;
++   if (!mask || map->surface_count + util_bitcount(mask) > MAX_BINDING_TABLE_SIZE)
++      return;
++
++   struct hsw_point_query q = { .mask = mask };
++   while (mask) {
++      unsigned s = u_bit_scan(&mask);
++      q.bti[s] = map->surface_count;
++      map->surface_to_descriptor[map->surface_count++] =
++         (struct anv_pipeline_binding){ .set = ANV_DESCRIPTOR_SET_GS_QUERY, .index = s };
++   }
++   if (nir_shader_intrinsics_pass(shader, hsw_count_point,
++                                  nir_metadata_control_flow, &q))
++      shader->info.writes_memory = true;
++}
++
+ bool
+ anv_nir_apply_pipeline_layout(nir_shader *shader,
+                               const struct anv_physical_device *pdevice,
+@@ -1280,6 +1404,7 @@ anv_nir_apply_pipeline_layout(nir_shader *shader,
+    void *mem_ctx = ralloc_context(NULL);
+ 
+    struct apply_pipeline_layout_state state = {
++      .map = map,
+       .pdevice = pdevice,
+       .arena_buffers = arena_buffers,
+       .layout = layout,
+@@ -1289,6 +1414,8 @@ anv_nir_apply_pipeline_layout(nir_shader *shader,
+    };
+ 
+    for (unsigned s = 0; s < layout->num_sets; s++) {
++      if (!layout->set[s].layout)
++         continue;
+       const unsigned count = layout->set[s].layout->binding_count;
+       state.set[s].use_count = rzalloc_array(mem_ctx, uint8_t, count);
+       state.set[s].surface_use_count = rzalloc_array(mem_ctx, uint8_t, count);
+@@ -1321,6 +1448,8 @@ anv_nir_apply_pipeline_layout(nir_shader *shader,
+    unsigned used_binding_count = 0;
+    for (uint32_t set = 0; set < layout->num_sets; set++) {
+       struct anv_descriptor_set_layout *set_layout = layout->set[set].layout;
++      if (!set_layout)
++         continue;
+       for (unsigned b = 0; b < set_layout->binding_count; b++) {
+          if (state.set[set].use_count[b] == 0)
+             continue;
+@@ -1334,6 +1463,8 @@ anv_nir_apply_pipeline_layout(nir_shader *shader,
+    used_binding_count = 0;
+    for (uint32_t set = 0; set < layout->num_sets; set++) {
+       const struct anv_descriptor_set_layout *set_layout = layout->set[set].layout;
++      if (!set_layout)
++         continue;
+       for (unsigned b = 0; b < set_layout->binding_count; b++) {
+          if (state.set[set].use_count[b] == 0)
+             continue;
+@@ -1550,6 +1681,9 @@ anv_nir_apply_pipeline_layout(nir_shader *shader,
+                                             .index = i };
+    }
+ 
++   if (pdevice->info.platform == INTEL_PLATFORM_HSW)
++      hsw_lower_point_queries(shader, map);
++
+    ralloc_free(mem_ctx);
+ 
+    /* Now that we're done computing the surface and sampler portions of the
+diff --git a/src/intel/vulkan_hasvk/anv_pipeline.c b/src/intel/vulkan_hasvk/anv_pipeline.c
+index 53cc341..a500342 100644
+--- a/src/intel/vulkan_hasvk/anv_pipeline.c
++++ b/src/intel/vulkan_hasvk/anv_pipeline.c
+@@ -43,6 +43,7 @@
+ #include "compiler/intel_nir.h"
+ #include "anv_nir.h"
+ #include "anv_command_images.h"
++#include "nir/nir_builder.h"
+ #include "nir/nir_xfb_info.h"
+ #include "spirv/nir_spirv.h"
+ #include "vk_pipeline.h"
+@@ -156,6 +157,8 @@ anv_hsw_finish_stage_nir(struct anv_device *device, nir_shader *nir)
+    struct elk_nir_compiler_opts opts = {};
+ 
+    if (pdevice->info.platform == INTEL_PLATFORM_HSW) {
++      extern void anv_command_fold_adds(nir_shader *);
++      anv_command_fold_adds(nir);
+       nir_foreach_function_impl(impl, nir) {
+          nir_foreach_block(block, impl) {
+             nir_foreach_instr(instr, block) {
+@@ -485,6 +488,7 @@ populate_gs_prog_key(const struct anv_device *device,
+    memset(key, 0, sizeof(*key));
+ 
+    populate_base_prog_key(device, robust_flags, &key->base);
++   key->preserve_streams_for_stats = device->info->platform == INTEL_PLATFORM_HSW;
+ }
+ 
+ static void
+@@ -699,6 +703,65 @@ shared_type_info(const struct glsl_type *type, unsigned *size, unsigned *align)
+    *align = comp_size * (length == 3 ? 4 : length);
+ }
+ 
++/* In the SIMD4x2 backend a read-first waterfall can fail to advance
++ * when only one half of the dispatch is active. Branch on the final
++ * binding index instead. A leaf performs exactly one constant-surface
++ * access, preserving the original per-lane offset and memory semantics.
++ */
++static nir_def *
++hsw_bti_tree(nir_builder *b, nir_intrinsic_instr *op, unsigned src,
++             unsigned lo, unsigned hi)
++{
++   const bool returns = nir_intrinsic_infos[op->intrinsic].has_dest;
++   if (lo + 1 == hi) {
++      nir_intrinsic_instr *copy =
++         nir_instr_as_intrinsic(nir_instr_clone(b->shader, &op->instr));
++      nir_intrinsic_set_access(copy, nir_intrinsic_access(op) & ~ACCESS_NON_UNIFORM);
++      copy->src[src] = nir_src_for_ssa(nir_imm_int(b, lo));
++      nir_builder_instr_insert(b, &copy->instr);
++      return returns ? &copy->def : NULL;
++   }
++   unsigned mid = lo + (hi - lo) / 2;
++   nir_if *branch = nir_push_if(b, nir_ult_imm(b, op->src[src].ssa, mid));
++   nir_def *low = hsw_bti_tree(b, op, src, lo, mid);
++   nir_push_else(b, branch);
++   nir_def *high = hsw_bti_tree(b, op, src, mid, hi);
++   nir_pop_if(b, branch);
++   return returns ? nir_if_phi(b, low, high) : NULL;
++}
++
++static bool
++hsw_vec4_ssbo(nir_builder *b, nir_intrinsic_instr *op, void *data)
++{
++   unsigned src = 0;
++   switch (op->intrinsic) {
++   case nir_intrinsic_store_ssbo: src = 1; break;
++   case nir_intrinsic_load_ssbo:
++   case nir_intrinsic_ssbo_atomic:
++   case nir_intrinsic_ssbo_atomic_swap:
++   case nir_intrinsic_get_ssbo_size: break;
++   default: return false;
++   }
++   const struct anv_pipeline_bind_map *map = data;
++   if (!(nir_intrinsic_access(op) & ACCESS_NON_UNIFORM) ||
++       nir_src_is_const(op->src[src]) || !map->surface_count ||
++       op->src[src].ssa->num_components != 1 || op->src[src].ssa->bit_size != 32)
++      return false;
++   b->cursor = nir_before_instr(&op->instr);
++   nir_if *valid = nir_push_if(b, nir_ult_imm(b, op->src[src].ssa, map->surface_count));
++   nir_def *result = hsw_bti_tree(b, op, src, 0, map->surface_count);
++   nir_def *zero = NULL;
++   if (result) {
++      nir_push_else(b, valid);
++      zero = nir_imm_zero(b, op->def.num_components, op->def.bit_size);
++   }
++   nir_pop_if(b, valid);
++   if (result)
++      nir_def_rewrite_uses(&op->def, nir_if_phi(b, result, zero));
++   nir_instr_remove(&op->instr);
++   return true;
++}
++
+ /* Command HasVK: describe the layout's bindings for the far storage-image
+  * pass (anv_command_images.cpp) and run it.
+  */
+@@ -916,6 +979,8 @@ anv_pipeline_lower_nir(struct anv_pipeline *pipeline,
+       lower_non_uniform_access_types |= nir_lower_non_uniform_ubo_access |
+                                         nir_lower_non_uniform_ssbo_access;
+ 
++   if (pdevice->info.platform == INTEL_PLATFORM_HSW)
++      lower_non_uniform_access_types |= nir_lower_non_uniform_get_ssbo_size;
+    /* In practice, most shaders do not have non-uniform-qualified
+     * accesses (see
+     * https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/17558#note_1475069)
+@@ -923,10 +988,13 @@ anv_pipeline_lower_nir(struct anv_pipeline *pipeline,
+     */
+    if (nir_has_non_uniform_access(nir, lower_non_uniform_access_types)) {
+       NIR_PASS(_, nir, nir_opt_non_uniform_access);
++      if (pdevice->info.platform == INTEL_PLATFORM_HSW &&
++          nir->info.stage <= MESA_SHADER_GEOMETRY) {
++         NIR_PASS(_, nir, nir_shader_intrinsics_pass, hsw_vec4_ssbo,
++                  nir_metadata_none, &stage->bind_map);
++      }
+ 
+-      /* We don't support non-uniform UBOs and non-uniform SSBO access is
+-      * handled naturally by falling back to A64 messages.
+-      */
++      /* On A64 platforms non-uniform SSBO addresses need no such loop. */
+       NIR_PASS(_, nir, nir_lower_non_uniform_access,
+                &(nir_lower_non_uniform_access_options) {
+                   .types = lower_non_uniform_access_types,
+diff --git a/src/intel/vulkan_hasvk/anv_private.h b/src/intel/vulkan_hasvk/anv_private.h
+index 695816a..63b967c 100644
+--- a/src/intel/vulkan_hasvk/anv_private.h
++++ b/src/intel/vulkan_hasvk/anv_private.h
+@@ -1911,6 +1911,7 @@ anv_descriptor_set_write_template(struct anv_device *device,
+                                   const void *data);
+ 
+ #define ANV_DESCRIPTOR_SET_COMMAND_ARENA    (UINT8_MAX - 6)
++#define ANV_DESCRIPTOR_SET_GS_QUERY         (UINT8_MAX - 7)
+ #define ANV_DESCRIPTOR_SET_NULL             (UINT8_MAX - 5)
+ #define ANV_DESCRIPTOR_SET_PUSH_CONSTANTS   (UINT8_MAX - 4)
+ #define ANV_DESCRIPTOR_SET_DESCRIPTORS      (UINT8_MAX - 3)
+@@ -1949,7 +1950,9 @@ struct anv_pipeline_binding {
+     * submit time from the descriptor set's current contents.  (Also pads to
+     * 64 bits so the struct can be memcmp'd.)
+     */
+-   uint8_t update_after_bind;
++   uint8_t update_after_bind : 1;
++   uint8_t hsw_view : 3;
++   uint8_t reserved : 4;
+ };
+ 
+ /* A binding-table entry to refresh at submit (update-after-bind). */
+@@ -1960,6 +1963,10 @@ struct anv_uab_fixup {
+    struct anv_pipeline_binding binding;
+ };
+ 
++enum anv_hsw_sampler_view {
++   ANV_HSW_NORMAL = 0, ANV_HSW_QUERY, ANV_HSW_GATHER
++};
++
+ struct anv_push_range {
+    /** Index in the descriptor set */
+    uint32_t index;
+@@ -2002,6 +2009,7 @@ enum anv_cmd_dirty_bits {
+    ANV_CMD_DIRTY_INDEX_BUFFER                        = 1 << 1,
+    ANV_CMD_DIRTY_RENDER_TARGETS                      = 1 << 2,
+    ANV_CMD_DIRTY_XFB_ENABLE                          = 1 << 3,
++   ANV_CMD_DIRTY_PRIMS_GENERATED                     = 1 << 4,
+ };
+ typedef enum anv_cmd_dirty_bits anv_cmd_dirty_mask_t;
+ 
+@@ -2539,6 +2547,9 @@ struct anv_cmd_compute_state {
+ 
+ /** State required while building cmd buffer */
+ struct anv_cmd_state {
++   /* Valid only at the next dword of the same recording. */
++   const void *                                 hsw_null_ds_end;
++
+    /* PIPELINE_SELECT.PipelineSelection */
+    uint32_t                                     current_pipeline;
+    const struct intel_l3_config *               current_l3_config;
+@@ -2554,6 +2565,9 @@ struct anv_cmd_state {
+ 
+    struct anv_vertex_binding                    vertex_bindings[MAX_VBS];
+    bool                                         xfb_enabled;
++   bool                                         counting_primitives;
++   struct anv_address                           gs_query[MAX_XFB_STREAMS];
++   uint32_t                                     gs_query_used;
+    struct anv_xfb_binding                       xfb_bindings[MAX_XFB_BUFFERS];
+    struct anv_state                             binding_tables[MESA_VULKAN_SHADER_STAGES];
+    struct anv_state                             samplers[MESA_VULKAN_SHADER_STAGES];
+@@ -3968,4 +3982,28 @@ VK_DEFINE_NONDISP_HANDLE_CASTS(anv_performance_configuration_intel, base,
+ #  undef genX
+ #endif
+ 
++/* Haswell cannot mask channels on signed multisampled render targets.
++ * For sampled images with no attachment or storage use, allocate the
++ * corresponding bit-identical UINT layout. The sampling view remains
++ * signed. Copies and clears transfer every component, without blending.
++ */
++static inline enum isl_format
++anv_msaa_layout_format(const struct intel_device_info *devinfo,
++                       enum isl_format fmt, VkImageUsageFlags usage)
++{
++   const VkImageUsageFlags allowed = VK_IMAGE_USAGE_SAMPLED_BIT |
++                                     VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
++                                     VK_IMAGE_USAGE_TRANSFER_DST_BIT;
++   if (devinfo->platform != INTEL_PLATFORM_HSW ||
++       !(usage & VK_IMAGE_USAGE_SAMPLED_BIT) || (usage & ~allowed))
++      return fmt;
++
++   switch (fmt) {
++   case ISL_FORMAT_R32_SINT:          return ISL_FORMAT_R32_UINT;
++   case ISL_FORMAT_R32G32_SINT:       return ISL_FORMAT_R32G32_UINT;
++   case ISL_FORMAT_R32G32B32A32_SINT: return ISL_FORMAT_R32G32B32A32_UINT;
++   default:                           return fmt;
++   }
++}
++
+ #endif /* ANV_PRIVATE_H */
+diff --git a/src/intel/vulkan_hasvk/genX_blorp_exec.c b/src/intel/vulkan_hasvk/genX_blorp_exec.c
+index 9572268..badb6fc 100644
+--- a/src/intel/vulkan_hasvk/genX_blorp_exec.c
++++ b/src/intel/vulkan_hasvk/genX_blorp_exec.c
+@@ -255,7 +255,26 @@ blorp_exec_on_render(struct blorp_batch *batch,
+    /* Apply any outstanding flushes in case pipeline select haven't. */
+    genX(cmd_buffer_apply_pipe_flushes)(cmd_buffer);
+ 
+-   genX(cmd_buffer_emit_gfx7_depth_flush)(cmd_buffer);
++#if GFX_VERx10 == 75
++   /* Consecutive linear color clears program exactly the same null depth,
++    * stencil and HiZ packets. Reuse only when the stream has not advanced.
++    * A reset zeroes anv_cmd_state, and a chained batch gets a new address.
++    * Any change to DS still requires the full Haswell stall/flush/stall.
++    */
++   const bool linear_null = params->op == BLORP_OP_LINEAR_SURFACE_CLEAR &&
++      !params->depth.enabled && !params->stencil.enabled &&
++      !(batch->flags & BLORP_BATCH_NO_EMIT_DEPTH_STENCIL);
++   const bool reuse = linear_null && cmd_buffer->state.hsw_null_ds_end &&
++      cmd_buffer->state.hsw_null_ds_end == cmd_buffer->batch.next;
++   cmd_buffer->state.hsw_null_ds_end = NULL;
++   struct blorp_batch local;
++   if (reuse) {
++      local = *batch;
++      local.flags |= BLORP_BATCH_NO_EMIT_DEPTH_STENCIL;
++      batch = &local;
++   } else
++#endif
++      genX(cmd_buffer_emit_gfx7_depth_flush)(cmd_buffer);
+ 
+    /* BLORP doesn't do anything fancy with depth such as discards, so we want
+     * the PMA fix off.  Also, off is always the safe option.
+@@ -264,6 +283,11 @@ blorp_exec_on_render(struct blorp_batch *batch,
+ 
+    blorp_exec(batch, params);
+ 
++#if GFX_VERx10 == 75
++   if (linear_null && !anv_batch_has_error(&cmd_buffer->batch))
++      cmd_buffer->state.hsw_null_ds_end = cmd_buffer->batch.next;
++#endif
++
+    /* Calculate state that does not get touched by blorp.
+     * Flush everything else.
+     */
+diff --git a/src/intel/vulkan_hasvk/genX_cmd_buffer.c b/src/intel/vulkan_hasvk/genX_cmd_buffer.c
+index 0603b1a..760daa3 100644
+--- a/src/intel/vulkan_hasvk/genX_cmd_buffer.c
++++ b/src/intel/vulkan_hasvk/genX_cmd_buffer.c
+@@ -314,6 +314,10 @@ anv_can_fast_clear_color_view(struct anv_device * device,
+                               uint32_t num_layers,
+                               VkRect2D render_area)
+ {
++   /* Fast clear metadata is only used on a regular color view. */
++   if (iview->vk.aspects != VK_IMAGE_ASPECT_COLOR_BIT)
++      return false;
++
+    if (iview->planes[0].isl.base_array_layer >=
+        anv_image_aux_layers(iview->image, VK_IMAGE_ASPECT_COLOR_BIT,
+                             iview->planes[0].isl.base_level))
+@@ -2189,6 +2193,46 @@ descriptor_surface_state(struct anv_cmd_buffer *cmd_buffer,
+             (desc->layout == VK_IMAGE_LAYOUT_GENERAL) ?
+             desc->image_view->planes[binding->plane].general_sampler_surface_state :
+             desc->image_view->planes[binding->plane].optimal_sampler_surface_state;
++#if GFX_VERx10 == 75
++         const enum isl_format fmt = desc->image_view->planes[binding->plane].isl.format;
++         const unsigned component = (unsigned)binding->hsw_view - ANV_HSW_GATHER;
++         /* Only remap gathers reading green after component mapping.
++          * FLOAT_LD gives a floating 1.0 for constant one or absent
++          * alpha, which would corrupt integer gather results.
++          */
++         const bool gather_rg32 = component < 4 &&
++            (fmt == ISL_FORMAT_R32G32_FLOAT || fmt == ISL_FORMAT_R32G32_UINT ||
++             fmt == ISL_FORMAT_R32G32_SINT) &&
++            ((((const uint32_t *)sstate.state.map)[7] >> (25 - 3 * component))
++              & 7u) == ISL_CHANNEL_SELECT_GREEN;
++         if (gather_rg32 ||
++             (binding->hsw_view == ANV_HSW_QUERY && desc->image_view->vk.min_lod > 0.0f)) {
++            struct anv_state copy = anv_cmd_buffer_alloc_surface_state(cmd_buffer);
++            memcpy(copy.map, sstate.state.map,
++                   GENX(RENDER_SURFACE_STATE_length) * sizeof(uint32_t));
++            /* HSW RENDER_SURFACE_STATE DW7 [11:0] Resource Min LOD.
++             * Leave all other fields, including SurfaceMinLOD, intact.
++             */
++            uint32_t *dw = copy.map;
++            if (gather_rg32) {
++               /* Use the LD variant for this instruction, as Crocus
++                * does for the separate Haswell gather view. Keep
++                * IntegerSurfaceFormat for the caller's border type.
++                */
++               dw[0] = (dw[0] & ~(0x1ffu << 18)) |
++                       (ISL_FORMAT_R32G32_FLOAT_LD << 18);
++               /* Haswell gather routes RG32 green through blue. Apply
++                * the selection to this gather copy only, after swizzle.
++                */
++               const unsigned shift = 25 - 3 * component;
++               dw[7] = (dw[7] & ~(7u << shift)) |
++                       (ISL_CHANNEL_SELECT_BLUE << shift);
++            } else {
++               dw[7] &= ~0xfffu;
++            }
++            sstate.state = copy;
++         }
++#endif
+          surface_state = sstate.state;
+          assert(surface_state.alloc_size);
+          if (need_client_mem_relocs)
+@@ -2314,6 +2358,36 @@ emit_binding_table(struct anv_cmd_buffer *cmd_buffer,
+       struct anv_state surface_state;
+ 
+       switch (binding->set) {
++      case ANV_DESCRIPTOR_SET_GS_QUERY: {
++         assert(shader->stage == MESA_SHADER_GEOMETRY);
++         assert(binding->index > 0 && binding->index < MAX_XFB_STREAMS);
++         struct anv_address addr = cmd_buffer->state.gs_query[binding->index];
++         if (anv_address_is_null(addr)) {
++            /* The same pipeline can draw outside an indexed query. Discard
++             * those counts into private, command-buffer-owned storage.
++             */
++            struct anv_state unused =
++               anv_cmd_buffer_alloc_dynamic_state(cmd_buffer, 64, 64);
++            if (!unused.map)
++               return VK_ERROR_OUT_OF_DEVICE_MEMORY;
++            memset(unused.map, 0, 64);
++            addr.bo = cmd_buffer->device->dynamic_state_pool.block_pool.bo;
++            addr.offset = unused.offset;
++         } else {
++            cmd_buffer->state.gs_query_used |= BITFIELD_BIT(binding->index);
++         }
++         surface_state = anv_cmd_buffer_alloc_surface_state(cmd_buffer);
++         if (!surface_state.map)
++            return VK_ERROR_OUT_OF_DEVICE_MEMORY;
++         anv_fill_buffer_surface_state(cmd_buffer->device, surface_state,
++             anv_isl_format_for_descriptor_type(cmd_buffer->device,
++                                                VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
++             ISL_SWIZZLE_IDENTITY, ISL_SURF_USAGE_STORAGE_BIT, addr, 8, 1);
++         bt_map[s] = surface_state.offset + state_offset;
++         if (need_client_mem_relocs)
++            add_surface_reloc(cmd_buffer, surface_state, addr);
++         break;
++      }
+       case ANV_DESCRIPTOR_SET_COMMAND_ARENA: {
+          struct anv_bo *bo = cmd_buffer->device->command_arena;
+          if (!bo)
+@@ -2587,6 +2661,29 @@ emit_samplers(struct anv_cmd_buffer *cmd_buffer,
+ 
+       memcpy(state->map + (s * 16),
+              sampler->state[binding->plane], sizeof(sampler->state[0]));
++#if GFX_VERx10 == 75
++      /* The sampler alone has no image format. Choose the packed integer
++       * entry at bind time without changing the shared sampler object.
++       */
++      if (desc->type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER &&
++          desc->image_view && binding->plane == 0) {
++         uint32_t *dw = (uint32_t *)state->map + s * 4;
++         const uint32_t base = cmd_buffer->device->border_colors.offset;
++         const uint32_t stride = sizeof(struct hsw_border_color);
++         const uint32_t pointer = dw[2] & ~31u;
++         const bool white = pointer == base + VK_BORDER_COLOR_INT_OPAQUE_WHITE * stride;
++         if (white || pointer == base + VK_BORDER_COLOR_INT_OPAQUE_BLACK * stride) {
++            enum isl_format fmt = desc->image_view->planes[0].isl.format;
++            if (isl_format_has_int_channel(fmt)) {
++               unsigned bits = isl_format_get_layout(fmt)->channels.r.bits;
++               if (bits == 8 || bits == 10 || bits == 16) {
++                  unsigned slot = (bits == 8 ? 6 : 8) + white;
++                  dw[2] = (dw[2] & 31u) | (base + slot * stride);
++               }
++            }
++         }
++      }
++#endif
+    }
+ 
+    return VK_SUCCESS;
+@@ -3039,6 +3136,19 @@ cmd_buffer_flush_push_constants(struct anv_cmd_buffer *cmd_buffer,
+    cmd_buffer->state.push_constants_dirty &= ~flushed;
+ }
+ 
++/* As in Crocus, discard at CLIP instead of STREAMOUT while counting
++ * primitives. Otherwise the clipper invocation counter never sees them.
++ * A secondary may execute inside a query begun by its primary.
++ */
++static bool
++hsw_discard_at_clip(const struct anv_cmd_buffer *cmd_buffer)
++{
++   return GFX_VERx10 == 75 &&
++          cmd_buffer->vk.dynamic_graphics_state.rs.rasterizer_discard_enable &&
++          (cmd_buffer->state.counting_primitives ||
++           cmd_buffer->vk.level == VK_COMMAND_BUFFER_LEVEL_SECONDARY);
++}
++
+ static void
+ cmd_buffer_emit_clip(struct anv_cmd_buffer *cmd_buffer)
+ {
+@@ -3046,6 +3156,10 @@ cmd_buffer_emit_clip(struct anv_cmd_buffer *cmd_buffer)
+       &cmd_buffer->vk.dynamic_graphics_state;
+ 
+    if (!(cmd_buffer->state.gfx.dirty & ANV_CMD_DIRTY_PIPELINE) &&
++#if GFX_VERx10 == 75
++       !(cmd_buffer->state.gfx.dirty & ANV_CMD_DIRTY_PRIMS_GENERATED) &&
++       !BITSET_TEST(dyn->dirty, MESA_VK_DYNAMIC_RS_RASTERIZER_DISCARD_ENABLE) &&
++#endif
+        !BITSET_TEST(dyn->dirty, MESA_VK_DYNAMIC_IA_PRIMITIVE_TOPOLOGY) &&
+ #if GFX_VER <= 7
+        !BITSET_TEST(dyn->dirty, MESA_VK_DYNAMIC_RS_CULL_MODE) &&
+@@ -3064,6 +3178,9 @@ cmd_buffer_emit_clip(struct anv_cmd_buffer *cmd_buffer)
+ 
+    struct GENX(3DSTATE_CLIP) clip = {
+       GENX(3DSTATE_CLIP_header),
++#if GFX_VERx10 == 75
++      .ClipMode = hsw_discard_at_clip(cmd_buffer) ? CLIPMODE_REJECT_ALL : CLIPMODE_NORMAL,
++#endif
+ #if GFX_VER <= 7
+       .FrontWinding = genX(vk_to_intel_front_face)[dyn->rs.front_face],
+       .CullMode     = genX(vk_to_intel_cullmode)[dyn->rs.cull_mode],
+@@ -3334,7 +3451,8 @@ cmd_buffer_emit_streamout(struct anv_cmd_buffer *cmd_buffer)
+ 
+    struct GENX(3DSTATE_STREAMOUT) so = {
+       GENX(3DSTATE_STREAMOUT_header),
+-      .RenderingDisable = dyn->rs.rasterizer_discard_enable,
++      .RenderingDisable = dyn->rs.rasterizer_discard_enable &&
++                          !hsw_discard_at_clip(cmd_buffer),
+    };
+    GENX(3DSTATE_STREAMOUT_pack)(NULL, dwords, &so);
+    anv_batch_emit_merge(&cmd_buffer->batch, dwords, streamout_state_dw);
+@@ -3523,7 +3641,9 @@ genX(cmd_buffer_flush_gfx_state)(struct anv_cmd_buffer *cmd_buffer)
+       cmd_buffer_alloc_push_constants(cmd_buffer);
+    }
+ 
+-#if GFX_VER <= 7
++/* Match emit_urb_setup and ELK BLORP. The IVB vertex state stall
++ * is required on 7.0, not on the Haswell 7.5 command streamer. */
++#if GFX_VERx10 == 70
+    if (cmd_buffer->state.descriptors_dirty & VK_SHADER_STAGE_VERTEX_BIT ||
+        cmd_buffer->state.push_constants_dirty & VK_SHADER_STAGE_VERTEX_BIT) {
+       /* From the IVB PRM Vol. 2, Part 1, Section 3.2.1:
+@@ -3602,7 +3722,8 @@ genX(cmd_buffer_flush_gfx_state)(struct anv_cmd_buffer *cmd_buffer)
+    cmd_buffer_emit_clip(cmd_buffer);
+ 
+    if ((cmd_buffer->state.gfx.dirty & (ANV_CMD_DIRTY_PIPELINE |
+-                                       ANV_CMD_DIRTY_XFB_ENABLE)) ||
++                                       ANV_CMD_DIRTY_XFB_ENABLE |
++                                       ANV_CMD_DIRTY_PRIMS_GENERATED)) ||
+        BITSET_TEST(dyn->dirty, MESA_VK_DYNAMIC_RS_RASTERIZER_DISCARD_ENABLE))
+       cmd_buffer_emit_streamout(cmd_buffer);
+ 
+@@ -3863,6 +3984,32 @@ void genX(CmdDrawMultiEXT)(
+    trace_intel_end_draw_multi(&cmd_buffer->trace, count, 0, 0);
+ }
+ 
++/* Haswell's index fetch checks the upper address after adding the
++ * scaled index. Prevent a large start from wrapping below the binding.
++ * Keep the invocation count and base vertex. The first unbound element
++ * already has the required out-of-bounds value.
++ */
++#if GFX_VERx10 == 75
++static inline uint32_t
++hsw_index_limit(const struct anv_cmd_buffer *cmd_buffer)
++{
++   const struct anv_cmd_graphics_state *gfx = &cmd_buffer->state.gfx;
++   const unsigned bytes = gfx->index_type == INDEX_DWORD ? 4 :
++                          gfx->index_type == INDEX_WORD ? 2 : 1;
++   return gfx->index_size / bytes;
++}
++#endif
++
++static inline uint32_t
++hsw_first_index(const struct anv_cmd_buffer *cmd_buffer, uint32_t first)
++{
++#if GFX_VERx10 == 75
++   return MIN2(first, hsw_index_limit(cmd_buffer));
++#else
++   return first;
++#endif
++}
++
+ void genX(CmdDrawIndexed)(
+     VkCommandBuffer                             commandBuffer,
+     uint32_t                                    indexCount,
+@@ -3908,7 +4055,7 @@ void genX(CmdDrawIndexed)(
+       prim.VertexAccessType         = RANDOM;
+       prim.PrimitiveTopologyType    = cmd_buffer->state.gfx.primitive_topology;
+       prim.VertexCountPerInstance   = indexCount;
+-      prim.StartVertexLocation      = firstIndex;
++      prim.StartVertexLocation      = hsw_first_index(cmd_buffer, firstIndex);
+       prim.InstanceCount            = instanceCount *
+                                       pipeline->instance_multiplier;
+       prim.StartInstanceLocation    = firstInstance;
+@@ -3976,7 +4123,7 @@ void genX(CmdDrawMultiIndexedEXT)(
+                prim.VertexAccessType         = RANDOM;
+                prim.PrimitiveTopologyType    = cmd_buffer->state.gfx.primitive_topology;
+                prim.VertexCountPerInstance   = draw->indexCount;
+-               prim.StartVertexLocation      = draw->firstIndex;
++               prim.StartVertexLocation      = hsw_first_index(cmd_buffer, draw->firstIndex);
+                prim.InstanceCount            = instanceCount *
+                                                pipeline->instance_multiplier;
+                prim.StartInstanceLocation    = firstInstance;
+@@ -3999,7 +4146,7 @@ void genX(CmdDrawMultiIndexedEXT)(
+                prim.VertexAccessType         = RANDOM;
+                prim.PrimitiveTopologyType    = cmd_buffer->state.gfx.primitive_topology;
+                prim.VertexCountPerInstance   = draw->indexCount;
+-               prim.StartVertexLocation      = draw->firstIndex;
++               prim.StartVertexLocation      = hsw_first_index(cmd_buffer, draw->firstIndex);
+                prim.InstanceCount            = instanceCount *
+                                                pipeline->instance_multiplier;
+                prim.StartInstanceLocation    = firstInstance;
+@@ -4018,7 +4165,7 @@ void genX(CmdDrawMultiIndexedEXT)(
+             prim.VertexAccessType         = RANDOM;
+             prim.PrimitiveTopologyType    = cmd_buffer->state.gfx.primitive_topology;
+             prim.VertexCountPerInstance   = draw->indexCount;
+-            prim.StartVertexLocation      = draw->firstIndex;
++            prim.StartVertexLocation      = hsw_first_index(cmd_buffer, draw->firstIndex);
+             prim.InstanceCount            = instanceCount *
+                                             pipeline->instance_multiplier;
+             prim.StartInstanceLocation    = firstInstance;
+@@ -4141,8 +4288,21 @@ load_indirect_parameters(struct anv_cmd_buffer *cmd_buffer,
+    }
+    mi_store(&b, mi_reg32(GFX7_3DPRIM_INSTANCE_COUNT), instance_count);
+ 
+-   mi_store(&b, mi_reg32(GFX7_3DPRIM_START_VERTEX),
+-                mi_mem32(anv_address_add(addr, 8)));
++   struct mi_value first = mi_mem32(anv_address_add(addr, 8));
++#if GFX_VERx10 == 75
++   if (indexed && (cmd_buffer->device->robust_buffer_access ||
++                   cmd_buffer->device->vk.enabled_features.robustBufferAccess2)) {
++      /* Indirect arguments can be GPU-generated. Clamp only the fetched
++       * register value using an unsigned compare, without a host read.
++       */
++      first = mi_value_to_gpr(&b, first);
++      const struct mi_value limit = mi_imm(hsw_index_limit(cmd_buffer));
++      struct mi_value valid = mi_ult(&b, mi_value_ref(&b, first), limit);
++      struct mi_value diff = mi_ixor(&b, first, limit);
++      first = mi_ixor(&b, limit, mi_iand(&b, valid, diff));
++   }
++#endif
++   mi_store(&b, mi_reg32(GFX7_3DPRIM_START_VERTEX), first);
+ 
+    if (indexed) {
+       mi_store(&b, mi_reg32(GFX7_3DPRIM_BASE_VERTEX),
+@@ -5475,10 +5635,16 @@ void genX(CmdBeginRendering)(
+       assert(gfx->samples == 0 || gfx->samples == iview->vk.image->samples);
+       gfx->samples |= iview->vk.image->samples;
+ 
++      /* View plane zero need not refer to image plane zero. Keep the view
++       * aspect through layout, clear and render-target creation. */
++      const VkImageAspectFlagBits color_aspect = iview->vk.aspects;
++      assert(util_bitcount(color_aspect) == 1);
++      assert(color_aspect & VK_IMAGE_ASPECT_ANY_COLOR_BIT_ANV);
++
+       enum isl_aux_usage aux_usage =
+          anv_layout_to_aux_usage(cmd_buffer->device->info,
+                                  iview->image,
+-                                 VK_IMAGE_ASPECT_COLOR_BIT,
++                                 color_aspect,
+                                  VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+                                  att->imageLayout);
+ 
+@@ -5504,7 +5670,7 @@ void genX(CmdBeginRendering)(
+             if (is_multiview) {
+                u_foreach_bit(view, gfx->view_mask) {
+                   transition_color_buffer(cmd_buffer, iview->image,
+-                                          VK_IMAGE_ASPECT_COLOR_BIT,
++                                          color_aspect,
+                                           iview->vk.base_mip_level, 1,
+                                           iview->vk.base_array_layer + view,
+                                           1, /* layer_count */
+@@ -5515,7 +5681,7 @@ void genX(CmdBeginRendering)(
+                }
+             } else {
+                transition_color_buffer(cmd_buffer, iview->image,
+-                                       VK_IMAGE_ASPECT_COLOR_BIT,
++                                       color_aspect,
+                                        iview->vk.base_mip_level, 1,
+                                        iview->vk.base_array_layer,
+                                        gfx->layer_count,
+@@ -5540,7 +5706,7 @@ void genX(CmdBeginRendering)(
+                anv_image_ccs_op(cmd_buffer, iview->image,
+                                 iview->planes[0].isl.format,
+                                 iview->planes[0].isl.swizzle,
+-                                VK_IMAGE_ASPECT_COLOR_BIT,
++                                color_aspect,
+                                 0, 0, 1, ISL_AUX_OP_FAST_CLEAR,
+                                 &fast_clear_color,
+                                 false);
+@@ -5548,7 +5714,7 @@ void genX(CmdBeginRendering)(
+                anv_image_mcs_op(cmd_buffer, iview->image,
+                                 iview->planes[0].isl.format,
+                                 iview->planes[0].isl.swizzle,
+-                                VK_IMAGE_ASPECT_COLOR_BIT,
++                                color_aspect,
+                                 0, 1, ISL_AUX_OP_FAST_CLEAR,
+                                 &fast_clear_color,
+                                 false);
+@@ -5558,7 +5724,7 @@ void genX(CmdBeginRendering)(
+             clear_layer_count--;
+ 
+             set_image_clear_color(cmd_buffer, iview->image,
+-                                  VK_IMAGE_ASPECT_COLOR_BIT, clear_color);
++                                  color_aspect, clear_color);
+ 
+             if (isl_color_value_is_zero(clear_color,
+                                         iview->planes[0].isl.format)) {
+@@ -5568,11 +5734,11 @@ void genX(CmdBeginRendering)(
+                 * it's being used for sampling.
+                 */
+                set_image_fast_clear_state(cmd_buffer, iview->image,
+-                                          VK_IMAGE_ASPECT_COLOR_BIT,
++                                          color_aspect,
+                                           ANV_FAST_CLEAR_DEFAULT_VALUE);
+             } else {
+                set_image_fast_clear_state(cmd_buffer, iview->image,
+-                                          VK_IMAGE_ASPECT_COLOR_BIT,
++                                          color_aspect,
+                                           ANV_FAST_CLEAR_ANY);
+             }
+          }
+@@ -5580,7 +5746,7 @@ void genX(CmdBeginRendering)(
+          if (is_multiview) {
+             u_foreach_bit(view, clear_view_mask) {
+                anv_image_clear_color(cmd_buffer, iview->image,
+-                                     VK_IMAGE_ASPECT_COLOR_BIT,
++                                     color_aspect,
+                                      aux_usage,
+                                      iview->planes[0].isl.format,
+                                      iview->planes[0].isl.swizzle,
+@@ -5590,7 +5756,7 @@ void genX(CmdBeginRendering)(
+             }
+          } else if (clear_layer_count > 0) {
+             anv_image_clear_color(cmd_buffer, iview->image,
+-                                  VK_IMAGE_ASPECT_COLOR_BIT,
++                                  color_aspect,
+                                   aux_usage,
+                                   iview->planes[0].isl.format,
+                                   iview->planes[0].isl.swizzle,
+@@ -5619,7 +5785,7 @@ void genX(CmdBeginRendering)(
+ 
+       anv_image_fill_surface_state(cmd_buffer->device,
+                                    iview->image,
+-                                   VK_IMAGE_ASPECT_COLOR_BIT,
++                                   color_aspect,
+                                    &isl_view,
+                                    ISL_SURF_USAGE_RENDER_TARGET_BIT,
+                                    aux_usage, &fast_clear_color,
+@@ -5632,13 +5798,13 @@ void genX(CmdBeginRendering)(
+       if ((att->loadOp == VK_ATTACHMENT_LOAD_OP_LOAD ||
+            att->loadOp == VK_ATTACHMENT_LOAD_OP_NONE_KHR ||
+            (gfx->rendering_flags & VK_RENDERING_RESUMING_BIT)) &&
+-          iview->image->planes[0].aux_usage != ISL_AUX_USAGE_NONE &&
++          iview->image->planes[iview->planes[0].image_plane].aux_usage != ISL_AUX_USAGE_NONE &&
+           iview->planes[0].isl.base_level == 0 &&
+           iview->planes[0].isl.base_array_layer == 0) {
+          genX(copy_fast_clear_dwords)(cmd_buffer,
+                                       gfx->color_att[i].surface_state.state,
+                                       iview->image,
+-                                      VK_IMAGE_ASPECT_COLOR_BIT,
++                                      color_aspect,
+                                       false /* copy to ss */);
+       }
+ 
+@@ -5905,6 +6071,8 @@ cmd_buffer_mark_attachment_written(struct anv_cmd_buffer *cmd_buffer,
+ 
+    if (iview == NULL)
+       return;
++   if (aspect == VK_IMAGE_ASPECT_COLOR_BIT)
++      aspect = iview->vk.aspects;
+ 
+    if (gfx->view_mask == 0) {
+       genX(cmd_buffer_mark_image_written)(cmd_buffer, iview->image,
+diff --git a/src/intel/vulkan_hasvk/genX_pipeline.c b/src/intel/vulkan_hasvk/genX_pipeline.c
+index c62f77b..63db54a 100644
+--- a/src/intel/vulkan_hasvk/genX_pipeline.c
++++ b/src/intel/vulkan_hasvk/genX_pipeline.c
+@@ -837,9 +837,15 @@ is_dual_src_blend_factor(VkBlendFactor factor)
+ }
+ 
+ static inline uint32_t *
+-write_disabled_blend(uint32_t *state)
++write_disabled_blend(uint32_t *state, const struct vk_multisample_state *ms)
+ {
+    struct GENX(BLEND_STATE_ENTRY) entry = {
++#if GFX_VER < 8
++      /* On Haswell coverage lives in the RT entry, even for a null RT.
++       * Keep the fragment alpha test active while masking all color writes. */
++      .AlphaToCoverageEnable = ms && ms->alpha_to_coverage_enable,
++      .AlphaToOneEnable = ms && ms->alpha_to_one_enable,
++#endif
+       .WriteDisableAlpha = true,
+       .WriteDisableRed = true,
+       .WriteDisableGreen = true,
+@@ -893,7 +899,7 @@ emit_cb_state(struct anv_graphics_pipeline *pipeline,
+       assert(i < MAX_RTS);
+ 
+       if (cb == NULL || binding->index >= cb->attachment_count) {
+-         state_pos = write_disabled_blend(state_pos);
++         state_pos = write_disabled_blend(state_pos, ms);
+          continue;
+       }
+ 
+@@ -1115,6 +1121,22 @@ emit_3dstate_streamout(struct anv_graphics_pipeline *pipeline,
+    else
+       xfb_info = pipeline->shaders[MESA_SHADER_VERTEX]->xfb_info;
+ 
++#if GFX_VERx10 == 75
++   /* A nonzero stream may be queried even with no captured varyings.
++    * Haswell needs SOL enabled to filter the rasterized stream. Do not
++    * change the shader's transform feedback metadata or any user binding.
++    */
++   nir_xfb_info empty_xfb = {0};
++   unsigned active_streams = 0;
++   if (anv_pipeline_has_stage(pipeline, MESA_SHADER_GEOMETRY)) {
++      const struct elk_gs_prog_data *gs = get_gs_prog_data(pipeline);
++      if (gs->control_data_header_size_hwords &&
++          gs->output_topology == _3DPRIM_POINTLIST)
++         active_streams = gs->active_stream_mask & ~1u;
++      if (active_streams && !xfb_info)
++         xfb_info = &empty_xfb;
++   }
++#endif
+    if (xfb_info) {
+       struct GENX(SO_DECL) so_decl[MAX_XFB_STREAMS][128];
+       int next_offset[MAX_XFB_BUFFERS] = {0, 0, 0, 0};
+@@ -1186,16 +1208,36 @@ emit_3dstate_streamout(struct anv_graphics_pipeline *pipeline,
+          }
+       }
+ 
+-      int max_decls = 0;
+-      for (unsigned s = 0; s < MAX_XFB_STREAMS; s++)
+-         max_decls = MAX2(max_decls, decls[s]);
+-
+       uint8_t sbs[MAX_XFB_STREAMS] = { };
+       for (unsigned b = 0; b < MAX_XFB_BUFFERS; b++) {
+          if (xfb_info->buffers_written & (1 << b))
+             sbs[xfb_info->buffer_to_stream[b]] |= 1 << b;
+       }
+ 
++#if GFX_VERx10 == 75
++      if (active_streams) {
++         /* An inactive stream must not consume a slot needed by a higher
++          * numbered stream. Give emitted, uncaptured streams a hole. A hole
++          * carries no vertex data. Its SOBufferEnable stays clear below.
++          * Keep all actual destination selections and strides intact.
++          */
++         unsigned spare = BITFIELD_MASK(MAX_XFB_BUFFERS) & ~xfb_info->buffers_written;
++         for (unsigned s = 1; s < MAX_XFB_STREAMS && spare; ++s) {
++            if (!(active_streams & (1u << s)) || decls[s])
++               continue;
++            unsigned b = u_bit_scan(&spare);
++            sbs[s] = 1u << b;
++            so_decl[s][decls[s]++] = (struct GENX(SO_DECL)) {
++               .HoleFlag = 1, .OutputBufferSlot = b, .ComponentMask = 1,
++            };
++         }
++      }
++#endif
++
++      int max_decls = 0;
++      for (unsigned s = 0; s < MAX_XFB_STREAMS; s++)
++         max_decls = MAX2(max_decls, decls[s]);
++
+       /* Wa_16011773973:
+        * If SOL is enabled and SO_DECL state has to be programmed,
+        *    1. Send 3D State SOL state with SOL disabled
+@@ -1628,7 +1670,8 @@ emit_3dstate_wm(struct anv_graphics_pipeline *pipeline,
+        */
+       wm.PixelShaderKillsPixel         = state_has_ds_self_dep(state) ||
+                                          fs_prog_data->uses_kill ||
+-                                         fs_prog_data->uses_omask;
++                                         fs_prog_data->uses_omask ||
++                                         (state->ms && state->ms->alpha_to_coverage_enable);
+ 
+       pipeline->force_fragment_thread_dispatch =
+          wm.PixelShaderComputedDepthMode != PSCDEPTH_OFF ||
+diff --git a/src/intel/vulkan_hasvk/genX_query.c b/src/intel/vulkan_hasvk/genX_query.c
+index a7751f5..b8014fd 100644
+--- a/src/intel/vulkan_hasvk/genX_query.c
++++ b/src/intel/vulkan_hasvk/genX_query.c
+@@ -167,8 +167,10 @@ VkResult genX(CreateQueryPool)(
+    }
+ #endif
+    case VK_QUERY_TYPE_PRIMITIVES_GENERATED_EXT:
+-      /* Query has two values: begin and end. */
+-      uint64s_per_slot = 1 + 2;
++      /* Availability and the two snapshots. Haswell reserves one additional
++       * private word for points without a hardware stream-output slot.
++       */
++      uint64s_per_slot = GFX_VERx10 == 75 ? 4 : 3;
+       break;
+    case VK_QUERY_TYPE_RESULT_STATUS_ONLY_KHR:
+       /* Command HasVK: availability + VkQueryResultStatusKHR, both written on
+@@ -895,6 +897,17 @@ emit_xfb_query(struct mi_builder *b, uint32_t stream,
+                mi_reg64(GENX(SO_PRIM_STORAGE_NEEDED0_num) + stream * 8));
+ }
+ 
++/* As in Crocus, the clipper only sees the rasterized stream. The stream
++ * output counters include primitives discarded when a buffer is full.
++ */
++static struct mi_value
++generated_counter(uint32_t index)
++{
++   assert(index < MAX_XFB_STREAMS);
++   return mi_reg64(index == 0 ? GENX(CL_INVOCATION_COUNT_num) :
++                   GENX(SO_PRIM_STORAGE_NEEDED0_num) + index * 8);
++}
++
+ static void
+ emit_perf_intel_query(struct anv_cmd_buffer *cmd_buffer,
+                       struct anv_query_pool *pool,
+@@ -974,12 +987,24 @@ void genX(CmdBeginQueryIndexedEXT)(
+       break;
+ 
+    case VK_QUERY_TYPE_PRIMITIVES_GENERATED_EXT:
++#if GFX_VERx10 == 75
++      if (index == 0) {
++         cmd_buffer->state.counting_primitives = true;
++         cmd_buffer->state.gfx.dirty |= ANV_CMD_DIRTY_PRIMS_GENERATED;
++      } else {
++         assert(index < MAX_XFB_STREAMS);
++         cmd_buffer->state.gs_query[index] = anv_address_add(query_addr, 24);
++         cmd_buffer->state.gs_query_used &= ~BITFIELD_BIT(index);
++         cmd_buffer->state.descriptors_dirty |= VK_SHADER_STAGE_GEOMETRY_BIT;
++         mi_store(&b, mi_mem64(cmd_buffer->state.gs_query[index]), mi_imm(0));
++      }
++#endif
+       anv_batch_emit(&cmd_buffer->batch, GENX(PIPE_CONTROL), pc) {
+          pc.CommandStreamerStallEnable = true;
+          pc.StallAtPixelScoreboard = true;
+       }
+       mi_store(&b, mi_mem64(anv_address_add(query_addr, 8)),
+-                   mi_reg64(GENX(CL_INVOCATION_COUNT_num)));
++                   generated_counter(index));
+       break;
+ 
+    case VK_QUERY_TYPE_PIPELINE_STATISTICS: {
+@@ -1178,6 +1203,30 @@ void genX(CmdEndQueryIndexedEXT)(
+       break;
+ 
+    case VK_QUERY_TYPE_PRIMITIVES_GENERATED_EXT:
++#if GFX_VERx10 == 75
++      if (index == 0) {
++         cmd_buffer->state.counting_primitives = false;
++         cmd_buffer->state.gfx.dirty |= ANV_CMD_DIRTY_PRIMS_GENERATED;
++      } else {
++         assert(index < MAX_XFB_STREAMS);
++         cmd_buffer->state.gs_query[index] = ANV_NULL_ADDRESS;
++         cmd_buffer->state.descriptors_dirty |= VK_SHADER_STAGE_GEOMETRY_BIT;
++         if (cmd_buffer->state.gs_query_used & BITFIELD_BIT(index)) {
++            /* All GS invocations must finish both halves of their atomics
++             * before the command streamer observes either half.
++             */
++            anv_add_pending_pipe_bits(cmd_buffer, ANV_PIPE_DATA_CACHE_FLUSH_BIT |
++                                      ANV_PIPE_END_OF_PIPE_SYNC_BIT, "GS point count");
++            genX(cmd_buffer_apply_pipe_flushes)(cmd_buffer);
++            mi_store(&b, mi_mem64(anv_address_add(query_addr, 16)),
++                     mi_iadd(&b, generated_counter(index),
++                             mi_mem64(anv_address_add(query_addr, 24))));
++            cmd_buffer->state.gs_query_used &= ~BITFIELD_BIT(index);
++            emit_query_mi_availability(&b, query_addr, true);
++            break;
++         }
++      }
++#endif
+       /* Ensure previous commands have completed before capturing the register
+        * value.
+        */
+@@ -1187,7 +1236,7 @@ void genX(CmdEndQueryIndexedEXT)(
+       }
+ 
+       mi_store(&b, mi_mem64(anv_address_add(query_addr, 16)),
+-                   mi_reg64(GENX(CL_INVOCATION_COUNT_num)));
++                   generated_counter(index));
+       emit_query_mi_availability(&b, query_addr, true);
+       break;
+ 
+diff --git a/src/intel/vulkan_hasvk/gfx7_cmd_buffer.c b/src/intel/vulkan_hasvk/gfx7_cmd_buffer.c
+index b87d352..63a60e2 100644
+--- a/src/intel/vulkan_hasvk/gfx7_cmd_buffer.c
++++ b/src/intel/vulkan_hasvk/gfx7_cmd_buffer.c
+@@ -196,7 +196,8 @@ genX(cmd_buffer_flush_dynamic_state)(struct anv_cmd_buffer *cmd_buffer)
+       }
+    }
+ 
+-   if (cmd_buffer->state.gfx.index_buffer &&
++   if ((cmd_buffer->state.gfx.index_buffer ||
++        (GFX_VERx10 == 75 && (cmd_buffer->state.gfx.dirty & ANV_CMD_DIRTY_INDEX_BUFFER))) &&
+        ((cmd_buffer->state.gfx.dirty & (ANV_CMD_DIRTY_PIPELINE |
+                                         ANV_CMD_DIRTY_INDEX_BUFFER)) ||
+         BITSET_TEST(dyn->dirty, MESA_VK_DYNAMIC_IA_PRIMITIVE_RESTART_INDEX) ||
+@@ -211,6 +212,18 @@ genX(cmd_buffer_flush_dynamic_state)(struct anv_cmd_buffer *cmd_buffer)
+       }
+ #endif
+ 
++      /* Replace the previous binding on explicit null binds. A single
++       * cache line backs the zero indices. Gen7 bounds use the last byte.
++       */
++      struct anv_state zero = {0};
++      if (!buffer) {
++         zero = anv_cmd_buffer_alloc_dynamic_state(cmd_buffer, 64, 64);
++         if (!zero.map) {
++            anv_batch_set_error(&cmd_buffer->batch, VK_ERROR_OUT_OF_HOST_MEMORY);
++            return;
++         }
++         memset(zero.map, 0, 64);
++      }
+       anv_batch_emit(&cmd_buffer->batch, GENX(3DSTATE_INDEX_BUFFER), ib) {
+ #if GFX_VERx10 != 75
+          ib.CutIndexEnable        = dyn->ia.primitive_restart_enable;
+@@ -227,6 +240,12 @@ genX(cmd_buffer_flush_dynamic_state)(struct anv_cmd_buffer *cmd_buffer)
+          if (buffer && size) {
+             ib.BufferStartingAddress = anv_address_add(buffer->address, offset);
+             ib.BufferEndingAddress = anv_address_add(ib.BufferStartingAddress, size - 1);
++         } else if (!buffer) {
++            ib.BufferStartingAddress = (struct anv_address) {
++               .bo = cmd_buffer->device->dynamic_state_pool.block_pool.bo,
++               .offset = zero.offset,
++            };
++            ib.BufferEndingAddress = anv_address_add(ib.BufferStartingAddress, 63);
+          }
+       }
+    }
+@@ -267,11 +286,21 @@ genX(cmd_buffer_flush_dynamic_state)(struct anv_cmd_buffer *cmd_buffer)
+       anv_batch_emit_merge(&cmd_buffer->batch, dwords, pipeline->gfx7.wm);
+    }
+ 
++   /* Attachmentless rendering has no image from which to infer the sample
++    * count. Match SF and WM to the bound pipeline, including pipeline changes
++    * within a render pass that leave the target state untouched.
++    */
++   const uint32_t attachment_samples = cmd_buffer->state.gfx.samples;
+    if ((cmd_buffer->state.gfx.dirty & ANV_CMD_DIRTY_RENDER_TARGETS) ||
++       (!attachment_samples &&
++        (cmd_buffer->state.gfx.dirty & ANV_CMD_DIRTY_PIPELINE)) ||
++       BITSET_TEST(dyn->dirty, MESA_VK_DYNAMIC_MS_SAMPLE_LOCATIONS_ENABLE) ||
+        BITSET_TEST(dyn->dirty, MESA_VK_DYNAMIC_MS_SAMPLE_LOCATIONS)) {
+-      const uint32_t samples = MAX2(1, cmd_buffer->state.gfx.samples);
++      const uint32_t samples = attachment_samples ? attachment_samples :
++                               pipeline->rasterization_samples;
+       const struct vk_sample_locations_state *sl = dyn->ms.sample_locations;
+       genX(emit_multisample)(&cmd_buffer->batch, samples,
++                             dyn->ms.sample_locations_enable && sl &&
+                              sl->per_pixel == samples ? sl : NULL);
+    }
+ 
+diff --git a/src/vulkan/registry/vk.xml b/src/vulkan/registry/vk.xml
+index dafb660..584cebc 100644
+--- a/src/vulkan/registry/vk.xml
++++ b/src/vulkan/registry/vk.xml
+@@ -193,11 +193,11 @@ branch of the member gitlab server.
+ #define <name>VKSC_API_VERSION_1_0</name> <type>VK_MAKE_API_VERSION</type>(VKSC_API_VARIANT, 1, 0, 0)// Patch version should always be set to 0</type>
+ 
+         <type api="vulkan,vulkanbase" category="define">// Version of this file
+-#define <name>VK_HEADER_VERSION</name> 370</type>
++#define <name>VK_HEADER_VERSION</name> 371</type>
+         <type api="vulkan,vulkanbase" category="define" requires="VK_HEADER_VERSION">// Complete version of this file
+ #define <name>VK_HEADER_VERSION_COMPLETE</name> <type>VK_MAKE_API_VERSION</type>(0, 1, 4, VK_HEADER_VERSION)</type>
+         <type api="vulkansc" category="define">// Version of this file
+-#define <name>VK_HEADER_VERSION</name> 22</type>
++#define <name>VK_HEADER_VERSION</name> 23</type>
+         <type api="vulkansc" category="define" requires="VKSC_API_VARIANT">// Complete version of this file
+ #define <name>VK_HEADER_VERSION_COMPLETE</name> <type>VK_MAKE_API_VERSION</type>(VKSC_API_VARIANT, 1, 0, VK_HEADER_VERSION)</type>
+ 
+@@ -441,7 +441,12 @@ typedef void* <name>MTLSharedEvent_id</name>;
+         <type requires="VkVideoEncodeRgbModelConversionFlagBitsVALVE" category="bitmask">typedef <type>VkFlags</type> <name>VkVideoEncodeRgbModelConversionFlagsVALVE</name>;</type>
+         <type requires="VkVideoEncodeRgbRangeCompressionFlagBitsVALVE" category="bitmask">typedef <type>VkFlags</type> <name>VkVideoEncodeRgbRangeCompressionFlagsVALVE</name>;</type>
+         <type requires="VkVideoEncodeRgbChromaOffsetFlagBitsVALVE" category="bitmask">typedef <type>VkFlags</type> <name>VkVideoEncodeRgbChromaOffsetFlagsVALVE</name>;</type>
++        <type requires="VkVideoEncodeDownsampledPicturesCapabilityFlagBitsNV" category="bitmask">typedef <type>VkFlags</type> <name>VkVideoEncodeDownsampledPicturesCapabilityFlagsNV</name>;</type>
++        <type requires="VkVideoEncodeDownsampledReferenceSourceFlagBitsNV" category="bitmask">typedef <type>VkFlags</type> <name>VkVideoEncodeDownsampledReferenceSourceFlagsNV</name>;</type>
++        <type requires="VkVideoEncodeDownsampleFactorFlagBitsNV" category="bitmask">typedef <type>VkFlags</type> <name>VkVideoEncodeDownsampleFactorFlagsNV</name>;</type>
++        <type requires="VkVideoEncodeDownsampledPictureComponentFlagBitsNV" category="bitmask">typedef <type>VkFlags</type> <name>VkVideoEncodeDownsampledPictureComponentFlagsNV</name>;</type>
+         <type requires="VkSpirvResourceTypeFlagBitsEXT" category="bitmask">typedef <type>VkFlags</type> <name>VkSpirvResourceTypeFlagsEXT</name>;</type>
++        <type requires="VkVideoEncodeRateLimitedQuantizationMapFlagBitsNV" category="bitmask">typedef <type>VkFlags</type> <name>VkVideoEncodeRateLimitedQuantizationMapFlagsNV</name>;</type>
+         <type requires="VkGpaSqShaderStageFlagBitsAMD" category="bitmask">typedef <type>VkFlags</type> <name>VkGpaSqShaderStageFlagsAMD</name>;</type>
+         <type category="bitmask">typedef <type>VkFlags</type> <name>VkGpaPerfBlockPropertiesFlagsAMD</name>;</type>
+         <type category="bitmask">typedef <type>VkFlags</type> <name>VkPhysicalDeviceGpaPropertiesFlagsAMD</name>;</type>
+@@ -953,6 +958,12 @@ typedef void* <name>MTLSharedEvent_id</name>;
+         <type name="VkVideoEncodeRgbModelConversionFlagBitsVALVE" category="enum" />
+         <type name="VkVideoEncodeRgbRangeCompressionFlagBitsVALVE" category="enum" />
+         <type name="VkVideoEncodeRgbChromaOffsetFlagBitsVALVE" category="enum" />
++        <type name="VkVideoEncodeRateLimitedQuantizationMapFlagBitsNV" category="enum" />
++        <type name="VkVideoEncodeDownsampledPicturesCapabilityFlagBitsNV" category="enum" />
++        <type name="VkVideoEncodeDownsampledReferenceSourceFlagBitsNV" category="enum" />
++        <type name="VkVideoEncodeDownsamplingFilterClassNV" category="enum" />
++        <type name="VkVideoEncodeDownsampleFactorFlagBitsNV" category="enum" />
++        <type name="VkVideoEncodeDownsampledPictureComponentFlagBitsNV" category="enum" />
+         <type name="VkDescriptorMappingSourceEXT" category="enum" />
+         <type name="VkSpirvResourceTypeFlagBitsEXT" category="enum" />
+         <type name="VkGpaSqShaderStageFlagBitsAMD" category="enum" />
+@@ -1415,7 +1426,7 @@ typedef void* <name>MTLSharedEvent_id</name>;
+             <member><type>VkDescriptorSet</type>        <name>srcSet</name><comment>Source descriptor set</comment></member>
+             <member><type>uint32_t</type>               <name>srcBinding</name><comment>Binding within the source descriptor set to copy from</comment></member>
+             <member><type>uint32_t</type>               <name>srcArrayElement</name><comment>Array element within the source binding to copy from</comment></member>
+-            <member externsync="maybe"><type>VkDescriptorSet</type>        <name>dstSet</name><comment>Destination descriptor set</comment></member>
++            <member><type>VkDescriptorSet</type>        <name>dstSet</name><comment>Destination descriptor set</comment></member>
+             <member><type>uint32_t</type>               <name>dstBinding</name><comment>Binding within the destination descriptor set to copy to</comment></member>
+             <member><type>uint32_t</type>               <name>dstArrayElement</name><comment>Array element within the destination binding to copy to</comment></member>
+             <member><type>uint32_t</type>               <name>descriptorCount</name><comment>Number of descriptors to write (determines the size of the array pointed by pDescriptors)</comment></member>
+@@ -8285,6 +8296,21 @@ typedef void* <name>MTLSharedEvent_id</name>;
+             <member optional="true"><type>void</type>*                       <name>pNext</name></member>
+             <member><type>VkBool32</type>                                    <name>videoEncodeQuantizationMap</name></member>
+         </type>
++        <type category="struct" name="VkPhysicalDeviceVideoEncodeRateLimitedQuantizationMapFeaturesNV" structextends="VkPhysicalDeviceFeatures2,VkDeviceCreateInfo">
++            <member values="VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VIDEO_ENCODE_RATE_LIMITED_QUANTIZATION_MAP_FEATURES_NV"><type>VkStructureType</type> <name>sType</name></member>
++            <member optional="true"><type>void</type>*                       <name>pNext</name></member>
++            <member><type>VkBool32</type>                                    <name>videoEncodeRateLimitedQuantizationMap</name></member>
++        </type>
++        <type category="struct" name="VkVideoEncodeRateLimitedQuantizationMapCapabilitiesNV" returnedonly="true" structextends="VkVideoCapabilitiesKHR" requiredlimittype="true">
++            <member values="VK_STRUCTURE_TYPE_VIDEO_ENCODE_RATE_LIMITED_QUANTIZATION_MAP_CAPABILITIES_NV"><type>VkStructureType</type> <name>sType</name></member>
++            <member optional="true"><type>void</type>*                  <name>pNext</name></member>
++            <member limittype="bitmask" optional="true"><type>VkVideoEncodeRateLimitedQuantizationMapFlagsNV</type> <name>rateLimitedDeltaFlags</name></member>
++        </type>
++        <type category="struct" name="VkVideoEncodeRateLimitedQuantizationMapInfoNV" structextends="VkVideoEncodeInfoKHR">
++            <member values="VK_STRUCTURE_TYPE_VIDEO_ENCODE_RATE_LIMITED_QUANTIZATION_MAP_INFO_NV"><type>VkStructureType</type> <name>sType</name></member>
++            <member optional="true">const <type>void</type>*            <name>pNext</name></member>
++            <member><type>VkBool32</type>                               <name>rateLimited</name></member>
++        </type>
+         <type category="struct" name="VkQueryPoolVideoEncodeFeedbackCreateInfoKHR" structextends="VkQueryPoolCreateInfo">
+             <member values="VK_STRUCTURE_TYPE_QUERY_POOL_VIDEO_ENCODE_FEEDBACK_CREATE_INFO_KHR"><type>VkStructureType</type> <name>sType</name></member>
+             <member optional="true">const <type>void</type>*            <name>pNext</name></member>
+@@ -8814,6 +8840,48 @@ typedef void* <name>MTLSharedEvent_id</name>;
+             <member optional="true"><type>void</type>*                       <name>pNext</name></member>
+             <member><type>VkBool32</type>                                    <name>videoEncodeIntraRefresh</name></member>
+         </type>
++        <type category="struct" name="VkPhysicalDeviceVideoEncodeDownsampledPicturesFeaturesNV" structextends="VkPhysicalDeviceFeatures2,VkDeviceCreateInfo">
++            <member values="VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VIDEO_ENCODE_DOWNSAMPLED_PICTURES_FEATURES_NV"><type>VkStructureType</type> <name>sType</name></member>
++            <member optional="true"><type>void</type>*                       <name>pNext</name></member>
++            <member><type>VkBool32</type>                                    <name>videoEncodeDownsampledPictures</name></member>
++        </type>
++        <type category="struct" name="VkVideoEncodeDownsampledPicturesCapabilitiesNV" returnedonly="true" structextends="VkVideoCapabilitiesKHR" requiredlimittype="true">
++            <member values="VK_STRUCTURE_TYPE_VIDEO_ENCODE_DOWNSAMPLED_PICTURES_CAPABILITIES_NV"><type>VkStructureType</type> <name>sType</name></member>
++            <member optional="true"><type>void</type>*                  <name>pNext</name></member>
++            <member limittype="bitmask" optional="true"><type>VkVideoEncodeDownsampledPicturesCapabilityFlagsNV</type> <name>flags</name></member>
++            <member limittype="bitmask" optional="true"><type>VkVideoEncodeDownsampledReferenceSourceFlagsNV</type> <name>supportedReferenceSources</name></member>
++            <member limittype="min"><type>VkExtent2D</type>             <name>minEncodeInputCodedExtent</name></member>
++            <member limittype="bitmask" optional="true"><type>VkVideoEncodeDownsampleFactorFlagsNV</type> <name>supportedDownsampleFactors</name></member>
++            <member limittype="noauto" optional="true"><type>VkVideoEncodeDownsampledPictureComponentFlagsNV</type> <name>requiredComponents</name></member>
++            <member limittype="min"><type>VkExtent2D</type>             <name>downsampledPictureGranularity</name></member>
++        </type>
++        <type category="struct" name="VkVideoEncodeQualityLevelDownsampledPicturesPropertiesNV" returnedonly="true" structextends="VkVideoEncodeQualityLevelPropertiesKHR">
++            <member values="VK_STRUCTURE_TYPE_VIDEO_ENCODE_QUALITY_LEVEL_DOWNSAMPLED_PICTURES_PROPERTIES_NV"><type>VkStructureType</type> <name>sType</name></member>
++            <member optional="true"><type>void</type>*                  <name>pNext</name></member>
++            <member><type>VkBool32</type>                               <name>prefersDownsampledPictures</name></member>
++            <member optional="true"><type>VkVideoEncodeDownsampledReferenceSourceFlagBitsNV</type> <name>preferredReferenceSource</name></member>
++            <member optional="true"><type>VkVideoEncodeDownsampleFactorFlagsNV</type> <name>usedDownsampleFactors</name></member>
++        </type>
++        <type category="struct" name="VkVideoEncodeDownsampledPicturesInfoNV" structextends="VkVideoEncodeInfoKHR">
++            <member values="VK_STRUCTURE_TYPE_VIDEO_ENCODE_DOWNSAMPLED_PICTURES_INFO_NV"><type>VkStructureType</type> <name>sType</name></member>
++            <member optional="true">const <type>void</type>*            <name>pNext</name></member>
++            <member><type>VkVideoEncodeDownsampleFactorFlagsNV</type> <name>downsampleFactors</name></member>
++            <member><type>uint32_t</type>               <name>downsampledInputPictureCount</name></member>
++            <member len="downsampledInputPictureCount">const <type>VkVideoPictureResourceInfoKHR</type>*   <name>pDownsampledInputPictures</name></member>
++            <member><type>VkVideoEncodeDownsamplingFilterClassNV</type> <name>filterClass</name></member>
++            <member optional="true"><type>VkVideoEncodeDownsampledReferenceSourceFlagBitsNV</type> <name>referenceSource</name></member>
++            <member><type>VkVideoEncodeDownsampledPictureComponentFlagsNV</type> <name>components</name></member>
++        </type>
++        <type category="struct" name="VkVideoEncodeDownsampledPicturesSessionCreateInfoNV" structextends="VkVideoSessionCreateInfoKHR">
++            <member values="VK_STRUCTURE_TYPE_VIDEO_ENCODE_DOWNSAMPLED_PICTURES_SESSION_CREATE_INFO_NV"><type>VkStructureType</type> <name>sType</name></member>
++            <member optional="true">const <type>void</type>*            <name>pNext</name></member>
++            <member><type>VkVideoEncodeDownsampleFactorFlagsNV</type> <name>downsampleFactors</name></member>
++        </type>
++        <type category="struct" name="VkVideoEncodeDownsampledPictureImageCreateInfoNV" structextends="VkImageCreateInfo,VkPhysicalDeviceImageFormatInfo2">
++            <member values="VK_STRUCTURE_TYPE_VIDEO_ENCODE_DOWNSAMPLED_PICTURE_IMAGE_CREATE_INFO_NV"><type>VkStructureType</type> <name>sType</name></member>
++            <member optional="true">const <type>void</type>*            <name>pNext</name></member>
++            <member><type>VkVideoEncodeDownsampleFactorFlagsNV</type> <name>downsampleFactors</name></member>
++        </type>
+         <type category="struct" name="VkCuModuleCreateInfoNVX">
+             <member values="VK_STRUCTURE_TYPE_CU_MODULE_CREATE_INFO_NVX"><type>VkStructureType</type> <name>sType</name></member>
+             <member optional="true">const <type>void</type>*            <name>pNext</name></member>
+@@ -10005,6 +10073,22 @@ typedef void* <name>MTLSharedEvent_id</name>;
+             <member><type>VkBool32</type>                            <name>deviceFault</name></member>
+             <member><type>VkBool32</type>                            <name>deviceFaultVendorBinary</name></member>
+         </type>
++        <type category="struct" name="VkPhysicalDeviceApplicationDriverStateFeaturesNV" structextends="VkPhysicalDeviceFeatures2,VkDeviceCreateInfo">
++            <member values="VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_APPLICATION_DRIVER_STATE_FEATURES_NV"><type>VkStructureType</type> <name>sType</name></member>
++            <member optional="true"><type>void</type>*               <name>pNext</name></member>
++            <member><type>VkBool32</type>                            <name>applicationDriverState</name></member>
++        </type>
++        <type category="struct" name="VkPhysicalDeviceApplicationDriverStatePropertiesNV" structextends="VkPhysicalDeviceProperties2" returnedonly="true" requiredlimittype="true">
++            <member values="VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_APPLICATION_DRIVER_STATE_PROPERTIES_NV"><type>VkStructureType</type> <name>sType</name></member>
++            <member optional="true"><type>void</type>*                  <name>pNext</name></member>
++            <member limittype="noauto"><type>uint8_t</type>             <name>driverStateCompatUUID</name>[<enum>VK_UUID_SIZE</enum>]</member>
++        </type>
++        <type category="struct" name="VkApplicationDriverStateRestoreInfoNV">
++            <member values="VK_STRUCTURE_TYPE_APPLICATION_DRIVER_STATE_RESTORE_INFO_NV"><type>VkStructureType</type> <name>sType</name></member>
++            <member optional="true">const <type>void</type>*            <name>pNext</name></member>
++            <member><type>size_t</type>                                <name>restoreDataSize</name></member>
++            <member optional="true" len="restoreDataSize">const <type>void</type>*            <name>pRestoreData</name></member>
++        </type>
+         <type category="struct" name="VkDeviceFaultAddressInfoKHR" returnedonly="true">
+             <member><type>VkDeviceFaultAddressTypeKHR</type>         <name>addressType</name></member>
+             <member><type>VkDeviceAddress</type>                     <name>reportedAddress</name></member>
+@@ -13579,6 +13663,7 @@ typedef void* <name>MTLSharedEvent_id</name>;
+         <enum value="33" name="VK_DRIVER_ID_NIKKI" comment="nikki Vulkan-on-WebGPU implementation" />
+         <enum value="34" name="VK_DRIVER_ID_MOMOTEN" comment="momoten Vulkan-on-OpenCL implementation" />
+         <enum value="35" name="VK_DRIVER_ID_AURORA_BOREALIS" comment="Aurora Silicon" />
++        <enum value="36" name="VK_DRIVER_ID_MESA_DORAJI" comment="Mesa open source project" />
+     </enums>
+     <enums name="VkConditionalRenderingFlagBitsEXT" type="bitmask">
+         <enum bitpos="0" name="VK_CONDITIONAL_RENDERING_INVERTED_BIT_EXT" />
+@@ -14616,6 +14701,10 @@ typedef void* <name>MTLSharedEvent_id</name>;
+         <enum value="1" name="VK_THROTTLE_HINT_TYPE_LOW_SEC" />
+         <enum value="2" name="VK_THROTTLE_HINT_TYPE_HIGH_SEC" />
+     </enums>
++    <enums name="VkVideoEncodeRateLimitedQuantizationMapFlagBitsNV" type="bitmask">
++        <enum bitpos="0" name="VK_VIDEO_ENCODE_RATE_LIMITED_QUANTIZATION_MAP_LIMIT_NEGATIVE_DELTAS_BIT_NV" />
++        <enum bitpos="1" name="VK_VIDEO_ENCODE_RATE_LIMITED_QUANTIZATION_MAP_LIMIT_POSITIVE_DELTAS_BIT_NV" />
++    </enums>
+     <enums name="VkVideoEncodeRgbModelConversionFlagBitsVALVE" type="bitmask">
+         <enum bitpos="0" name="VK_VIDEO_ENCODE_RGB_MODEL_CONVERSION_RGB_IDENTITY_BIT_VALVE" />
+         <enum bitpos="1" name="VK_VIDEO_ENCODE_RGB_MODEL_CONVERSION_YCBCR_IDENTITY_BIT_VALVE" />
+@@ -14631,6 +14720,31 @@ typedef void* <name>MTLSharedEvent_id</name>;
+         <enum bitpos="0" name="VK_VIDEO_ENCODE_RGB_CHROMA_OFFSET_COSITED_EVEN_BIT_VALVE" />
+         <enum bitpos="1" name="VK_VIDEO_ENCODE_RGB_CHROMA_OFFSET_MIDPOINT_BIT_VALVE" />
+     </enums>
++    <enums name="VkVideoEncodeDownsampledPicturesCapabilityFlagBitsNV" type="bitmask">
++        <enum bitpos="0" name="VK_VIDEO_ENCODE_DOWNSAMPLED_PICTURES_CAPABILITY_DOWNSAMPLED_INPUT_BIT_NV" />
++        <enum bitpos="1" name="VK_VIDEO_ENCODE_DOWNSAMPLED_PICTURES_CAPABILITY_IMPLEMENTATION_DOWNSAMPLING_BIT_NV" />
++        <enum bitpos="2" name="VK_VIDEO_ENCODE_DOWNSAMPLED_PICTURES_CAPABILITY_ENCODE_INPUT_MARGIN_READ_BIT_NV" />
++        <enum bitpos="3" name="VK_VIDEO_ENCODE_DOWNSAMPLED_PICTURES_CAPABILITY_DOWNSAMPLED_MARGIN_READ_BIT_NV" />
++    </enums>
++    <enums name="VkVideoEncodeDownsampledReferenceSourceFlagBitsNV" type="bitmask">
++        <enum value="0" name="VK_VIDEO_ENCODE_DOWNSAMPLED_REFERENCE_SOURCE_NONE_NV" />
++        <comment>Bits 0 and 1 are reserved for sources whose downsampled reference pictures the application writes</comment>
++        <enum bitpos="2" name="VK_VIDEO_ENCODE_DOWNSAMPLED_REFERENCE_SOURCE_IMPLEMENTATION_BIT_NV" />
++    </enums>
++    <enums name="VkVideoEncodeDownsamplingFilterClassNV" type="enum">
++        <enum value="0" name="VK_VIDEO_ENCODE_DOWNSAMPLING_FILTER_CLASS_LOW_PASS_NV" />
++        <enum value="1" name="VK_VIDEO_ENCODE_DOWNSAMPLING_FILTER_CLASS_POINT_SAMPLED_NV" />
++    </enums>
++    <enums name="VkVideoEncodeDownsampleFactorFlagBitsNV" type="bitmask">
++        <enum bitpos="0" name="VK_VIDEO_ENCODE_DOWNSAMPLE_FACTOR_2X2_BIT_NV" />
++        <enum bitpos="1" name="VK_VIDEO_ENCODE_DOWNSAMPLE_FACTOR_4X4_BIT_NV" />
++        <enum bitpos="2" name="VK_VIDEO_ENCODE_DOWNSAMPLE_FACTOR_8X8_BIT_NV" />
++        <enum bitpos="3" name="VK_VIDEO_ENCODE_DOWNSAMPLE_FACTOR_16X16_BIT_NV" />
++    </enums>
++    <enums name="VkVideoEncodeDownsampledPictureComponentFlagBitsNV" type="bitmask">
++        <enum bitpos="0" name="VK_VIDEO_ENCODE_DOWNSAMPLED_PICTURE_COMPONENT_LUMA_BIT_NV" />
++        <enum bitpos="1" name="VK_VIDEO_ENCODE_DOWNSAMPLED_PICTURE_COMPONENT_CHROMA_BIT_NV" />
++    </enums>
+     <enums name="VkSwapchainImageUsageFlagBitsOHOS" type="bitmask">
+         <enum bitpos="0" name="VK_SWAPCHAIN_IMAGE_USAGE_SHARED_BIT_OHOS" />
+     </enums>
+@@ -15424,7 +15538,7 @@ endif::VK_KHR_internally_synchronized_queues[]
+             <param optional="true"><type>uint32_t</type> <name>descriptorWriteCount</name></param>
+             <param len="descriptorWriteCount" externsync="maybe:pDescriptorWrites[].dstSet">const <type>VkWriteDescriptorSet</type>* <name>pDescriptorWrites</name></param>
+             <param optional="true"><type>uint32_t</type> <name>descriptorCopyCount</name></param>
+-            <param len="descriptorCopyCount">const <type>VkCopyDescriptorSet</type>* <name>pDescriptorCopies</name></param>
++            <param len="descriptorCopyCount" externsync="maybe:pDescriptorCopies[].dstSet">const <type>VkCopyDescriptorSet</type>* <name>pDescriptorCopies</name></param>
+         </command>
+         <command export="vulkan,vulkansc" successcodes="VK_SUCCESS" errorcodes="VK_ERROR_OUT_OF_HOST_MEMORY,VK_ERROR_OUT_OF_DEVICE_MEMORY,VK_ERROR_UNKNOWN,VK_ERROR_VALIDATION_FAILED">
+             <proto><type>VkResult</type> <name>vkCreateFramebuffer</name></proto>
+@@ -16997,6 +17111,17 @@ endif::VK_KHR_internally_synchronized_queues[]
+             <param><type>uint32_t</type> <name>srcCacheCount</name></param>
+             <param len="srcCacheCount">const <type>VkValidationCacheEXT</type>* <name>pSrcCaches</name></param>
+         </command>
++        <command successcodes="VK_SUCCESS,VK_INCOMPLETE" errorcodes="VK_ERROR_OUT_OF_HOST_MEMORY,VK_ERROR_OUT_OF_DEVICE_MEMORY,VK_ERROR_FEATURE_NOT_PRESENT,VK_ERROR_NOT_ENOUGH_SPACE_KHR,VK_ERROR_UNKNOWN,VK_ERROR_VALIDATION_FAILED">
++            <proto><type>VkResult</type> <name>vkGetApplicationDriverStateDataNV</name></proto>
++            <param><type>VkPhysicalDevice</type> <name>physicalDevice</name></param>
++            <param optional="false,true"><type>size_t</type>* <name>pDataSize</name></param>
++            <param optional="true" len="pDataSize"><type>void</type>* <name>pData</name></param>
++        </command>
++        <command successcodes="VK_SUCCESS" errorcodes="VK_ERROR_INCOMPATIBLE_APPLICATION_DRIVER_STATE_NV,VK_ERROR_OUT_OF_HOST_MEMORY,VK_ERROR_OUT_OF_DEVICE_MEMORY,VK_ERROR_FEATURE_NOT_PRESENT,VK_ERROR_INITIALIZATION_FAILED,VK_ERROR_UNKNOWN,VK_ERROR_VALIDATION_FAILED">
++            <proto><type>VkResult</type> <name>vkRestoreApplicationDriverStateNV</name></proto>
++            <param externsync="true"><type>VkPhysicalDevice</type> <name>physicalDevice</name></param>
++            <param>const <type>VkApplicationDriverStateRestoreInfoNV</type>* <name>pRestoreInfo</name></param>
++        </command>
+         <command export="vulkan,vulkansc">
+             <proto><type>void</type> <name>vkGetDescriptorSetLayoutSupport</name></proto>
+             <param><type>VkDevice</type> <name>device</name></param>
+@@ -19818,7 +19943,7 @@ endif::VK_KHR_internally_synchronized_queues[]
+             <param><type>VkPhysicalDevice</type>                                 <name>physicalDevice</name></param>
+             <param><type>uint32_t</type>                                         <name>queueFamilyIndex</name></param>
+             <param>const <type>VkQueueFamilyDataGraphPropertiesARM</type>*       <name>pQueueFamilyDataGraphProperties</name></param>
+-            <param noautovalidity="true"><type>VkBaseOutStructure</type>*        <name>pProperties</name></param>
++            <param noautovalidity="true" validstructs="VkQueueFamilyDataGraphTOSAPropertiesARM,VkQueueFamilyDataGraphOpticalFlowPropertiesARM"><type>VkBaseOutStructure</type>*        <name>pProperties</name></param>
+         </command>
+         <command conditionalrendering="false" queues="VK_QUEUE_COMPUTE_BIT" renderpass="outside" cmdbufferlevel="primary,secondary" tasks="state">
+             <proto><type>void</type> <name>vkCmdSetDispatchParametersARM</name></proto>
+@@ -28678,10 +28803,20 @@ endif::VK_KHR_internally_synchronized_queues[]
+                 <enum value="&quot;VK_NV_extension_432&quot;" name="VK_NV_EXTENSION_432_EXTENSION_NAME" />
+             </require>
+         </extension>
+-        <extension name="VK_NV_extension_433" number="433" author="NV" contact="Sourav Parmar @souravpNV" supported="disabled">
++        <extension name="VK_NV_application_driver_state" number="433" type="instance" author="NV" contact="Sourav Parmar @souravpNV" depends="VK_VERSION_1_2+(VK_KHR_get_physical_device_properties2,VK_VERSION_1_1)" supported="vulkan" specialuse="devtools">
+             <require>
+-                <enum value="0" name="VK_NV_EXTENSION_433_SPEC_VERSION" />
+-                <enum value="&quot;VK_NV_extension_433&quot;" name="VK_NV_EXTENSION_433_EXTENSION_NAME" />
++                <enum value="1" name="VK_NV_APPLICATION_DRIVER_STATE_SPEC_VERSION" />
++                <enum value="&quot;VK_NV_application_driver_state&quot;" name="VK_NV_APPLICATION_DRIVER_STATE_EXTENSION_NAME" />
++                <enum offset="0" extends="VkStructureType" name="VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_APPLICATION_DRIVER_STATE_FEATURES_NV" />
++                <enum offset="1" extends="VkStructureType" name="VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_APPLICATION_DRIVER_STATE_PROPERTIES_NV" />
++                <enum offset="2" extends="VkStructureType" name="VK_STRUCTURE_TYPE_APPLICATION_DRIVER_STATE_RESTORE_INFO_NV" />
++                <enum offset="0" extends="VkResult" dir="-" name="VK_ERROR_INCOMPATIBLE_APPLICATION_DRIVER_STATE_NV" />
++                <type name="VkPhysicalDeviceApplicationDriverStateFeaturesNV" />
++                <type name="VkPhysicalDeviceApplicationDriverStatePropertiesNV" />
++                <type name="VkApplicationDriverStateRestoreInfoNV" />
++                <command name="vkGetApplicationDriverStateDataNV" />
++                <command name="vkRestoreApplicationDriverStateNV" />
++                <feature name="applicationDriverState" struct="VkPhysicalDeviceApplicationDriverStateFeaturesNV" />
+             </require>
+         </extension>
+         <extension name="VK_GOOGLE_surfaceless_query" number="434" type="instance" depends="VK_KHR_surface" author="GOOGLE" contact="Shahbaz Youssefi @syoussefi" specialuse="glemulation" supported="vulkan" nofeatures="true">
+@@ -28877,7 +29012,7 @@ endif::VK_KHR_internally_synchronized_queues[]
+                 <enum value="&quot;VK_GOOGLE_extension_455&quot;" name="VK_GOOGLE_EXTENSION_455_EXTENSION_NAME" />
+             </require>
+         </extension>
+-        <extension name="VK_EXT_extended_dynamic_state3" number="456" type="device" depends="VK_KHR_get_physical_device_properties2,VK_VERSION_1_1" author="NV" contact="Piers Daniell @pdaniell-nv" supported="vulkan" ratified="vulkan">
++        <extension name="VK_EXT_extended_dynamic_state3" number="456" type="device" depends="VK_KHR_get_physical_device_properties2,VK_VERSION_1_1" author="NV" contact="Piers Daniell @pdaniell-nv" supported="vulkan,vulkansc" ratified="vulkan,vulkansc">
+             <require>
+                 <enum value="2" name="VK_EXT_EXTENDED_DYNAMIC_STATE_3_SPEC_VERSION" />
+                 <enum value="&quot;VK_EXT_extended_dynamic_state3&quot;" name="VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME" />
+@@ -32741,10 +32876,34 @@ endif::VK_KHR_internally_synchronized_queues[]
+                 <feature name="ycbcrImageMipmaps" struct="VkPhysicalDeviceYcbcrImageMipmapsFeaturesNV" />
+             </require>
+         </extension>
+-        <extension name="VK_KHR_extension_716" number="716" author="KHR" contact="Tony Zlatinski @tzlatinski" supported="disabled">
+-            <require>
+-                <enum value="0" name="VK_KHR_EXTENSION_716_SPEC_VERSION" />
+-                <enum value="&quot;VK_KHR_extension_716&quot;" name="VK_KHR_EXTENSION_716_EXTENSION_NAME" />
++        <extension name="VK_NV_video_encode_downsampled_pictures" number="716" type="device" depends="VK_KHR_video_encode_queue" author="NV" contact="Tony Zlatinski @tzlatinski" supported="vulkan">
++            <require>
++                <enum value="1" name="VK_NV_VIDEO_ENCODE_DOWNSAMPLED_PICTURES_SPEC_VERSION" />
++                <enum value="&quot;VK_NV_video_encode_downsampled_pictures&quot;" name="VK_NV_VIDEO_ENCODE_DOWNSAMPLED_PICTURES_EXTENSION_NAME" />
++                <enum offset="0" extends="VkStructureType" name="VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VIDEO_ENCODE_DOWNSAMPLED_PICTURES_FEATURES_NV" />
++                <enum offset="1" extends="VkStructureType" name="VK_STRUCTURE_TYPE_VIDEO_ENCODE_DOWNSAMPLED_PICTURES_CAPABILITIES_NV" />
++                <enum offset="2" extends="VkStructureType" name="VK_STRUCTURE_TYPE_VIDEO_ENCODE_QUALITY_LEVEL_DOWNSAMPLED_PICTURES_PROPERTIES_NV" />
++                <enum offset="3" extends="VkStructureType" name="VK_STRUCTURE_TYPE_VIDEO_ENCODE_DOWNSAMPLED_PICTURES_INFO_NV" />
++                <comment>Offset 4 is reserved for a structure associating application-written downsampled reference pictures with DPB slots</comment>
++                <enum offset="5" extends="VkStructureType" name="VK_STRUCTURE_TYPE_VIDEO_ENCODE_DOWNSAMPLED_PICTURES_SESSION_CREATE_INFO_NV" />
++                <enum offset="6" extends="VkStructureType" name="VK_STRUCTURE_TYPE_VIDEO_ENCODE_DOWNSAMPLED_PICTURE_IMAGE_CREATE_INFO_NV" />
++                <enum bitpos="7" extends="VkVideoSessionCreateFlagBitsKHR" name="VK_VIDEO_SESSION_CREATE_ALLOW_ENCODE_DOWNSAMPLED_PICTURES_BIT_NV" />
++                <type name="VkPhysicalDeviceVideoEncodeDownsampledPicturesFeaturesNV" />
++                <type name="VkVideoEncodeDownsampledPicturesCapabilitiesNV" />
++                <type name="VkVideoEncodeDownsampledPicturesCapabilityFlagsNV" />
++                <type name="VkVideoEncodeDownsampledPicturesCapabilityFlagBitsNV" />
++                <type name="VkVideoEncodeDownsampledReferenceSourceFlagsNV" />
++                <type name="VkVideoEncodeDownsampledReferenceSourceFlagBitsNV" />
++                <type name="VkVideoEncodeQualityLevelDownsampledPicturesPropertiesNV" />
++                <type name="VkVideoEncodeDownsamplingFilterClassNV" />
++                <type name="VkVideoEncodeDownsampledPicturesInfoNV" />
++                <type name="VkVideoEncodeDownsampleFactorFlagsNV" />
++                <type name="VkVideoEncodeDownsampleFactorFlagBitsNV" />
++                <type name="VkVideoEncodeDownsampledPictureComponentFlagsNV" />
++                <type name="VkVideoEncodeDownsampledPictureComponentFlagBitsNV" />
++                <type name="VkVideoEncodeDownsampledPicturesSessionCreateInfoNV" />
++                <type name="VkVideoEncodeDownsampledPictureImageCreateInfoNV" />
++                <feature name="videoEncodeDownsampledPictures" struct="VkPhysicalDeviceVideoEncodeDownsampledPicturesFeaturesNV" />
+             </require>
+         </extension>
+         <extension name="VK_ARM_extension_717" number="717" author="ARM" contact="Jan-Harald Fredriksen @janharaldfredriksen-arm" supported="disabled">
+@@ -32753,10 +32912,19 @@ endif::VK_KHR_internally_synchronized_queues[]
+                 <enum value="&quot;VK_ARM_extension_717&quot;" name="VK_ARM_EXTENSION_717_EXTENSION_NAME" />
+             </require>
+         </extension>
+-        <extension name="VK_NV_extension_718" number="718" author="NV" contact="Tony Zlatinski @tzlatinski" supported="disabled">
++        <extension name="VK_NV_video_encode_rate_limited_quantization_map" number="718" type="device" depends="VK_KHR_video_encode_quantization_map" author="NV" contact="Tony Zlatinski @tzlatinski" supported="vulkan">
+             <require>
+-                <enum value="0" name="VK_NV_EXTENSION_718_SPEC_VERSION" />
+-                <enum value="&quot;VK_NV_extension_718&quot;" name="VK_NV_EXTENSION_718_EXTENSION_NAME" />
++                <enum value="1" name="VK_NV_VIDEO_ENCODE_RATE_LIMITED_QUANTIZATION_MAP_SPEC_VERSION" />
++                <enum value="&quot;VK_NV_video_encode_rate_limited_quantization_map&quot;" name="VK_NV_VIDEO_ENCODE_RATE_LIMITED_QUANTIZATION_MAP_EXTENSION_NAME" />
++                <enum offset="0" extends="VkStructureType" name="VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VIDEO_ENCODE_RATE_LIMITED_QUANTIZATION_MAP_FEATURES_NV" />
++                <enum offset="1" extends="VkStructureType" name="VK_STRUCTURE_TYPE_VIDEO_ENCODE_RATE_LIMITED_QUANTIZATION_MAP_CAPABILITIES_NV" />
++                <enum offset="2" extends="VkStructureType" name="VK_STRUCTURE_TYPE_VIDEO_ENCODE_RATE_LIMITED_QUANTIZATION_MAP_INFO_NV" />
++                <type name="VkPhysicalDeviceVideoEncodeRateLimitedQuantizationMapFeaturesNV" />
++                <type name="VkVideoEncodeRateLimitedQuantizationMapCapabilitiesNV" />
++                <type name="VkVideoEncodeRateLimitedQuantizationMapInfoNV" />
++                <type name="VkVideoEncodeRateLimitedQuantizationMapFlagsNV" />
++                <type name="VkVideoEncodeRateLimitedQuantizationMapFlagBitsNV" />
++                <feature name="videoEncodeRateLimitedQuantizationMap" struct="VkPhysicalDeviceVideoEncodeRateLimitedQuantizationMapFeaturesNV" />
+             </require>
+         </extension>
+         <extension name="VK_GOOGLE_hdr_smpte_st_209450_metadata" number="719" author="GOOGLE" contact="Christopher Cameron @ccameron" type="device" depends="(VK_KHR_get_physical_device_properties2,VK_VERSION_1_1)+VK_KHR_get_surface_capabilities2+VK_KHR_swapchain+VK_EXT_hdr_metadata" supported="vulkan">
+@@ -32888,6 +33056,12 @@ endif::VK_KHR_internally_synchronized_queues[]
+                 <enum value="&quot;VK_ANDROID_extension_738&quot;" name="VK_ANDROID_EXTENSION_738_EXTENSION_NAME" />
+             </require>
+         </extension>
++        <extension name="VK_NV_extension_739" number="739" author="NV" contact="Chris Lentini @clentini" supported="disabled">
++            <require>
++                <enum value="0" name="VK_NV_EXTENSION_739_SPEC_VERSION" />
++                <enum value="&quot;VK_NV_extension_739&quot;" name="VK_NV_EXTENSION_739_EXTENSION_NAME" />
++            </require>
++        </extension>
+     </extensions>
+     <formats>
+         <format name="VK_FORMAT_R4G4_UNORM_PACK8" class="8-bit" blockSize="1" texelsPerBlock="1" packed="8">
+@@ -36276,6 +36450,8 @@ endif::VK_KHR_internally_synchronized_queues[]
+             <videocapabilities struct="VkVideoEncodeIntraRefreshCapabilitiesKHR" />
+             <videocapabilities struct="VkVideoEncodeFeedback2CapabilitiesKHR" />
+             <videocapabilities struct="VkVideoEncodeRgbConversionCapabilitiesVALVE" />
++            <videocapabilities struct="VkVideoEncodeRateLimitedQuantizationMapCapabilitiesNV" />
++            <videocapabilities struct="VkVideoEncodeDownsampledPicturesCapabilitiesNV" />
+             <videoformat name="Encode Input" usage="VK_IMAGE_USAGE_VIDEO_ENCODE_SRC_BIT_KHR" />
+             <videoformat name="DPB" usage="VK_IMAGE_USAGE_VIDEO_ENCODE_DPB_BIT_KHR" />
+             <videoformat name="Quantization Delta Map" usage="VK_IMAGE_USAGE_VIDEO_ENCODE_QUANTIZATION_DELTA_MAP_BIT_KHR">
+diff --git a/src/vulkan/runtime/vk_queue.c b/src/vulkan/runtime/vk_queue.c
+index c2b8fc1..7b8a45f 100644
+--- a/src/vulkan/runtime/vk_queue.c
++++ b/src/vulkan/runtime/vk_queue.c
+@@ -1177,6 +1177,26 @@ vk_queue_submit(struct vk_queue *queue,
+       return vk_device_flush(queue->base.device);
+ 
+    case VK_QUEUE_SUBMIT_MODE_THREADED:
++      /* Haswell GT3 test target. An on-demand worker stays installed even
++       * after the wait that started it. A regular externally serialized
++       * queue can hand a wait-free command to the driver here if the worker
++       * is idle. The worker keeps its current item linked until cleanup.
++       * No change to timeline waits or work queued behind an earlier item.
++       */
++      if (device->submit_mode == VK_QUEUE_SUBMIT_MODE_THREADED_ON_DEMAND &&
++          !queue->internally_synchronized && !queue->real_queue &&
++          submit->command_buffer_count && submit->wait_count == 0 &&
++          device->physical->properties.vendorID == 0x8086 &&
++          device->physical->properties.deviceID == 0x0a2e) {
++         mtx_lock(&queue->submit.mutex);
++         bool idle = list_is_empty(&queue->submit.submits);
++         mtx_unlock(&queue->submit.mutex);
++         if (idle) {
++            result = vk_queue_submit_final(queue, submit);
++            vk_queue_submit_destroy(queue, submit);
++            return result;
++         }
++      }
+       result = vk_queue_submit_move_binary_waits_to_temps(device, submit, true);
+       if (unlikely(result != VK_SUCCESS))
+          goto fail;
+diff --git a/src/vulkan/runtime/vk_semaphore.c b/src/vulkan/runtime/vk_semaphore.c
+index b1c5baa..3c3b83c 100644
+--- a/src/vulkan/runtime/vk_semaphore.c
++++ b/src/vulkan/runtime/vk_semaphore.c
+@@ -364,8 +364,22 @@ vk_common_WaitSemaphores(VkDevice _device,
+    if (pWaitInfo->flags & VK_SEMAPHORE_WAIT_ANY_BIT)
+       wait_flags |= VK_SYNC_WAIT_ANY;
+ 
+-   VkResult result = vk_sync_wait_many(device, wait_count, waits,
+-                                       wait_flags, abs_timeout_ns);
++   /* On Haswell an assisted submission can still be in Mesa's worker
++    * when the host starts waiting. Let the kernel publish the target
++    * fence before waiting for its completion. Both phases share the same
++    * absolute deadline. Do not change polling or multi-object WAIT_ANY.
++    */
++   VkResult result = VK_SUCCESS;
++   if (timeout != 0 && (wait_count == 1 || !(wait_flags & VK_SYNC_WAIT_ANY)) &&
++       device->timeline_mode == VK_DEVICE_TIMELINE_MODE_ASSISTED &&
++       device->physical->properties.vendorID == 0x8086 &&
++       device->physical->properties.deviceID == 0x0a2e) {
++      result = vk_sync_wait_many(device, wait_count, waits,
++                                 VK_SYNC_WAIT_PENDING, abs_timeout_ns);
++   }
++   if (result == VK_SUCCESS)
++      result = vk_sync_wait_many(device, wait_count, waits,
++                                 wait_flags, abs_timeout_ns);
+ 
+    STACK_ARRAY_FINISH(waits);
+ 
+diff --git a/src/vulkan/util/vk_physical_device_features_gen.py b/src/vulkan/util/vk_physical_device_features_gen.py
+index 35b2649..bfdd673 100644
+--- a/src/vulkan/util/vk_physical_device_features_gen.py
++++ b/src/vulkan/util/vk_physical_device_features_gen.py
+@@ -182,8 +182,9 @@ class FeatureStruct:
+             conds.append(physical_dev + '->properties.apiVersion >= ' +
+                          self.reqs.core_version.c_vk_version())
+         for ext in self.reqs.extensions:
+-            conds.append(physical_dev + '->supported_extensions.' +
+-                         ext.name[3:])
++            table = ('->instance->supported_extensions->' if ext.type == 'instance'
++                     else '->supported_extensions.')
++            conds.append(physical_dev + table + ext.name[3:])
+         if not conds:
+             return None
+         return '(' + ' || '.join(conds) + ')'
+@@ -239,6 +240,7 @@ TEMPLATE_C = Template(COPYRIGHT + """
+ #include "vk_common_entrypoints.h"
+ #include "vk_log.h"
+ #include "vk_physical_device.h"
++#include "vk_instance.h"
+ #include "vk_physical_device_features.h"
+ #include "vk_util.h"
+ 

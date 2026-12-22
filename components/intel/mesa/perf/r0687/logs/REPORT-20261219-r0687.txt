@@ -1,0 +1,71 @@
+BUNDLE 20261219-r0687 repo=5e1fefa 2026-12-19T15:07:15Z
+SERIES claude/intel-vk:components/intel/mesa/vulkan/FINAL_SERIES 6012630
+OPTIONAL_OUT final/hasvk-v49-rt-64bit.patch (/home/deck/claude-intel-vk/v49/rtpipe.log:^END rtpipe .* fail=0 not met)
+SERIES claude/intel-gl:components/intel/mesa/gl/FINAL_SERIES 1036153
+SERIES claude/intel-perf:components/intel/mesa/perf/FINAL_SERIES 5e1fefa
+BASE 8246fd2 PATCHES       51 TESTS        4
+BASE_OK 8246fd2
+APPLIED 001-01-nir_conversion_builder_h.patch (claude/intel-vk:components/intel/mesa/vulkan/final/shared/01-nir_conversion_builder_h.patch)
+APPLIED 002-02-nir_lower_fp16_conv_c.patch (claude/intel-vk:components/intel/mesa/vulkan/final/shared/02-nir_lower_fp16_conv_c.patch)
+APPLIED 003-03-nir_opt_gcm_c.patch (claude/intel-vk:components/intel/mesa/vulkan/final/shared/03-nir_opt_gcm_c.patch)
+APPLIED 004-04-elk_inst_h.patch (claude/intel-vk:components/intel/mesa/vulkan/final/shared/04-elk_inst_h.patch)
+APPLIED 005-05-elk_eu_h.patch (claude/intel-vk:components/intel/mesa/vulkan/final/shared/05-elk_eu_h.patch)
+APPLIED 006-06-elk_eu_emit_c.patch (claude/intel-vk:components/intel/mesa/vulkan/final/shared/06-elk_eu_emit_c.patch)
+APPLIED 007-07-elk_compiler_c.patch (claude/intel-vk:components/intel/mesa/vulkan/final/shared/07-elk_compiler_c.patch)
+APPLIED 008-08-elk_nir_c.patch (claude/intel-vk:components/intel/mesa/vulkan/final/shared/08-elk_nir_c.patch)
+APPLIED 009-09-elk_fs_cpp.patch (claude/intel-vk:components/intel/mesa/vulkan/final/shared/09-elk_fs_cpp.patch)
+APPLIED 010-10-elk_fs_generator_cpp.patch (claude/intel-vk:components/intel/mesa/vulkan/final/shared/10-elk_fs_generator_cpp.patch)
+APPLIED 011-11-elk_fs_nir_cpp.patch (claude/intel-vk:components/intel/mesa/vulkan/final/shared/11-elk_fs_nir_cpp.patch)
+APPLIED 012-12-elk_lower_logical_sends_cpp.patch (claude/intel-vk:components/intel/mesa/vulkan/final/shared/12-elk_lower_logical_sends_cpp.patch)
+APPLIED 013-13-elk_ir_vec4_h.patch (claude/intel-vk:components/intel/mesa/vulkan/final/shared/13-elk_ir_vec4_h.patch)
+APPLIED 014-14-elk_vec4_generator_cpp.patch (claude/intel-vk:components/intel/mesa/vulkan/final/shared/14-elk_vec4_generator_cpp.patch)
+APPLIED 015-15-elk_vec4_nir_cpp.patch (claude/intel-vk:components/intel/mesa/vulkan/final/shared/15-elk_vec4_nir_cpp.patch)
+APPLIED 016-16-elk_vec4_tes_cpp.patch (claude/intel-vk:components/intel/mesa/vulkan/final/shared/16-elk_vec4_tes_cpp.patch)
+APPLIED 017-17-elk_vec4_visitor_cpp.patch (claude/intel-vk:components/intel/mesa/vulkan/final/shared/17-elk_vec4_visitor_cpp.patch)
+APPLIED 018-hasvk-v48.patch (claude/intel-vk:components/intel/mesa/vulkan/final/hasvk-v48.patch)
+APPLIED 019-elk-ver7-global.patch (claude/intel-gl:components/intel/mesa/shared/elk-ver7-global.patch)
+APPLIED 020-0002-crocus-opencl.patch (claude/intel-gl:components/intel/mesa/gl/patches/0002-crocus-opencl.patch)
+APPLIED 021-0003-crocus-hsw-caps.patch (claude/intel-gl:components/intel/mesa/gl/patches/0003-crocus-hsw-caps.patch)
+APPLIED 022-0004-crocus-cl-full-profile.patch (claude/intel-gl:components/intel/mesa/gl/patches/0004-crocus-cl-full-profile.patch)
+APPLIED 023-0005-crocus-sample-locations.patch (claude/intel-gl:components/intel/mesa/gl/patches/0005-crocus-sample-locations.patch)
+APPLIED 024-0006-crocus-fs-interlock.patch (claude/intel-gl:components/intel/mesa/gl/patches/0006-crocus-fs-interlock.patch)
+APPLIED 025-0007-crocus-meminfo.patch (claude/intel-gl:components/intel/mesa/gl/patches/0007-crocus-meminfo.patch)
+APPLIED 026-0008-crocus-float-atomics.patch (claude/intel-gl:components/intel/mesa/gl/patches/0008-crocus-float-atomics.patch)
+APPLIED 027-0009-crocus-cl-gl-sharing.patch (claude/intel-gl:components/intel/mesa/gl/patches/0009-crocus-cl-gl-sharing.patch)
+APPLIED 028-0010-cl-cts-api-fixes.patch (claude/intel-gl:components/intel/mesa/gl/patches/0010-cl-cts-api-fixes.patch)
+APPLIED 029-0011-crocus-raw-storage-images.patch (claude/intel-gl:components/intel/mesa/gl/patches/0011-crocus-raw-storage-images.patch)
+APPLIED 030-0012-st-srgb-rg8.patch (claude/intel-gl:components/intel/mesa/gl/patches/0012-st-srgb-rg8.patch)
+APPLIED 031-0013-u-printf-unused-args.patch (claude/intel-gl:components/intel/mesa/gl/patches/0013-u-printf-unused-args.patch)
+APPLIED 032-0014-crocus-cl-mix-denorm.patch (claude/intel-gl:components/intel/mesa/gl/patches/0014-crocus-cl-mix-denorm.patch)
+APPLIED 033-0015-crocus-buffer-import.patch (claude/intel-gl:components/intel/mesa/gl/patches/0015-crocus-buffer-import.patch)
+ALREADY_IN 034-elk-gfx7-hf-fallback.patch (claude/intel-gl:components/intel/mesa/shared/elk-gfx7-hf-fallback.patch)
+EXPECTED_DUP 035-elk-hsw-vec4-bindless-sampler.patch (claude/intel-gl:components/intel/mesa/shared/elk-hsw-vec4-bindless-sampler.patch): intel-vk carries an equivalent version (final/shared)
+ALREADY_IN 036-elk-gfx7-vec4-16bit-and-waterfall.patch (claude/intel-gl:components/intel/mesa/shared/elk-gfx7-vec4-16bit-and-waterfall.patch)
+ALREADY_IN 037-elk-gfx7-simd32-quad-swizzle-and-vec4-1d-array.patch (claude/intel-gl:components/intel/mesa/shared/elk-gfx7-simd32-quad-swizzle-and-vec4-1d-array.patch)
+ALREADY_IN 038-hsw-exact-jumps.patch (claude/intel-gl:components/intel/mesa/shared/hsw-exact-jumps.patch)
+ALREADY_IN 039-elk-fs-scratch-write-simd32.patch (claude/intel-gl:components/intel/mesa/shared/elk-fs-scratch-write-simd32.patch)
+ALREADY_IN 040-elk-runtime-texel-offset.patch (claude/intel-gl:components/intel/mesa/shared/elk-runtime-texel-offset.patch)
+ALREADY_IN 041-elk-vec4-tes-payload.patch (claude/intel-gl:components/intel/mesa/shared/elk-vec4-tes-payload.patch)
+ALREADY_IN 042-elk-hsw-64bit-mov-indirect.patch (claude/intel-gl:components/intel/mesa/shared/elk-hsw-64bit-mov-indirect.patch)
+ALREADY_IN 043-nir-fp16-split-fp64-round-to-odd.patch (claude/intel-gl:components/mesa/shared-nir/nir-fp16-split-fp64-round-to-odd.patch)
+ALREADY_IN 044-nir-round-float-rtz-sign.patch (claude/intel-gl:components/mesa/shared-nir/nir-round-float-rtz-sign.patch)
+ALREADY_IN 045-nir-round-f64-to-f32-directed.patch (claude/intel-gl:components/mesa/shared-nir/nir-round-f64-to-f32-directed.patch)
+APPLIED 046-clc-int-convert-rounding.patch (claude/intel-gl:components/intel/mesa/gl/patches/pi/clc-int-convert-rounding.patch)
+APPLIED 047-vtn-byval-pointer-width.patch (claude/intel-gl:components/intel/mesa/gl/patches/pi/vtn-byval-pointer-width.patch)
+APPLIED 048-vtn-addressing-model-mismatch.patch (claude/intel-gl:components/mesa/shared-nir/vtn-addressing-model-mismatch.patch)
+APPLIED 049-rusticl-spirv64-on-32bit.patch (claude/intel-gl:components/intel/mesa/gl/patches/pi/rusticl-spirv64-on-32bit.patch)
+APPLIED 050-crocus-ss-cache.patch (claude/intel-perf:components/intel/mesa/perf/patches/crocus-ss-cache.patch)
+APPLIED 051-crocus-big-batches.patch (claude/intel-perf:components/intel/mesa/perf/patches/crocus-big-batches.patch)
+SERIES applied=39 already_in=11 expected_dup=1 conflicts=0 head=b11cad1
+BUILD_FAIL vk b-vk.setup.log:src/meson.build:770:15: ERROR: Program 'glslangValidator' not found or not executable 
+BUILT gl
+BUILD_FAIL cl b-cl.setup.log:Compiler for C supports arguments -Werror=implicit-function-declaration: YES  b-cl.setup.log:Compiler for C supports arguments -Werror=missing-prototypes: YES  
+SHIM_FAIL claude/intel-vk: LD_PRELOAD=$SHIM INTEL_STUB_GPU_DEVICE_ID=0x0a2e vkdump $LIB --device | grep -q '"apiVersionString":"1.4'
+SHIM_FAIL claude/intel-vk: LD_PRELOAD=$SHIM INTEL_STUB_GPU_DEVICE_ID=0x0a2e vkdump $LIB --device | grep -q '"VK_EXT_custom_border_color"'
+SHIM_OK claude/intel-gl: test -f $KIT/gl/lib/dri/crocus_dri.so
+SHIM_FAIL claude/intel-gl: test -f $KIT/cl/lib/libRusticlOpenCL.so.1
+KIT 24M vk=no gl=yes cl=no
+GUEST_PARTIAL (a build failed; kit holds what built)
+STAGED ~/command-hardware-test/bundle/20261219-r0687/kit (23 MB) and ~/command-hardware-test/bundle/current
+NOTE conflicts or shim failures above: the kit holds only the patches that applied
+BUNDLE_OK 20261219-r0687

@@ -1,0 +1,332 @@
+diff --git a/src/intel/vulkan_hasvk/anv_batch_chain.c b/src/intel/vulkan_hasvk/anv_batch_chain.c
+index 91c165c..07f21d5 100644
+--- a/src/intel/vulkan_hasvk/anv_batch_chain.c
++++ b/src/intel/vulkan_hasvk/anv_batch_chain.c
+@@ -30,6 +30,8 @@
+ #include <xf86drm.h>
+ 
+ #include "anv_private.h"
++#include "anv_hsw_regions.h"
++#include "util/u_debug.h"
+ #include "anv_measure.h"
+ 
+ #include "common/intel_debug_identifier.h"
+@@ -2382,6 +2384,24 @@ anv_queue_exec_locked(struct anv_queue *queue,
+          result = vk_queue_set_lost(&queue->vk, "sync wait failed");
+    }
+ 
++   /* Submission and memory publication share device->mutex. Never evict a
++    * buffer in this validation list. A stale index can refer to an unrelated
++    * object from a previous submission, so check both identity and bounds.
++    */
++   if (result == VK_SUCCESS && device->info->platform == INTEL_PLATFORM_HSW &&
++       debug_get_option("HASVK_HSW_PAGE_DIR", NULL)) {
++      list_for_each_entry(struct anv_device_memory, mem,
++                          &device->memory_objects, link) {
++         if (!anv_hsw_pageable(mem->hsw_backing))
++            continue;
++         const uint32_t idx = mem->bo->exec_obj_index;
++         if (idx < execbuf.bo_count && execbuf.bos[idx] == mem->bo)
++            anv_hsw_gpu_access(mem->hsw_backing);
++         else
++            anv_hsw_page_idle(device, mem->hsw_backing, mem->bo->gem_handle);
++      }
++   }
++
+    struct drm_i915_gem_exec_object2 *objects = execbuf.objects;
+    for (uint32_t k = 0; k < execbuf.bo_count; k++) {
+       if (anv_bo_is_pinned(execbuf.bos[k]))
+diff --git a/src/intel/vulkan_hasvk/anv_command_nir.cpp b/src/intel/vulkan_hasvk/anv_command_nir.cpp
+index 293ee27..3d44b27 100644
+--- a/src/intel/vulkan_hasvk/anv_command_nir.cpp
++++ b/src/intel/vulkan_hasvk/anv_command_nir.cpp
+@@ -3,32 +3,71 @@
+ #include "anv_hsw_regions.h"
+ 
+ #if defined(__linux__) && !defined(__ANDROID__)
+-#include "anv_hsw_store.hpp"
++#include "anv_hsw_pager.hpp"
+ #include <new>
++extern "C" int anv_gem_wait(struct anv_device *, uint32_t, int64_t *);
+ struct anv_hsw_store {
+-   hsw::Store store;
++   hsw::Pager pager;
+ };
+ #endif
+ 
+ extern "C" anv_hsw_store *
+-anv_hsw_backing_create(uint64_t bytes, void **data)
++anv_hsw_backing_create(uint64_t bytes, void **data, const char *directory)
+ {
+ #if defined(__linux__) && !defined(__ANDROID__)
+    if (!bytes || bytes > SIZE_MAX)
+       return nullptr;
+    auto *b = new (std::nothrow) anv_hsw_store;
+-   if (!b || b->store.open(bytes, size_t(bytes)) ||
+-       b->store.acquire(0, size_t(bytes))) {
++   if (!b || b->pager.init(bytes, directory)) {
+       delete b;
+       return nullptr;
+    }
+-   *data = b->store.data();
++   *data = b->pager.address();
+    return b;
+ #else
+    return nullptr;
+ #endif
+ }
+ 
++extern "C" bool
++anv_hsw_pageable(anv_hsw_store *b)
++{
++#if defined(__linux__) && !defined(__ANDROID__)
++   return b && b->pager.enabled();
++#else
++   return false;
++#endif
++}
++
++extern "C" void
++anv_hsw_host_access(anv_hsw_store *b, bool mapped)
++{
++#if defined(__linux__) && !defined(__ANDROID__)
++   b->pager.host(mapped);
++#endif
++}
++
++extern "C" void
++anv_hsw_gpu_access(anv_hsw_store *b)
++{
++#if defined(__linux__) && !defined(__ANDROID__)
++   b->pager.gpu_use();
++#endif
++}
++
++extern "C" void
++anv_hsw_page_idle(anv_device *device, anv_hsw_store *b, uint32_t handle)
++{
++#if defined(__linux__) && !defined(__ANDROID__)
++   const int err = b->pager.retire([&]() {
++      int64_t timeout = 0;
++      return anv_gem_wait(device, handle, &timeout) == 0;
++   });
++   if (err != EBUSY)
++      fprintf(stderr, "hasvk page idle bytes=%zu rc=%d\n", b->pager.size(), err);
++#endif
++}
++
+ extern "C" void
+ anv_hsw_backing_destroy(anv_hsw_store *store)
+ {
+diff --git a/src/intel/vulkan_hasvk/anv_device.c b/src/intel/vulkan_hasvk/anv_device.c
+index 485f51c..0f789f2 100644
+--- a/src/intel/vulkan_hasvk/anv_device.c
++++ b/src/intel/vulkan_hasvk/anv_device.c
+@@ -3836,7 +3836,9 @@ VkResult anv_AllocateMemory(
+        aligned_alloc_size >= (64ull << 20) &&
+        aligned_alloc_size <= pdevice->isl_dev.max_buffer_size &&
+        debug_get_bool_option("HASVK_HSW_HOST_BACKING", false)) {
+-      mem->hsw_backing = anv_hsw_backing_create(aligned_alloc_size, &mem->host_ptr);
++      const char *dir = debug_get_option("HASVK_HSW_PAGE_DIR", NULL);
++      mem->hsw_backing = anv_hsw_backing_create(aligned_alloc_size, &mem->host_ptr,
++                                                dir);
+       if (!mem->hsw_backing) {
+          result = vk_error(device, VK_ERROR_OUT_OF_HOST_MEMORY);
+          goto fail;
+@@ -4142,6 +4144,28 @@ void anv_FreeMemory(
+    vk_object_free(&device->vk, pAllocator, mem);
+ }
+ 
++/* Let the normal Vulkan runtime drain pending submits first. No completion
++ * wait under device->mutex. Other queues can still have outstanding work,
++ * so each allocation must pass its own zero-time GEM wait as well.
++ */
++VkResult anv_QueueWaitIdle(VkQueue _queue)
++{
++   ANV_FROM_HANDLE(anv_queue, queue, _queue);
++   struct anv_device *device = queue->device;
++   VkResult result = vk_common_QueueWaitIdle(_queue);
++   if (result != VK_SUCCESS || device->info->platform != INTEL_PLATFORM_HSW ||
++       !debug_get_option("HASVK_HSW_PAGE_DIR", NULL))
++      return result;
++
++   pthread_mutex_lock(&device->mutex);
++   list_for_each_entry(struct anv_device_memory, mem, &device->memory_objects, link) {
++      if (anv_hsw_pageable(mem->hsw_backing))
++         anv_hsw_page_idle(device, mem->hsw_backing, mem->bo->gem_handle);
++   }
++   pthread_mutex_unlock(&device->mutex);
++   return result;
++}
++
+ VkResult anv_MapMemory(
+     VkDevice                                    _device,
+     VkDeviceMemory                              _memory,
+@@ -4159,6 +4183,11 @@ VkResult anv_MapMemory(
+    }
+ 
+    if (mem->host_ptr) {
++      if (anv_hsw_pageable(mem->hsw_backing)) {
++         pthread_mutex_lock(&device->mutex);
++         anv_hsw_host_access(mem->hsw_backing, true);
++         pthread_mutex_unlock(&device->mutex);
++      }
+       *ppData = mem->host_ptr + offset;
+       return VK_SUCCESS;
+    }
+@@ -4269,6 +4298,13 @@ void anv_UnmapMemory(
+    ANV_FROM_HANDLE(anv_device, device, _device);
+    ANV_FROM_HANDLE(anv_device_memory, mem, _memory);
+ 
++   if (mem && anv_hsw_pageable(mem->hsw_backing)) {
++      pthread_mutex_lock(&device->mutex);
++      anv_hsw_host_access(mem->hsw_backing, false);
++      anv_hsw_page_idle(device, mem->hsw_backing, mem->bo->gem_handle);
++      pthread_mutex_unlock(&device->mutex);
++      return;
++   }
+    if (mem == NULL || mem->host_ptr)
+       return;
+ 
+diff --git a/src/intel/vulkan_hasvk/anv_hsw_pager.hpp b/src/intel/vulkan_hasvk/anv_hsw_pager.hpp
+new file mode 100644
+index 0000000..2cbb036
+--- /dev/null
++++ b/src/intel/vulkan_hasvk/anv_hsw_pager.hpp
+@@ -0,0 +1,92 @@
++// SPDX-License-Identifier: MIT
++#pragma once
++#include "anv_hsw_store.hpp"
++#include <sys/resource.h>
++#include <sys/stat.h>
++#include <sys/statvfs.h>
++#include <sys/vfs.h>
++#include <linux/magic.h>
++
++namespace hsw {
++// One object per allocation. Calls are serialized by the device mutex
++// from publication to removal. No descriptor or virtual address changes.
++class Pager {
++   Store store_;
++   bool enabled_ = false;
++   bool mapped_ = false;
++   bool pending_ = false;
++
++   static int reserve(int dir, uint64_t bytes) {
++      struct stat st{};
++      struct statfs fs{};
++      struct statvfs space{};
++      struct rlimit limit{};
++      if (fstat(dir, &st) || fstatfs(dir, &fs) || fstatvfs(dir, &space) ||
++          getrlimit(RLIMIT_FSIZE, &limit))
++         return errno;
++      if (st.st_uid != geteuid() || (st.st_mode & 0077))
++         return EACCES;
++      const auto type = uint32_t(fs.f_type);
++      if (type == TMPFS_MAGIC || type == RAMFS_MAGIC)
++         return EOPNOTSUPP;
++      if (bytes > limit.rlim_cur)
++         return EFBIG;
++      // Preserve the lab's free-space reserve. posix_fallocate below
++      // still has to succeed, even if this advisory snapshot was ample.
++      constexpr uint64_t floor = 3ull << 30;
++      if (!space.f_frsize || bytes > UINT64_MAX - floor ||
++          (bytes + floor - 1) / space.f_frsize >= space.f_bavail)
++         return ENOSPC;
++      return 0;
++   }
++
++public:
++   int init(uint64_t bytes, const char *path) {
++      if (!bytes || bytes > SIZE_MAX || bytes > INT64_MAX)
++         return EINVAL;
++      if (store_.data())
++         return EBUSY;
++      int dir = -1;
++      int err = 0;
++      if (path) {
++         if (*path != '/')
++            return EINVAL;
++         dir = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
++         if (dir < 0)
++            return errno;
++         err = reserve(dir, bytes);
++      }
++      if (!err)
++         err = store_.open(bytes, size_t(bytes), dir);
++      if (dir >= 0)
++         close(dir);
++      if (!err)
++         err = store_.acquire(0, size_t(bytes));
++      if (!err)
++         enabled_ = path != nullptr;
++      return err;
++   }
++
++   void *address() const { return store_.data(); }
++   size_t size() const { return store_.resident(); }
++   bool enabled() const { return enabled_; }
++   bool candidate() const { return enabled_ && !mapped_ && pending_; }
++   void gpu_use() { pending_ = true; }
++   void host(bool mapped) {
++      mapped_ = mapped;
++      pending_ = true;
++   }
++
++   // A timeout, interrupted ioctl or unknown completion always defers.
++   // Retain ownership even after a writeback failure so the caller can retry.
++   template<class Idle>
++   int retire(Idle idle) {
++      if (!candidate() || !idle())
++         return EBUSY;
++      const int err = store_.page_out();
++      if (!err)
++         pending_ = false;
++      return err;
++   }
++};
++} // namespace hsw
+diff --git a/src/intel/vulkan_hasvk/anv_hsw_regions.h b/src/intel/vulkan_hasvk/anv_hsw_regions.h
+index 46f3575..d4a4341 100644
+--- a/src/intel/vulkan_hasvk/anv_hsw_regions.h
++++ b/src/intel/vulkan_hasvk/anv_hsw_regions.h
+@@ -11,7 +11,14 @@ extern "C" {
+ enum { HSW_REGIONS = 16, HSW_REGION_SLOTS = HSW_REGIONS + 1 };
+ unsigned anv_hsw_region_bits(void);
+ struct anv_hsw_store;
+-struct anv_hsw_store *anv_hsw_backing_create(uint64_t bytes, void **data);
++struct anv_hsw_store *anv_hsw_backing_create(uint64_t bytes, void **data,
++                                             const char *directory);
++bool anv_hsw_pageable(struct anv_hsw_store *store);
++void anv_hsw_host_access(struct anv_hsw_store *store, bool mapped);
++void anv_hsw_gpu_access(struct anv_hsw_store *store);
++struct anv_device;
++void anv_hsw_page_idle(struct anv_device *device, struct anv_hsw_store *store,
++                       uint32_t handle);
+ void anv_hsw_backing_destroy(struct anv_hsw_store *store);
+ bool anv_hsw_region_view(uint8_t plane, uint64_t range, uint64_t *offset,
+                          uint64_t *length);
+diff --git a/src/intel/vulkan_hasvk/anv_hsw_store.hpp b/src/intel/vulkan_hasvk/anv_hsw_store.hpp
+index cccf4f0..5fe60d2 100644
+--- a/src/intel/vulkan_hasvk/anv_hsw_store.hpp
++++ b/src/intel/vulkan_hasvk/anv_hsw_store.hpp
+@@ -103,6 +103,19 @@ public:
+    }
+ 
+    void *data() const { return map_; }
++   // Relinquish only the PTEs and cache. A subsequent access faults the
++   // same shared file pages back at the same address. Never punch holes
++   // here. On private/anonymous mappings DONTNEED could destroy data.
++   int page_out() {
++      if (!disk_ || !map_)
++         return EINVAL;
++      if (msync(map_, mapped_, MS_SYNC))
++         return errno;
++      if (madvise(map_, mapped_, MADV_DONTNEED))
++         return errno;
++      return posix_fadvise(fd_, off_t(offset_), off_t(mapped_),
++                           POSIX_FADV_DONTNEED);
++   }
+    // Destructive release is explicit. Eviction alone always retains data.
+    int discard(uint64_t offset, size_t bytes) {
+       if (map_) return EBUSY;

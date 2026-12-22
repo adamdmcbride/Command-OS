@@ -1,0 +1,135 @@
+#!/bin/bash
+# Move Command OS's home folder out of the system image into its own image, so the system can be
+# replaced or rolled back without touching settings, projects, saves or Steam (R-0647 items 1 and 6).
+# Run from Pi OS as root while Command OS is not running.
+#   split-home check   say what would happen; change nothing
+#   split-home apply   copy /home into Home.img, verify it byte for byte, keep the old copy aside
+#   split-home undo    copy Home.img back into the system image and stop mounting it (Home.img is kept)
+#   split-home repair  move a split made by the old fstab line (which SteamOS's masked home.mount blocked) to the unit
+# /home is mounted by /etc/systemd/system/home.mount, not fstab: SteamOS ships home.mount for its own home
+# partition and Command OS masks it (/dev/null), and that mask also hides an fstab-generated home.mount.
+# The unit is required by local-fs.target, so if Home.img cannot mount the boot stops (and an unconfirmed
+# trial goes back to Pi OS) instead of starting with an empty home.
+set -euo pipefail
+base=${COMMAND_OS_DUAL_BOOT:-/var/lib/command-os/dual-boot}
+system=$base/${COMMAND_OS_IMAGE:-Command.img} home_image=$base/Home.img
+carrier_path=${COMMAND_OS_CARRIER_PATH:-/run/command-carrier/var/lib/command-os/dual-boot/Home.img}
+line="$carrier_path /home ext4 loop,nosuid,nodev,noatime,nofail,x-systemd.requires-mounts-for=/run/command-carrier 0 0"
+unit_text="# Command OS: the home folder lives in Home.img beside Command.img (components/storage/split-home).
+[Unit]
+Description=Command OS home folder (Home.img)
+RequiresMountsFor=/run/command-carrier
+Before=local-fs.target
+
+[Mount]
+What=$carrier_path
+Where=/home
+Type=ext4
+Options=loop,nosuid,nodev,noatime
+"
+work=$(mktemp -d) loop=
+say() { printf '%s\n' "$*"; }
+stop() { say "split-home: $*" >&2; exit 1; }
+finish() {
+    mountpoint -q "$work/home" && umount "$work/home"
+    mountpoint -q "$work/root" && umount "$work/root"
+    [[ -n $loop ]] && losetup -d "$loop"
+    rm -rf "$work"
+}
+trap finish EXIT
+
+(( EUID == 0 )) || stop "run as root"
+[[ ${1:-} =~ ^(check|apply|undo|repair)$ ]] || stop "use: split-home check|apply|undo|repair"
+[[ -f $system && ! -L $system ]] || stop "$system is missing"
+[[ -z $(losetup -j "$system") ]] || stop "$system is in use; run this from Pi OS with Command OS off"
+loop=$(losetup --find --show --partscan "$system")
+udevadm settle --timeout=15 2>/dev/null || true
+mkdir "$work/root" "$work/home"
+mount -t ext4 "${loop}p2" "$work/root"
+root=$work/root
+grep -Eq '^ID="?steamos"?$' "$root/usr/lib/os-release" || stop "$system does not hold Command OS"
+unit=$root/etc/systemd/system/home.mount need=$root/etc/systemd/system/local-fs.target.requires
+legacy=no; grep -qF " /home ext4 " "$root/etc/fstab" && legacy=yes
+split=no; [[ -f $unit && ! -L $unit ]] && grep -q "Home.img" "$unit" && split=yes
+[[ $legacy == no ]] || split=legacy
+write_unit() {
+    rm -f "$unit"; printf '%s' "$unit_text" > "$unit"; chmod 644 "$unit"
+    mkdir -p "$need"; ln -sfn ../home.mount "$need/home.mount"
+}
+# The swap file holds nothing to keep, and rsync -S would store it with holes, which swapon refuses.
+# So it is never copied: the copy gets a fresh solid swap file of the same size.
+solid_swap() {
+    [[ -f $1/swapfile ]] || return 0
+    local sz; sz=$(stat -c %s "$1/swapfile"); rm -f "$2/swapfile"
+    dd if=/dev/zero of="$2/swapfile" bs=1M count=$(( sz >> 20 )) status=none
+    chmod 600 "$2/swapfile"; mkswap -q "$2/swapfile" >/dev/null
+}
+mask_unit() { rm -f "$need/home.mount"; rmdir "$need" 2>/dev/null || true; rm -f "$unit"; ln -s /dev/null "$unit"; }
+
+case $1 in
+check)
+    used=$(du -sxB1 "$root/home" | cut -f1)
+    say "home in the system image: $((used / 1000000000)) GB; already split: $split; Home.img present: $([[ -e $home_image ]] && echo yes || echo no)"
+    say "free beside the images: $(( $(df -B1 --output=avail "$base" | tail -1) / 1000000000 )) GB" ;;
+apply)
+    [[ $split == no ]] || stop "already split ($split); use repair for an fstab split"
+    [[ ! -e $root/home.before-split ]] || stop "an earlier copy is still in $system at /home.before-split; run undo or move it first"
+    [[ ! -e $home_image ]] || stop "$home_image exists; move it away first"
+    used=$(du -sxB1 "$root/home" | cut -f1) free=$(df -B1 --output=avail "$base" | tail -1)
+    # Room to grow: twice the home, or 64 GiB more, whichever is larger; always leave 16 GiB free.
+    extra=$(( ${COMMAND_OS_HOME_EXTRA_GIB:-64} << 30 )) keep=$(( ${COMMAND_OS_KEEP_FREE_GIB:-16} << 30 ))
+    size=$(( used * 2 > used + extra ? used * 2 : used + extra )); (( size > 256 << 20 )) || size=$(( 256 << 20 ))
+    (( used + keep < free )) || stop "not enough space: $((used >> 30)) GiB to copy, $((free >> 30)) GiB free"
+    (( size < free - keep )) || size=$(( free - keep ))
+    say "copying $((used >> 30)) GiB of home into a $((size >> 30)) GiB image (only used space takes room)"
+    truncate -s "$size" "$home_image"; chmod 600 "$home_image"
+    mkfs.ext4 -q -L command-home -m 0 "$home_image"
+    mount -o loop "$home_image" "$work/home"
+    rsync -aHAXS --exclude=/lost+found --exclude=/swapfile --numeric-ids --one-file-system "$root/home/" "$work/home/"
+    # A second pass with checksums must find nothing left to change.
+    left=$(rsync -aHAXSn --exclude=/lost+found --exclude=/swapfile --numeric-ids --one-file-system --checksum --delete --itemize-changes "$root/home/" "$work/home/" | grep -v '^\.d\.\.t' || true)
+    [[ -z $left ]] || { umount "$work/home"; rm -f "$home_image"; stop "the copy differs, nothing changed: $(head -3 <<<"$left")"; }
+    solid_swap "$root/home" "$work/home"
+    files=$(find "$work/home" -xdev | wc -l)
+    umount "$work/home"
+    mv "$root/home" "$root/home.before-split"
+    mkdir -m 755 "$root/home"
+    printf '%s\n' "Home.img did not mount: Command OS keeps the home folder in Home.img beside Command.img." > "$root/home/HOME-IMAGE-NOT-MOUNTED"
+    write_unit
+    sync -f "$root"
+    say "done: $files files in Home.img, checked; the old copy stays at /home.before-split in $(basename "$system") until removed by hand" ;;
+undo)
+    [[ $split != no ]] || stop "not split; nothing to undo"
+    [[ -f $home_image ]] || stop "$home_image is missing"
+    [[ -d $root/home.before-split ]] || stop "/home.before-split is gone; make room and copy Home.img back by hand"
+    leftover=$(find "$root/home" -mindepth 1 ! -name HOME-IMAGE-NOT-MOUNTED | head -1)
+    [[ -z $leftover ]] || stop "$root/home is not empty ($leftover); look before undoing"
+    # Bring the old copy up to date from Home.img, so nothing done since the split is lost.
+    mount -o loop,ro "$home_image" "$work/home"
+    rsync -aHAXS --exclude=/lost+found --exclude=/swapfile --numeric-ids --one-file-system --delete "$work/home/" "$root/home.before-split/"
+    left=$(rsync -aHAXSn --exclude=/lost+found --exclude=/swapfile --numeric-ids --one-file-system --checksum --delete --itemize-changes "$work/home/" "$root/home.before-split/" | grep -v '^\.d\.\.t' || true)
+    solid_swap "$work/home" "$root/home.before-split"
+    umount "$work/home"
+    [[ -z $left ]] || stop "the copy back differs, nothing switched: $(head -3 <<<"$left")"
+    grep -vF " /home ext4 " "$root/etc/fstab" > "$work/fstab"; cat "$work/fstab" > "$root/etc/fstab"
+    mask_unit
+    rm -f "$root/home/HOME-IMAGE-NOT-MOUNTED"; rmdir "$root/home"
+    mv "$root/home.before-split" "$root/home"
+    sync -f "$root"
+    say "undone: /home is back in $(basename "$system") with everything from Home.img; Home.img is kept, unused" ;;
+repair)
+    [[ $split == legacy ]] || stop "nothing to repair (split: $split)"
+    [[ -f $home_image ]] || stop "$home_image is missing"
+    # A boot that ran without Home.img may have made a fresh home here; keep it aside, never delete it.
+    if [[ -n $(find "$root/home" -mindepth 1 ! -name HOME-IMAGE-NOT-MOUNTED | head -1) ]]; then
+        aside=$root/home.failed-boot-$(date +%Y%m%d-%H%M)
+        mv "$root/home" "$aside"; mkdir -m 755 "$root/home"
+        mv "$aside/HOME-IMAGE-NOT-MOUNTED" "$root/home/" 2>/dev/null || true
+        say "kept what the boot without Home.img wrote at /${aside##*/}"
+    fi
+    [[ -e $root/home/HOME-IMAGE-NOT-MOUNTED ]] || printf '%s\n' "Home.img did not mount: Command OS keeps the home folder in Home.img beside Command.img." > "$root/home/HOME-IMAGE-NOT-MOUNTED"
+    grep -vF " /home ext4 " "$root/etc/fstab" > "$work/fstab"; cat "$work/fstab" > "$root/etc/fstab"
+    write_unit
+    sync -f "$root"
+    say "repaired: /home now mounts from Home.img through /etc/systemd/system/home.mount" ;;
+esac

@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+[[ $1 == run && $2 == -- ]] || exit 64
+shift 2
+echo "quiet run $1" >>"$FAKE/calls"
+exec "$@"

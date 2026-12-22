@@ -1,0 +1,100 @@
+--- a/probe.cpp	2026-12-21 10:40:08
++++ b/probe.cpp	2026-12-21 10:40:50
+@@ -24,11 +24,16 @@
+     OK(vkCreateShaderModule(d,&m,nullptr,&out));
+     return out;
+ }
+-int main(){
++int main(int argc,char **argv){
++    CHECK(argc==3 && access("/dev/dri",F_OK)!=0 && errno==ENOENT);
++    const bool geom=!std::strcmp(argv[1],"gs");
++    CHECK(geom || !std::strcmp(argv[1],"vs"));
++    const bool stats=!std::strcmp(argv[2],"1");
++    CHECK(stats || !std::strcmp(argv[2],"0"));
+     const char* shim=std::getenv("LD_PRELOAD");
+     CHECK(shim && std::strstr(shim,"/libv3d_noop_drm_shim.so"));
+     auto app=info<VkApplicationInfo>(VK_STRUCTURE_TYPE_APPLICATION_INFO);
+-    app.apiVersion=VK_API_VERSION_1_3;
++    app.apiVersion=VK_API_VERSION_1_4;
+     auto ci=info<VkInstanceCreateInfo>(VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO);
+     ci.pApplicationInfo=&app;
+     VkInstance instance{};
+@@ -48,17 +53,23 @@
+     auto dr=info<VkPhysicalDeviceDynamicRenderingFeatures>(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES);
+     dr.dynamicRendering=true;dr.pNext=&exe;
+     VkPhysicalDeviceFeatures f{};f.vertexPipelineStoresAndAtomics=true;
+-    const char *ext=VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME;
++    f.geometryShader=geom; f.pipelineStatisticsQuery=stats;
++    auto binary=info<VkPhysicalDevicePipelineBinaryFeaturesKHR>(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_BINARY_FEATURES_KHR);
++    binary.pipelineBinaries=true;exe.pNext=&binary;
++    const char *ext[]={VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME,VK_KHR_PIPELINE_BINARY_EXTENSION_NAME};
+     auto dev=info<VkDeviceCreateInfo>(VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO);
+     dev.pNext=&dr;dev.pEnabledFeatures=&f;dev.pQueueCreateInfos=&q;dev.queueCreateInfoCount=1;
+-    dev.enabledExtensionCount=1;dev.ppEnabledExtensionNames=&ext;
++    dev.enabledExtensionCount=2;dev.ppEnabledExtensionNames=ext;
+     VkDevice d{};
+     OK(vkCreateDevice(phys,&dev,nullptr,&d));
+     auto properties=reinterpret_cast<PFN_vkGetPipelineExecutablePropertiesKHR>(vkGetDeviceProcAddr(d,"vkGetPipelineExecutablePropertiesKHR"));
+     auto representations=reinterpret_cast<PFN_vkGetPipelineExecutableInternalRepresentationsKHR>(vkGetDeviceProcAddr(d,"vkGetPipelineExecutableInternalRepresentationsKHR"));
+     CHECK(properties && representations);
++    auto getKey=reinterpret_cast<PFN_vkGetPipelineKeyKHR>(vkGetDeviceProcAddr(d,"vkGetPipelineKeyKHR"));
++    CHECK(getKey);
+     auto sl=info<VkDescriptorSetLayoutCreateInfo>(VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO);
+     VkDescriptorSetLayoutBinding b{0,VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,1,VK_SHADER_STAGE_VERTEX_BIT,nullptr};
++    if(geom)b.stageFlags|=VK_SHADER_STAGE_GEOMETRY_BIT;
+     sl.bindingCount=1;sl.pBindings=&b;
+     VkDescriptorSetLayout set{};
+     OK(vkCreateDescriptorSetLayout(d,&sl,nullptr,&set));
+@@ -69,7 +80,9 @@
+     auto vs=info<VkPipelineShaderStageCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO);
+     vs.module=load(d,"atomic.spv");vs.pName="main";vs.stage=VK_SHADER_STAGE_VERTEX_BIT;
+     auto fs=vs;fs.module=load(d,"empty.spv");fs.stage=VK_SHADER_STAGE_FRAGMENT_BIT;
+-    VkPipelineShaderStageCreateInfo stages[]={vs,fs};
++    auto gs=vs;
++    if(geom){gs.module=load(d,"point.spv");gs.stage=VK_SHADER_STAGE_GEOMETRY_BIT;}
++    VkPipelineShaderStageCreateInfo stages[]={vs,geom?gs:fs,fs};
+     auto vi=info<VkPipelineVertexInputStateCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO);
+     auto ia=info<VkPipelineInputAssemblyStateCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO);
+     ia.topology=VK_PRIMITIVE_TOPOLOGY_POINT_LIST;
+@@ -89,9 +102,21 @@
+     pipeline.pVertexInputState=&vi;pipeline.pInputAssemblyState=&ia;pipeline.pViewportState=&vp;
+     pipeline.pRasterizationState=&rs;pipeline.pMultisampleState=&ms;pipeline.pColorBlendState=&cb;
+     pipeline.layout=layout;pipeline.pStages=stages;
+-    for(int mode: {0,1,2,0}){
+-        rs.rasterizerDiscardEnable=mode!=0;
+-        pipeline.stageCount=mode==2?1:2;
++    auto dyn=info<VkPipelineDynamicStateCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO);
++    VkDynamicState state=VK_DYNAMIC_STATE_RASTERIZER_DISCARD_ENABLE;
++    dyn.dynamicStateCount=1;dyn.pDynamicStates=&state;
++    for(int mode: {0,3,1,2,4,0,3}){
++        rs.rasterizerDiscardEnable=mode==1 || mode==2 || mode==4;
++        pipeline.pDynamicState=mode>=3?&dyn:nullptr;
++        pipeline.stageCount=(mode==2?1:2)+unsigned(geom);
++        auto create=info<VkPipelineCreateInfoKHR>(VK_STRUCTURE_TYPE_PIPELINE_CREATE_INFO_KHR);
++        create.pNext=&pipeline;
++        auto key=info<VkPipelineBinaryKeyKHR>(VK_STRUCTURE_TYPE_PIPELINE_BINARY_KEY_KHR);
++        OK(getKey(d,&create,&key));
++        CHECK(key.keySize && key.keySize<=sizeof(key.key));
++        std::printf("KEY %d ",mode);
++        for(unsigned k=0;k<key.keySize;k++)std::printf("%02x",key.key[k]);
++        std::puts("");
+         VkPipeline pipe{};
+         OK(vkCreateGraphicsPipelines(d,VK_NULL_HANDLE,1,&pipeline,nullptr,&pipe));
+         auto pi=info<VkPipelineInfoKHR>(VK_STRUCTURE_TYPE_PIPELINE_INFO_KHR);
+@@ -102,7 +127,7 @@
+         OK(properties(d,&pi,&n,props.data()));
+         uint32_t found=0;
+         for(unsigned i=0;i<n;i++){
+-            if(props[i].stages!=VK_SHADER_STAGE_VERTEX_BIT)continue;
++            if(props[i].stages!=(geom?VK_SHADER_STAGE_GEOMETRY_BIT:VK_SHADER_STAGE_VERTEX_BIT))continue;
+             auto e=info<VkPipelineExecutableInfoKHR>(VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_INFO_KHR);
+             e.pipeline=pipe;e.executableIndex=i;
+             uint32_t m=0;
+@@ -124,6 +149,7 @@
+         CHECK(found==2);
+         vkDestroyPipeline(d,pipe,nullptr);
+     }
++    if(geom)vkDestroyShaderModule(d,gs.module,nullptr);
+     vkDestroyShaderModule(d,vs.module,nullptr);vkDestroyShaderModule(d,fs.module,nullptr);
+     vkDestroyPipelineLayout(d,layout,nullptr);vkDestroyDescriptorSetLayout(d,set,nullptr);
+     vkDestroyDevice(d,nullptr);vkDestroyInstance(instance,nullptr);

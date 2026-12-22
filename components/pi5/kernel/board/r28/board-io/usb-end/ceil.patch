@@ -1,0 +1,38 @@
+--- a/drivers/usb/host/xhci-ring.c
++++ b/drivers/usb/host/xhci-ring.c
+@@ -3596,5 +3596,28 @@
+ }
+ 
++/* Bulk queues compute more after resolving the final bounce length. */
++static u32 xhci_bulk_remainder(struct xhci_hcd *xhci, u32 queued, u32 bytes,
++			       u32 total, struct urb *urb, bool more)
++{
++	u32 end = queued + bytes;
++	u32 maxp;
+ 
++	if (xhci->hci_version < 0x100) {
++		if (!(xhci->quirks & XHCI_MTK_HOST))
++			return (total - queued) >> 10;
++		if (!end)
++			return 0;
++		end = queued;
++	} else if (!end) {
++		return 0;
++	}
++	if (!more)
++		return 0;
++
++	/* A non-final block implies total > end_of_block >= 0. */
++	maxp = xhci_usb_endpoint_maxp(urb->dev, urb->ep);
++	return 1 + (total - 1) / maxp - end / maxp;
++}
++
+ static int xhci_align_td(struct xhci_hcd *xhci, struct urb *urb, u32 enqd_len,
+ 			 u32 *trb_buff_len, struct xhci_segment *seg, u32 max_pkt)
+@@ -3776,5 +3799,5 @@
+ 
+ 		/* Set the TRB length, TD size, and interrupter fields. */
+-		remainder = xhci_td_remainder(xhci, enqd_len, trb_buff_len,
++		remainder = xhci_bulk_remainder(xhci, enqd_len, trb_buff_len,
+ 					      full_len, urb, more_trbs_coming);
+ 

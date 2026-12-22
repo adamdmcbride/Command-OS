@@ -1,0 +1,154 @@
+diff --git a/src/gallium/drivers/crocus/crocus_hsw_state.cpp b/src/gallium/drivers/crocus/crocus_hsw_state.cpp
+new file mode 100644
+index 0000000..3d1f5ab
+--- /dev/null
++++ b/src/gallium/drivers/crocus/crocus_hsw_state.cpp
+@@ -0,0 +1,38 @@
++// SPDX-License-Identifier: MIT
++#include "crocus_hsw_state.h"
++#include <cstdint>
++#include <cstring>
++#include "crocus_context.h"
++
++// HSW stores the scissor separately. Nothing in the SF_CLIP_VIEWPORT
++// packet depends on these bounds. Return only a delta, never clear an
++// invalidation left by a batch reset, framebuffer, viewport or shader.
++extern "C" bool
++crocus_hsw_update_scissors(crocus_scissor_state *dst,
++                           const pipe_scissor_state *src, unsigned count)
++{
++   static_assert(sizeof(crocus_scissor_state) == 4 * sizeof(uint16_t));
++   bool changed = false;
++   for (unsigned i = 0; i < count; i++) {
++      const auto &r = src[i];
++      const bool empty = r.minx == r.maxx || r.miny == r.maxy;
++      const crocus_scissor_state next = empty
++         ? crocus_scissor_state{1, 1, 0, 0}
++         : crocus_scissor_state{uint16_t(r.minx), uint16_t(r.miny),
++                                 uint16_t(r.maxx - 1), uint16_t(r.maxy - 1)};
++      changed |= std::memcmp(&dst[i], &next, sizeof(next)) != 0;
++      dst[i] = next;
++   }
++   return changed;
++}
++
++extern "C" bool
++crocus_hsw_same_viewports(const pipe_viewport_state *current,
++                           const pipe_viewport_state *incoming,
++                           unsigned count, float depth_rate)
++{
++   // Exact bits, including signed zero, NaNs and swizzles. If the depth
++   // workaround transforms input, always run the original setter.
++   return count && depth_rate == 1.0f &&
++          std::memcmp(current, incoming, count * sizeof(*incoming)) == 0;
++}
+diff --git a/src/gallium/drivers/crocus/crocus_hsw_state.h b/src/gallium/drivers/crocus/crocus_hsw_state.h
+new file mode 100644
+index 0000000..a2e6f3e
+--- /dev/null
++++ b/src/gallium/drivers/crocus/crocus_hsw_state.h
+@@ -0,0 +1,25 @@
++/* SPDX-License-Identifier: MIT */
++#ifndef CROCUS_HSW_STATE_H
++#define CROCUS_HSW_STATE_H
++
++#include <stdbool.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++struct crocus_scissor_state;
++struct pipe_scissor_state;
++struct pipe_viewport_state;
++
++bool crocus_hsw_update_scissors(struct crocus_scissor_state *dst,
++                               const struct pipe_scissor_state *src,
++                               unsigned count);
++bool crocus_hsw_same_viewports(const struct pipe_viewport_state *current,
++                               const struct pipe_viewport_state *incoming,
++                               unsigned count, float depth_rate);
++
++#ifdef __cplusplus
++}
++#endif
++#endif
+diff --git a/src/gallium/drivers/crocus/crocus_screen.c b/src/gallium/drivers/crocus/crocus_screen.c
+index 6c84cc8..b74206f 100644
+--- a/src/gallium/drivers/crocus/crocus_screen.c
++++ b/src/gallium/drivers/crocus/crocus_screen.c
+@@ -723,6 +723,8 @@ crocus_screen_create(int fd, const struct pipe_screen_config *config)
+       screen->driconf.heap_memory_percent = 1.0f;
+ 
+    screen->precompile = debug_get_bool_option("shader_precompile", true);
++   screen->hsw_trim_state = screen->devinfo.platform == INTEL_PLATFORM_HSW &&
++      debug_get_bool_option("CROCUS_HSW_TRIM_STATE", false);
+ 
+    isl_device_init(&screen->isl_dev, &screen->devinfo);
+ 
+diff --git a/src/gallium/drivers/crocus/crocus_screen.h b/src/gallium/drivers/crocus/crocus_screen.h
+index b2da145..b37e1a5 100644
+--- a/src/gallium/drivers/crocus/crocus_screen.h
++++ b/src/gallium/drivers/crocus/crocus_screen.h
+@@ -192,6 +192,7 @@ struct crocus_screen {
+ 
+    /** Precompile shaders at link time?  (Can be disabled for debugging.) */
+    bool precompile;
++   bool hsw_trim_state;
+ 
+    /** driconf options and application workarounds */
+    struct {
+diff --git a/src/gallium/drivers/crocus/crocus_state.c b/src/gallium/drivers/crocus/crocus_state.c
+index e74c6fb..aa0f0a0 100644
+--- a/src/gallium/drivers/crocus/crocus_state.c
++++ b/src/gallium/drivers/crocus/crocus_state.c
+@@ -115,6 +115,7 @@
+ #include "intel/common/intel_guardband.h"
+ #include "main/macros.h" /* UNCLAMPED_* */
+ #include "crocus_ss_cache.h"
++#include "crocus_hsw_state.h"
+ 
+ /**
+  * Statically assert that PIPE_* enums match the hardware packets.
+@@ -3325,6 +3326,15 @@ crocus_set_scissor_states(struct pipe_context *ctx,
+ {
+    struct crocus_context *ice = (struct crocus_context *) ctx;
+ 
++#if GFX_VERx10 == 75
++   if (((struct crocus_screen *)ctx->screen)->hsw_trim_state) {
++      if (crocus_hsw_update_scissors(&ice->state.scissors[start_slot], rects,
++                                     num_scissors))
++         ice->state.dirty |= CROCUS_DIRTY_GEN6_SCISSOR_RECT;
++      return;
++   }
++#endif
++
+    for (unsigned i = 0; i < num_scissors; i++) {
+       if (rects[i].minx == rects[i].maxx || rects[i].miny == rects[i].maxy) {
+          /* If the scissor was out of bounds and got clamped to 0 width/height
+@@ -3391,6 +3401,12 @@ crocus_set_viewport_states(struct pipe_context *ctx,
+    struct crocus_context *ice = (struct crocus_context *) ctx;
+    struct crocus_screen *screen = (struct crocus_screen *)ctx->screen;
+ 
++#if GFX_VERx10 == 75
++   if (screen->hsw_trim_state &&
++       crocus_hsw_same_viewports(&ice->state.viewports[start_slot], states,
++                                 count, screen->driconf.lower_depth_range_rate))
++      return;
++#endif
+    memcpy(&ice->state.viewports[start_slot], states, sizeof(*states) * count);
+ 
+    /* Fix depth test misrenderings by lowering translated depth range */
+diff --git a/src/gallium/drivers/crocus/meson.build b/src/gallium/drivers/crocus/meson.build
+index f285015..1bc3d4e 100644
+--- a/src/gallium/drivers/crocus/meson.build
++++ b/src/gallium/drivers/crocus/meson.build
+@@ -5,6 +5,8 @@ files_libcrocus = files(
+   'gen4_blorp_exec.h',
+   'driinfo_crocus.h',
+   'crocus_batch.c',
++  'crocus_hsw_state.cpp',
++  'crocus_hsw_state.h',
+   'crocus_ss_cache.cpp',
+   'crocus_ss_cache.h',
+   'crocus_batch.h',

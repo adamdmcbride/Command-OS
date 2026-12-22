@@ -1,0 +1,205 @@
+--- a/read.rs	2026-12-21 10:47:00
++++ b/read.rs	2026-12-21 10:47:12
+@@ -4,9 +4,9 @@
+ use std::{env, fs, io::Read};
+ 
+ #[cfg(draw)]
+-const READY: &str = "READY drawgs count=10 queries=5 bytes=65536\n";
++const READY: &str = "READY discard count=10 queries=5 bytes=65536\n";
+ #[cfg(draw)]
+-const PASS: &str = "DRAW_GS_PASS draws=10 counts=5 words=163840";
++const PASS: &str = "DISCARD_PASS draws=10 counts=5 words=163840";
+ #[cfg(draw)]
+ const SHAPE: (u64, &[u64], u64, u64, u64) = (1, &[1, 5, 6, 16, 17], 256, 16384, 12);
+ 
+@@ -121,10 +121,12 @@
+                 let invocations = width * groups * active;
+                 #[cfg(draw)]
+                 {
++                    let discard = u64::from(matches!(step, 1 | 4 | 5 | 8 | 9));
++                    let invocations = invocations * (1 - discard);
+                     let primitives = width * active;
+                     let vertices = 3 * primitives;
+                     require(rows.next().ok_or(())? == format!(
+-                        "DRAW {step} {width} {active} {vertices} {primitives} {vertices} {primitives} {primitives} {invocations} {words}"
++                        "DISCARD {step} {width} {active} {discard} {vertices} {primitives} {vertices} {primitives} {primitives} {invocations} {words}"
+                     ))?;
+                 }
+                 #[cfg(not(draw))]
+@@ -187,8 +189,9 @@
+                 out += &drm(i + 1);
+                 #[cfg(draw)]
+                 {
++                    let discard = u64::from((on == 1) == (width == 5 || width == 16));
+                     let p = width * on;
+-                    out += &format!("DRAW {i} {width} {on} {} {p} {} {p} {p} {} {words}\n", 3*p, 3*p, groups*p);
++                    out += &format!("DISCARD {i} {width} {on} {discard} {} {p} {} {p} {p} {} {words}\n", 3*p, 3*p, groups*p*(1-discard));
+                 }
+                 #[cfg(not(draw))]
+                 {
+@@ -215,6 +218,8 @@
+         }
+     }
+     for (old, new) in [
++        ("DISCARD 4 5 1 1", "DISCARD 4 5 1 0"),
++        ("15 5 15 5 5 0 ", "15 5 15 5 5 1280 "),
+         (" 23 ", " 17 "),
+         ("DRM 11 23", "DRM 11 25"),
+         (&format!(" {} {words}", groups * widths[0]), " 0 0"),
+--- a/draw.cpp	2026-12-21 10:47:00
++++ b/draw.cpp	2026-12-21 10:47:00
+@@ -38,7 +38,7 @@
+                                      "Mesa 27.0.0-devel (git-5040b58efe)\n";
+ #endif
+ static bool authorize() {
+-    if (std::fprintf(stderr, "%sREADY drawgs count=10 queries=5 bytes=65536\n", identityText) <
++    if (std::fprintf(stderr, "%sREADY discard count=10 queries=5 bytes=65536\n", identityText) <
+             0 ||
+         std::fflush(stderr))
+         return false;
+@@ -127,8 +127,9 @@
+     if (props.apiVersion < VK_API_VERSION_1_3 || !renderingFeature.dynamicRendering ||
+         !support.features.fragmentStoresAndAtomics || !support.features.pipelineStatisticsQuery)
+         return 76;
+-    if (!support.features.geometryShader)
++    if (!support.features.geometryShader || !support.features.vertexPipelineStoresAndAtomics)
+         return 76;
++    enabled.vertexPipelineStoresAndAtomics = VK_TRUE;
+     enabled.geometryShader = VK_TRUE;
+     enabled.fragmentStoresAndAtomics = VK_TRUE;
+     dc.pNext = &renderingFeature;
+@@ -175,7 +176,8 @@
+     auto dl = init<VkDescriptorSetLayoutCreateInfo>(
+         VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO);
+     VkDescriptorSetLayoutBinding b{0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1,
+-                                   VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
++                                   VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_VERTEX_BIT |
++                                       VK_SHADER_STAGE_GEOMETRY_BIT, nullptr};
+     dl.bindingCount = 1;
+     dl.pBindings = &b;
+     VkDescriptorSetLayout layout{};
+@@ -196,7 +198,7 @@
+     auto w = init<VkWriteDescriptorSet>(VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET);
+     VkDescriptorBufferInfo info{buf, 0, bi.size};
+     info.offset = 4096;
+-    info.range = 2048;
++    info.range = 3072;
+     w.dstSet = set;
+     w.descriptorCount = 1;
+     w.descriptorType = b.descriptorType;
+@@ -289,14 +291,21 @@
+     p.pRasterizationState = &rs;
+     p.pMultisampleState = &ms;
+     p.pColorBlendState = &cb;
++    auto dynamic = init<VkPipelineDynamicStateCreateInfo>(
++        VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO);
++    const VkDynamicState state = VK_DYNAMIC_STATE_RASTERIZER_DISCARD_ENABLE;
++    dynamic.dynamicStateCount = 1;
++    dynamic.pDynamicStates = &state;
++    p.pDynamicState = &dynamic;
+     VkPipeline pipe{};
+     VK(vkCreateGraphicsPipelines(d, VK_NULL_HANDLE, 1, &p, nullptr, &pipe));
+     unsigned step = 0;
+     for (uint32_t instances : {1u, 5u, 6u, 16u, 17u}) {
+         for (unsigned active = 0; active <= 1; ++active) {
++            const bool discard = bool(active) == (instances == 5 || instances == 16);
+ #ifdef VERIFY_OUTPUT
+             std::memset(mapped, 0xa5, bi.size);
+-            std::memset(data + 1024, 0, 512 * sizeof(*data));
++            std::memset(data + 1024, 0, 768 * sizeof(*data));
+ #endif
+             auto begin =
+                 init<VkCommandBufferBeginInfo>(VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO);
+@@ -312,6 +321,7 @@
+             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline, 0, 1, &set, 0,
+                                     nullptr);
++            vkCmdSetRasterizerDiscardEnable(cmd, discard);
+             vkCmdDraw(cmd, 3, instances, 0, 0);
+             vkCmdEndRendering(cmd);
+             if (active)
+@@ -319,7 +329,7 @@
+             auto bar = init<VkMemoryBarrier>(VK_STRUCTURE_TYPE_MEMORY_BARRIER);
+             bar.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+             bar.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+-            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
++            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT,
+                                  VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &bar, 0, nullptr, 0, nullptr);
+             VK(vkEndCommandBuffer(cmd));
+             auto sub = init<VkSubmitInfo>(VK_STRUCTURE_TYPE_SUBMIT_INFO);
+@@ -342,7 +352,7 @@
+                 // Strict target for this full-coverage pattern, not a portable limit.
+                 if (!values[6] || values[0] != 3 * instances || values[1] != instances ||
+                     values[2] != 3 * instances || values[3] != instances ||
+-                    values[4] != instances || values[5] != 256 * instances) {
++                    values[4] != instances || values[5] != (discard ? 0 : 256 * instances)) {
+                     std::fprintf(
+                         stderr,
+                         "COUNT_FAIL step=%u got=%llu,%llu,%llu,%llu,%llu,%llu available=%llu\n",
+@@ -355,9 +365,15 @@
+             }
+             for (uint32_t j = 0; j < bi.size / 4; ++j) {
+                 uint32_t idx = j - 1024;
+-                uint32_t expect = idx < 256   ? instances
+-                                  : idx < 512 ? (1u << instances) - 1
+-                                              : 0xa5a5a5a5u;
++                uint32_t expect = 0xa5a5a5a5u;
++                if (idx < 512) {
++                    expect = discard ? 0 : idx < 256 ? instances : (1u << instances) - 1;
++                } else if (idx < 768) {
++                    const bool count = idx < 608;
++                    const uint32_t slot = idx - (count ? 512 : 608);
++                    const bool hit = slot < 3 * instances || (slot >= 64 && slot < 64 + instances);
++                    expect = hit ? (count ? 1u : 0xabc000u + slot) : 0u;
++                }
+                 if (data[j] != expect) {
+                     std::fprintf(stderr, "WORD_FAIL step=%u index=%u expected=%u got=%u\n", step,
+                                  j, expect, data[j]);
+@@ -368,8 +384,8 @@
+             if (!session.observe(step + 1))
+                 return 80;
+ #endif
+-            if (std::printf("DRAW %u %u %u %llu %llu %llu %llu %llu %llu 16384\n", step,
+-                            instances, active, (unsigned long long)values[0],
++            if (std::printf("DISCARD %u %u %u %u %llu %llu %llu %llu %llu %llu 16384\n", step,
++                            instances, active, unsigned(discard), (unsigned long long)values[0],
+                             (unsigned long long)values[1], (unsigned long long)values[2],
+                             (unsigned long long)values[3], (unsigned long long)values[4],
+                             (unsigned long long)values[5]) < 0)
+@@ -400,7 +416,7 @@
+     vkDestroyDevice(d, nullptr);
+     vkDestroyInstance(i, nullptr);
+ #ifdef GROUP_BOUNDED
+-    if (step != 10 || std::puts("DRAW_GS_PASS draws=10 counts=5 words=163840") < 0 ||
++    if (step != 10 || std::puts("DISCARD_PASS draws=10 counts=5 words=163840") < 0 ||
+         std::fflush(stdout))
+         return 81;
+ #else
+--- a/flight.vert	2026-12-21 10:47:00
++++ b/flight.vert	2026-12-21 10:47:00
+@@ -1,7 +1,11 @@
+ // SPDX-License-Identifier: MIT
+ #version 450
+ layout(location=0) flat out uint id;
++layout(std430,set=0,binding=0) buffer Data { uint words[]; };
+ void main() {
++    uint slot = 3u * uint(gl_InstanceIndex) + uint(gl_VertexIndex);
++    atomicAdd(words[512u + slot], 1u);
++    words[608u + slot] = 0xabc000u + slot;
+     const vec2 pos[3] = vec2[3](vec2(-1,-1), vec2(3,-1), vec2(-1,3));
+     gl_Position = vec4(pos[gl_VertexIndex], 0, 1);
+     id = uint(gl_InstanceIndex);
+--- a/flight.geom	2026-12-21 10:47:00
++++ b/flight.geom	2026-12-21 10:47:00
+@@ -4,7 +4,11 @@
+ layout(triangle_strip, max_vertices=3) out;
+ layout(location=0) flat in uint source_id[];
+ layout(location=0) flat out uint id;
++layout(std430,set=0,binding=0) buffer Data { uint words[]; };
+ void main() {
++    uint slot = 64u + source_id[0];
++    atomicAdd(words[512u + slot], 1u);
++    words[608u + slot] = 0xabc000u + slot;
+     for (int i = 0; i < 3; ++i) {
+         gl_Position = gl_in[i].gl_Position;
+         id = source_id[i];

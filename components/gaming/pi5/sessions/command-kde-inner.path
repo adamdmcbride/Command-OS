@@ -1,0 +1,15 @@
+[Unit]
+# No default dependencies: they order a path unit before paths.target, which comes before KDE,
+# while this one waits for KDE. That cycle let systemd drop KDE from boot on 2026-12-18.
+DefaultDependencies=no
+Conflicts=shutdown.target
+Before=shutdown.target
+Description=Wait for the Plasma compositor
+ConditionKernelCommandLine=|command.kde=1
+ConditionPathExists=|/run/command-kde-desktop-test
+PartOf=command-kde-console.service
+After=command-kde-console.service
+
+[Path]
+PathExists=/run/command-kde/kde02
+Unit=command-kde-inner.service

@@ -1,0 +1,32 @@
+diff --git a/src/intel/vulkan_hasvk/anv_hsw_logical.hpp b/src/intel/vulkan_hasvk/anv_hsw_logical.hpp
+new file mode 100644
+index 0000000..564e7ad
+--- /dev/null
++++ b/src/intel/vulkan_hasvk/anv_hsw_logical.hpp
+@@ -0,0 +1,26 @@
++// SPDX-License-Identifier: MIT
++#pragma once
++#include <cstddef>
++#include <cstdint>
++
++namespace hsw {
++// Private, synchronous byte stores. Only the provider handles data. The
++// caller need not know descriptor ranges or dispatch geometry.
++struct Logical {
++   using Read = int (*)(void *, uint64_t, void *, size_t);
++   using Write = int (*)(void *, uint64_t, const void *, size_t);
++   void *owner;
++   uint64_t size;
++   Read read;
++   Write write;
++   bool contains(uint64_t offset, uint64_t length) const {
++      return size && size <= INT64_MAX && length && offset < size && length <= size - offset;
++   }
++   bool get(uint64_t offset, void *p, size_t n) const {
++      return owner && read && p && contains(offset,n) && read(owner,offset,p,n)==0;
++   }
++   bool put(uint64_t offset, const void *p, size_t n) const {
++      return owner && write && p && contains(offset,n) && write(owner,offset,p,n)==0;
++   }
++};
++} // namespace hsw

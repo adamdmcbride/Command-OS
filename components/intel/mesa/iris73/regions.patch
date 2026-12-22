@@ -1,0 +1,255 @@
+diff --git a/src/intel/vulkan_hasvk/anv_command_nir.cpp b/src/intel/vulkan_hasvk/anv_command_nir.cpp
+index 8f15f8f..fc2d668 100644
+--- a/src/intel/vulkan_hasvk/anv_command_nir.cpp
++++ b/src/intel/vulkan_hasvk/anv_command_nir.cpp
+@@ -1,4 +1,76 @@
+ #include "nir/nir_builder.h"
++#include "util/u_debug.h"
++#include "anv_hsw_regions.h"
++
++// Keep the binding layout stable for the entire process. A minimum of
++// 16 * 64 MiB covers every valid storage range in the Haswell profile.
++extern "C" unsigned
++anv_hsw_region_bits(void)
++{
++   static const long bits = debug_get_num_option("HASVK_HSW_REGION_BITS", 0);
++   return bits >= 26 && bits <= 30 ? unsigned(bits) : 0;
++}
++
++// Static SSBOs do not otherwise use plane. Store both the region size and
++// index there, so a cached bind map completely describes the emitted views.
++extern "C" bool
++anv_hsw_region_view(uint8_t plane, uint64_t range, uint64_t *offset,
++                    uint64_t *length)
++{
++   const unsigned bits = 25 + (plane >> 5);
++   const unsigned region = plane & 31;
++   if (bits < 26 || bits > 30 || region >= HSW_REGIONS)
++      return false;
++   const uint64_t bytes = uint64_t(1) << bits;
++   const uint64_t base = region * bytes;
++   if (base >= range)
++      return false;
++   *offset = base;
++   *length = MIN2(range - base, bytes);
++   return true;
++}
++
++// Only direct, naturally strided runtime arrays at offset zero. Never
++// discard another index, a byte displacement, or a descriptor reindex.
++extern "C" unsigned
++anv_hsw_region_stride(nir_deref_instr *d, nir_intrinsic_instr *resource)
++{
++   if (d->deref_type != nir_deref_type_array || d->arr.index.ssa->bit_size != 32 ||
++       !glsl_type_is_vector_or_scalar(d->type) || glsl_get_bit_size(d->type) != 32)
++      return 0;
++   auto *field = nir_deref_instr_parent(d);
++   if (!field || field->deref_type != nir_deref_type_struct ||
++       field->strct.index != 0 || !glsl_type_is_unsized_array(field->type))
++      return 0;
++   auto *root = nir_deref_instr_parent(field);
++   if (!root || root->deref_type != nir_deref_type_cast ||
++       glsl_get_struct_field_offset(root->type, 0) != 0)
++      return 0;
++   auto *load = nir_src_as_intrinsic(root->parent);
++   if (!load || load->intrinsic != nir_intrinsic_load_vulkan_descriptor ||
++       load->src[0].ssa != &resource->def || !nir_src_is_const(resource->src[0]) ||
++       nir_src_as_uint(resource->src[0]) != 0)
++      return 0;
++   const unsigned stride = nir_deref_instr_array_stride(d);
++   if (stride < 4 * glsl_get_vector_elements(d->type))
++      return 0;
++   return stride == 4 || stride == 8 || stride == 16 ? stride : 0;
++}
++
++extern "C" nir_def *
++anv_hsw_region_address(nir_builder *b, nir_deref_instr *d, unsigned stride,
++                       unsigned base, unsigned bits)
++{
++   nir_def *index = d->arr.index.ssa;
++   const unsigned scale = util_logbase2(stride);
++   const unsigned low = bits - scale;
++   // Select the region BEFORE scaling the element index to bytes. A byte
++   // shift in a 32-bit register would discard the top two bits at 16 GiB.
++   nir_def *region = nir_ushr_imm(b, index, low);
++   nir_def *bounded = nir_umin(b, region, nir_imm_int(b, HSW_REGIONS));
++   nir_def *local = nir_iand_imm(b, index, (1u << low) - 1);
++   return nir_vec2(b, nir_iadd_imm(b, bounded, base), nir_ishl_imm(b, local, scale));
++}
+ 
+ // Replace a long chain of scalar integer additions by a scaled add.
+ // The transformation is exact modulo 2^32. Never duplicate a live prefix,
+diff --git a/src/intel/vulkan_hasvk/anv_device.c b/src/intel/vulkan_hasvk/anv_device.c
+index f5deabd..898e7b0 100644
+--- a/src/intel/vulkan_hasvk/anv_device.c
++++ b/src/intel/vulkan_hasvk/anv_device.c
+@@ -41,6 +41,7 @@
+ #include "c11/time.h"
+ 
+ #include "anv_private.h"
++#include "anv_hsw_regions.h"
+ #include "vk_common_entrypoints.h"
+ #include "anv_hsw_rt.h"
+ #include "anv_command_check.h"
+@@ -1962,6 +1963,11 @@ anv_physical_device_init_uuids(struct anv_physical_device *device)
+                      sizeof(device->has_a64_buffer_access));
+    _mesa_blake3_update(&blake3_ctx, &device->has_bindless_samplers,
+                      sizeof(device->has_bindless_samplers));
++   if (device->info.platform == INTEL_PLATFORM_HSW) {
++      const unsigned region_bits = anv_hsw_region_bits();
++      if (region_bits)
++         _mesa_blake3_update(&blake3_ctx, &region_bits, sizeof(region_bits));
++   }
+    _mesa_blake3_final(&blake3_ctx, blake3);
+    memcpy(device->pipeline_cache_uuid, blake3, VK_UUID_SIZE);
+ 
+diff --git a/src/intel/vulkan_hasvk/anv_hsw_regions.h b/src/intel/vulkan_hasvk/anv_hsw_regions.h
+new file mode 100644
+index 0000000..2e47a7c
+--- /dev/null
++++ b/src/intel/vulkan_hasvk/anv_hsw_regions.h
+@@ -0,0 +1,22 @@
++/* SPDX-License-Identifier: MIT */
++#pragma once
++#include <stdint.h>
++#include <stdbool.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++/* Each region has a separate surface. The last entry is always null. */
++enum { HSW_REGIONS = 16, HSW_REGION_SLOTS = HSW_REGIONS + 1 };
++unsigned anv_hsw_region_bits(void);
++bool anv_hsw_region_view(uint8_t plane, uint64_t range, uint64_t *offset,
++                         uint64_t *length);
++#ifdef NIR_BUILDER_H
++unsigned anv_hsw_region_stride(nir_deref_instr *deref, nir_intrinsic_instr *resource);
++nir_def *anv_hsw_region_address(nir_builder *b, nir_deref_instr *deref,
++                                unsigned stride, unsigned base, unsigned bits);
++#endif
++#ifdef __cplusplus
++}
++#endif
+diff --git a/src/intel/vulkan_hasvk/anv_nir_apply_pipeline_layout.c b/src/intel/vulkan_hasvk/anv_nir_apply_pipeline_layout.c
+index e51762a..43e70db 100644
+--- a/src/intel/vulkan_hasvk/anv_nir_apply_pipeline_layout.c
++++ b/src/intel/vulkan_hasvk/anv_nir_apply_pipeline_layout.c
+@@ -24,6 +24,7 @@
+ #include "anv_nir.h"
+ #include "anv_command_check.h"
+ #include "nir/nir_builder.h"
++#include "anv_hsw_regions.h"
+ #include "nir/nir_xfb_info.h"
+ #include "compiler/elk/elk_nir.h"
+ #include "util/mesa-blake3.h"
+@@ -657,6 +658,56 @@ build_buffer_addr_for_deref(nir_builder *b, nir_deref_instr *deref,
+    return build_buffer_addr_for_idx_intrin(b, idx_intrin, addr_format, state);
+ }
+ 
++/* Add aliases after the existing binding table. The original surface is
++ * available to unsplit accesses and get_ssbo_size. Reserve the two slots
++ * for arena access even when this instruction does not need them.
++ */
++static nir_def *
++hsw_region_addr(nir_builder *b, nir_intrinsic_instr *op, nir_deref_instr *deref,
++                nir_intrinsic_instr *resource, struct apply_pipeline_layout_state *state)
++{
++   if (state->pdevice->info.platform != INTEL_PLATFORM_HSW ||
++       b->shader->info.stage != MESA_SHADER_COMPUTE ||
++       (op->intrinsic != nir_intrinsic_load_deref &&
++        op->intrinsic != nir_intrinsic_store_deref))
++      return NULL;
++   const unsigned bits = anv_hsw_region_bits();
++   if (!bits)
++      return NULL;
++   const unsigned set = nir_intrinsic_desc_set(resource);
++   const unsigned slot = nir_intrinsic_binding(resource);
++   const struct anv_descriptor_set_binding_layout *layout =
++      &state->layout->set[set].layout->binding[slot];
++   if (layout->type != VK_DESCRIPTOR_TYPE_STORAGE_BUFFER ||
++       layout->array_size != 1 || layout->flags != 0)
++      return NULL;
++   const unsigned stride = anv_hsw_region_stride(deref, resource);
++   if (!stride)
++      return NULL;
++
++   struct anv_pipeline_bind_map *map = state->map;
++   const unsigned tag = (bits - 25) << 5;
++   unsigned base;
++   for (base = 0; base < map->surface_count; base++) {
++      const struct anv_pipeline_binding *entry = &map->surface_to_descriptor[base];
++      if (entry->set == set && entry->index == layout->descriptor_index &&
++          entry->plane == tag)
++         break;
++   }
++   if (base == map->surface_count) {
++      if (base + HSW_REGION_SLOTS + 2 > MAX_BINDING_TABLE_SIZE)
++         return NULL;
++      for (unsigned i = 0; i < HSW_REGION_SLOTS; i++)
++         map->surface_to_descriptor[map->surface_count++] =
++            (struct anv_pipeline_binding) {
++               .set = set, .index = layout->descriptor_index, .plane = tag | i,
++            };
++   }
++   b->cursor = nir_before_instr(&op->instr);
++   nir_intrinsic_set_access(op, nir_intrinsic_access(op) | ACCESS_NON_UNIFORM);
++   return anv_hsw_region_address(b, deref, stride, base, bits);
++}
++
+ static bool
+ try_lower_direct_buffer_intrinsic(nir_builder *b,
+                                   nir_intrinsic_instr *intrin,
+@@ -696,8 +747,10 @@ try_lower_direct_buffer_intrinsic(nir_builder *b,
+          addr_format = nir_address_format_32bit_index_offset;
+    }
+ 
+-   nir_def *addr =
+-      build_buffer_addr_for_deref(b, deref, addr_format, state);
++   nir_def *addr = nir_deref_mode_is(deref, nir_var_mem_ssbo) ?
++      hsw_region_addr(b, intrin, deref, desc, state) : NULL;
++   if (!addr)
++      addr = build_buffer_addr_for_deref(b, deref, addr_format, state);
+ 
+    b->cursor = nir_before_instr(&intrin->instr);
+    nir_lower_explicit_io_instr(b, intrin, addr, addr_format);
+diff --git a/src/intel/vulkan_hasvk/genX_cmd_buffer.c b/src/intel/vulkan_hasvk/genX_cmd_buffer.c
+index f7a7407..b991d29 100644
+--- a/src/intel/vulkan_hasvk/genX_cmd_buffer.c
++++ b/src/intel/vulkan_hasvk/genX_cmd_buffer.c
+@@ -26,6 +26,7 @@
+ 
+ #include "anv_private.h"
+ #include "anv_hsw_bias.h"
++#include "anv_hsw_regions.h"
+ #include "anv_measure.h"
+ #include "vk_format.h"
+ #include "vk_render_pass.h"
+@@ -2523,7 +2524,26 @@ emit_binding_table(struct anv_cmd_buffer *cmd_buffer,
+          }
+          const struct anv_descriptor *desc = &set->descriptors[binding->index];
+ 
+-         if (desc->type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC ||
++         if (desc->type == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER &&
++             binding->plane >= 32) {
++            const struct anv_buffer_view *view = desc->set_buffer_view;
++            uint64_t offset, length;
++            if (!view || !anv_hsw_region_view(binding->plane, view->range,
++                                             &offset, &length)) {
++               surface_state = cmd_buffer->device->null_surface_state;
++            } else {
++               struct anv_address addr = anv_address_add(view->address, offset);
++               surface_state = anv_cmd_buffer_alloc_surface_state(cmd_buffer);
++               if (!surface_state.map)
++                  return VK_ERROR_OUT_OF_DEVICE_MEMORY;
++               anv_fill_buffer_surface_state(cmd_buffer->device, surface_state,
++                  anv_isl_format_for_descriptor_type(cmd_buffer->device,
++                                                     VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
++                  ISL_SWIZZLE_IDENTITY, ISL_SURF_USAGE_STORAGE_BIT, addr, length, 1);
++               if (need_client_mem_relocs)
++                  add_surface_reloc(cmd_buffer, surface_state, addr);
++            }
++         } else if (desc->type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC ||
+              desc->type == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC) {
+             switch (desc->type) {
+             case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC:

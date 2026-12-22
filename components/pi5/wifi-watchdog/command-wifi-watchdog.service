@@ -1,0 +1,12 @@
+[Unit]
+Description=Bring the WiFi back if the Pi's WiFi chip goes silent
+After=NetworkManager.service
+ConditionPathExists=/sys/bus/platform/drivers/sdhci-brcmstb
+
+[Service]
+ExecStart=/usr/local/lib/command-os/command-wifi-watchdog
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

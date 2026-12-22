@@ -1,0 +1,46 @@
+FAN_BEFORE policy=user_space fan=4/4 temp_mC=50150
+battle-fsr1easu-f32 GPU_MS median=180.9093 p10=180.8618 p90=183.4334 min=180.8248 n=50 dispatch=120x68 out=1920x1080 in=1280x720 STATS Compile Strategy=4 Instruction Count=2584 Thread Count=2 Spill Si
+battle-fsr1easu-f16 GPU_MS median=123.8533 p10=123.0326 p90=129.5118 min=122.6172 n=50 dispatch=120x68 out=1920x1080 in=1280x720 STATS Compile Strategy=4 Instruction Count=2160 Thread Count=2 Spill Si
+battle-fsr1rcas-f32 GPU_MS median=31.5143 p10=31.0225 p90=32.5389 min=30.4407 n=50 dispatch=120x68 out=1920x1080 in=1920x1080 STATS Compile Strategy=4 Instruction Count=2584 Thread Count=2 Spill Size=
+battle-fsr1rcas-f16 GPU_MS median=32.9800 p10=30.9565 p90=35.2591 min=30.3904 n=50 dispatch=120x68 out=1920x1080 in=1920x1080 STATS Compile Strategy=4 Instruction Count=2160 Thread Count=2 Spill Size=
+battle-sgsr1-f32 GPU_MS median=32.4728 p10=32.0927 p90=33.0446 min=31.6280 n=50 dispatch=240x135 out=1920x1080 in=1280x720 STATS Compile Strategy=2 Instruction Count=271 Thread Count=2 Spill Size=0 TM
+battle-sgsr1-f16 GPU_MS median=33.2266 p10=32.7825 p90=34.1261 min=32.4576 n=50 dispatch=240x135 out=1920x1080 in=1280x720 STATS Compile Strategy=2 Instruction Count=271 Thread Count=2 Spill Size=0 TM
+battle-sgsr1-mp GPU_MS median=32.6507 p10=32.0910 p90=33.7598 min=31.7621 n=50 dispatch=240x135 out=1920x1080 in=1280x720 STATS Compile Strategy=2 Instruction Count=271 Thread Count=2 Spill Size=0 TMU
+battle-easu-f32 GPU_MS median=97.0477 p10=96.4354 p90=98.2257 min=96.0465 n=50 dispatch=240x135 out=1920x1080 in=1280x720 STATS Compile Strategy=2 Instruction Count=496 Thread Count=2 Spill Size=832 T
+battle-easu-f16 GPU_MS median=63.1157 p10=62.3007 p90=64.7490 min=61.9275 n=50 dispatch=240x135 out=1920x1080 in=1280x720 STATS Compile Strategy=2 Instruction Count=424 Thread Count=2 Spill Size=0 TMU
+battle-easu-mp GPU_MS median=97.6952 p10=96.3212 p90=100.7879 min=95.9507 n=50 dispatch=240x135 out=1920x1080 in=1280x720 STATS Compile Strategy=2 Instruction Count=496 Thread Count=2 Spill Size=832 T
+battle-rcas-f32 GPU_MS median=36.1981 p10=35.4492 p90=39.0110 min=35.1954 n=50 dispatch=240x135 out=1920x1080 in=1920x1080 STATS Compile Strategy=0 Instruction Count=152 Thread Count=4 Spill Size=0 TM
+battle-rcas-f16 GPU_MS median=38.9150 p10=36.3935 p90=44.9819 min=35.1010 n=50 dispatch=240x135 out=1920x1080 in=1920x1080 STATS Compile Strategy=0 Instruction Count=146 Thread Count=4 Spill Size=0 TM
+battle-rcas-mp GPU_MS median=39.5511 p10=36.5065 p90=48.6833 min=35.9476 n=50 dispatch=240x135 out=1920x1080 in=1920x1080 STATS Compile Strategy=0 Instruction Count=152 Thread Count=4 Spill Size=0 TMU
+FAN_DURING policy=user_space fan=4/4 temp_mC=52350
+units-fsr1easu-f32 GPU_MS median=183.1943 p10=181.5894 p90=188.2037 min=181.1127 n=50 dispatch=120x68 out=1920x1080 in=1280x720 STATS Compile Strategy=4 Instruction Count=2584 Thread Count=2 Spill Siz
+units-fsr1easu-f16 GPU_MS median=124.1879 p10=123.1461 p90=126.4614 min=122.7350 n=50 dispatch=120x68 out=1920x1080 in=1280x720 STATS Compile Strategy=4 Instruction Count=2160 Thread Count=2 Spill Siz
+units-fsr1rcas-f32 GPU_MS median=31.1503 p10=30.8302 p90=32.8470 min=30.5228 n=50 dispatch=120x68 out=1920x1080 in=1920x1080 STATS Compile Strategy=4 Instruction Count=2584 Thread Count=2 Spill Size=7
+units-fsr1rcas-f16 GPU_MS median=32.7615 p10=31.7113 p90=35.9348 min=30.7020 n=50 dispatch=120x68 out=1920x1080 in=1920x1080 STATS Compile Strategy=4 Instruction Count=2160 Thread Count=2 Spill Size=2
+units-sgsr1-f32 GPU_MS median=27.5969 p10=27.3597 p90=28.2394 min=26.8140 n=50 dispatch=240x135 out=1920x1080 in=1280x720 STATS Compile Strategy=2 Instruction Count=271 Thread Count=2 Spill Size=0 TMU
+units-sgsr1-f16 GPU_MS median=27.6820 p10=27.5071 p90=28.4570 min=27.4075 n=50 dispatch=240x135 out=1920x1080 in=1280x720 STATS Compile Strategy=2 Instruction Count=271 Thread Count=2 Spill Size=0 TMU
+units-sgsr1-mp GPU_MS median=27.4536 p10=26.9887 p90=28.0224 min=26.8017 n=50 dispatch=240x135 out=1920x1080 in=1280x720 STATS Compile Strategy=2 Instruction Count=271 Thread Count=2 Spill Size=0 TMU 
+units-easu-f32 GPU_MS median=98.5060 p10=97.5863 p90=101.2266 min=96.7529 n=50 dispatch=240x135 out=1920x1080 in=1280x720 STATS Compile Strategy=2 Instruction Count=496 Thread Count=2 Spill Size=832 T
+units-easu-f16 GPU_MS median=62.8047 p10=61.8350 p90=67.4644 min=61.7798 n=50 dispatch=240x135 out=1920x1080 in=1280x720 STATS Compile Strategy=2 Instruction Count=424 Thread Count=2 Spill Size=0 TMU 
+units-easu-mp GPU_MS median=97.4025 p10=96.7974 p90=98.5333 min=96.5633 n=50 dispatch=240x135 out=1920x1080 in=1280x720 STATS Compile Strategy=2 Instruction Count=496 Thread Count=2 Spill Size=832 TMU
+units-rcas-f32 GPU_MS median=37.0772 p10=36.6382 p90=38.8278 min=36.3620 n=50 dispatch=240x135 out=1920x1080 in=1920x1080 STATS Compile Strategy=0 Instruction Count=152 Thread Count=4 Spill Size=0 TMU
+units-rcas-f16 GPU_MS median=35.7743 p10=34.9372 p90=36.6665 min=34.7319 n=50 dispatch=240x135 out=1920x1080 in=1920x1080 STATS Compile Strategy=0 Instruction Count=146 Thread Count=4 Spill Size=0 TMU
+units-rcas-mp GPU_MS median=36.5544 p10=36.0131 p90=37.4505 min=35.6362 n=50 dispatch=240x135 out=1920x1080 in=1920x1080 STATS Compile Strategy=0 Instruction Count=152 Thread Count=4 Spill Size=0 TMU 
+FAN_DURING policy=user_space fan=4/4 temp_mC=51800
+battle-easu-f16 CMP max=16.560 mean=0.0362 psnr=69.56 px_over1=814 px_over2=343 bytes_differ=240490/6220800 max_byte=16 worst=204,1036
+battle-fsr1easu-f16 CMP max=19.050 mean=0.0457 psnr=65.57 px_over1=7848 px_over2=1787 bytes_differ=297922/6220800 max_byte=19 worst=1407,31
+battle-fsr1rcas-f16 CMP max=0.623 mean=0.0437 psnr=70.94 px_over1=0 px_over2=0 bytes_differ=270862/6220800 max_byte=1 worst=955,433
+battle-rcas-f16 CMP max=0.249 mean=0.0286 psnr=73.96 px_over1=0 px_over2=0 bytes_differ=122170/6220800 max_byte=1 worst=1148,20
+battle-sgsr1-f16 CMP max=0.685 mean=0.0029 psnr=84.06 px_over1=0 px_over2=0 bytes_differ=18195/6220800 max_byte=1 worst=1783,37
+units-easu-f16 CMP max=1.992 mean=0.0249 psnr=70.85 px_over1=3 px_over2=0 bytes_differ=151794/6220800 max_byte=2 worst=953,375
+units-fsr1easu-f16 CMP max=11.735 mean=0.0817 psnr=58.20 px_over1=36755 px_over2=10199 bytes_differ=412650/6220800 max_byte=12 worst=1143,350
+units-fsr1rcas-f16 CMP max=0.623 mean=0.1091 psnr=66.37 px_over1=0 px_over2=0 bytes_differ=4258035/6220800 max_byte=1 worst=1418,181
+units-rcas-f16 CMP max=0.374 mean=0.1020 psnr=67.04 px_over1=0 px_over2=0 bytes_differ=140232/6220800 max_byte=1 worst=1672,400
+units-sgsr1-f16 CMP max=1.619 mean=0.0040 psnr=79.44 px_over1=2 px_over2=0 bytes_differ=25422/6220800 max_byte=1 worst=1435,678
+battle-easu-mp CMP max=0.000 mean=0.0000 psnr=inf px_over1=0 px_over2=0 bytes_differ=0/6220800 max_byte=0 worst=0,0
+battle-rcas-mp CMP max=0.000 mean=0.0000 psnr=inf px_over1=0 px_over2=0 bytes_differ=0/6220800 max_byte=0 worst=0,0
+battle-sgsr1-mp CMP max=0.000 mean=0.0000 psnr=inf px_over1=0 px_over2=0 bytes_differ=0/6220800 max_byte=0 worst=0,0
+units-easu-mp CMP max=0.000 mean=0.0000 psnr=inf px_over1=0 px_over2=0 bytes_differ=0/6220800 max_byte=0 worst=0,0
+units-rcas-mp CMP max=0.000 mean=0.0000 psnr=inf px_over1=0 px_over2=0 bytes_differ=0/6220800 max_byte=0 worst=0,0
+units-sgsr1-mp CMP max=0.000 mean=0.0000 psnr=inf px_over1=0 px_over2=0 bytes_differ=0/6220800 max_byte=0 worst=0,0
+FAN_AFTER policy=user_space fan=4/4 temp_mC=53450

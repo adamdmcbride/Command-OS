@@ -1,0 +1,723 @@
+diff --git a/src/compiler/nir/nir.c b/src/compiler/nir/nir.c
+index 31eff07..b074b0d 100644
+--- a/src/compiler/nir/nir.c
++++ b/src/compiler/nir/nir.c
+@@ -2583,6 +2583,10 @@ nir_intrinsic_from_system_value(gl_system_value val)
+       return nir_intrinsic_load_ray_object_to_world;
+    case SYSTEM_VALUE_RAY_WORLD_TO_OBJECT:
+       return nir_intrinsic_load_ray_world_to_object;
++   case SYSTEM_VALUE_RAY_HIT_IS_SPHERE:
++      return nir_intrinsic_load_ray_hit_is_sphere;
++   case SYSTEM_VALUE_RAY_HIT_IS_LSS:
++      return nir_intrinsic_load_ray_hit_is_lss;
+    case SYSTEM_VALUE_RAY_HIT_KIND:
+       return nir_intrinsic_load_ray_hit_kind;
+    case SYSTEM_VALUE_RAY_FLAGS:
+@@ -2794,6 +2798,10 @@ nir_system_value_from_intrinsic(nir_intrinsic_op intrin)
+       return SYSTEM_VALUE_RAY_OBJECT_TO_WORLD;
+    case nir_intrinsic_load_ray_world_to_object:
+       return SYSTEM_VALUE_RAY_WORLD_TO_OBJECT;
++   case nir_intrinsic_load_ray_hit_is_sphere:
++      return SYSTEM_VALUE_RAY_HIT_IS_SPHERE;
++   case nir_intrinsic_load_ray_hit_is_lss:
++      return SYSTEM_VALUE_RAY_HIT_IS_LSS;
+    case nir_intrinsic_load_ray_hit_kind:
+       return SYSTEM_VALUE_RAY_HIT_KIND;
+    case nir_intrinsic_load_ray_flags:
+diff --git a/src/compiler/nir/nir.h b/src/compiler/nir/nir.h
+index c089208..530d533 100644
+--- a/src/compiler/nir/nir.h
++++ b/src/compiler/nir/nir.h
+@@ -256,7 +256,9 @@ typedef enum {
+    nir_ray_query_value_flags,
+    nir_ray_query_value_world_ray_direction,
+    nir_ray_query_value_world_ray_origin,
+-   nir_ray_query_value_intersection_triangle_vertex_positions
++   nir_ray_query_value_intersection_triangle_vertex_positions,
++   nir_ray_query_value_intersection_is_sphere,
++   nir_ray_query_value_intersection_is_lss
+ } nir_ray_query_value;
+ 
+ /**
+diff --git a/src/compiler/nir/nir_divergence_analysis.c b/src/compiler/nir/nir_divergence_analysis.c
+index e780081..1c8ba42 100644
+--- a/src/compiler/nir/nir_divergence_analysis.c
++++ b/src/compiler/nir/nir_divergence_analysis.c
+@@ -1152,6 +1152,8 @@ visit_intrinsic(nir_intrinsic_instr *instr, struct divergence_state *state)
+    case nir_intrinsic_load_ray_object_to_world:
+    case nir_intrinsic_load_ray_world_to_object:
+    case nir_intrinsic_load_ray_hit_kind:
++   case nir_intrinsic_load_ray_hit_is_sphere:
++   case nir_intrinsic_load_ray_hit_is_lss:
+    case nir_intrinsic_load_ray_flags:
+    case nir_intrinsic_load_cull_mask:
+    case nir_intrinsic_emit_vertex_nv:
+diff --git a/src/compiler/nir/nir_gather_info.c b/src/compiler/nir/nir_gather_info.c
+index 982929f..fbddcd2 100644
+--- a/src/compiler/nir/nir_gather_info.c
++++ b/src/compiler/nir/nir_gather_info.c
+@@ -789,6 +789,8 @@ gather_intrinsic_info(nir_intrinsic_instr *instr, nir_shader *shader)
+    case nir_intrinsic_load_ray_object_to_world:
+    case nir_intrinsic_load_ray_world_to_object:
+    case nir_intrinsic_load_ray_hit_kind:
++   case nir_intrinsic_load_ray_hit_is_sphere:
++   case nir_intrinsic_load_ray_hit_is_lss:
+    case nir_intrinsic_load_ray_flags:
+    case nir_intrinsic_load_ray_geometry_index:
+    case nir_intrinsic_load_ray_instance_custom_index:
+diff --git a/src/compiler/nir/nir_intrinsics.py b/src/compiler/nir/nir_intrinsics.py
+index 844e56f..4eb6697 100644
+--- a/src/compiler/nir/nir_intrinsics.py
++++ b/src/compiler/nir/nir_intrinsics.py
+@@ -1152,6 +1152,8 @@ system_value("ray_t_max", 1)
+ system_value("ray_object_to_world", 3, indices=[COLUMN])
+ system_value("ray_world_to_object", 3, indices=[COLUMN])
+ system_value("ray_hit_kind", 1)
++system_value("ray_hit_is_sphere", 1, bit_sizes=[1])
++system_value("ray_hit_is_lss", 1, bit_sizes=[1])
+ system_value("ray_flags", 1)
+ system_value("ray_geometry_index", 1)
+ system_value("ray_instance_custom_index", 1)
+diff --git a/src/compiler/shader_enums.c b/src/compiler/shader_enums.c
+index 6856716..3ec6b09 100644
+--- a/src/compiler/shader_enums.c
++++ b/src/compiler/shader_enums.c
+@@ -438,6 +438,8 @@ gl_system_value_name(gl_system_value sysval)
+      ENUM(SYSTEM_VALUE_RAY_OBJECT_TO_WORLD),
+      ENUM(SYSTEM_VALUE_RAY_WORLD_TO_OBJECT),
+      ENUM(SYSTEM_VALUE_RAY_HIT_KIND),
++     ENUM(SYSTEM_VALUE_RAY_HIT_IS_SPHERE),
++     ENUM(SYSTEM_VALUE_RAY_HIT_IS_LSS),
+      ENUM(SYSTEM_VALUE_RAY_FLAGS),
+      ENUM(SYSTEM_VALUE_RAY_GEOMETRY_INDEX),
+      ENUM(SYSTEM_VALUE_CULL_MASK),
+diff --git a/src/compiler/shader_enums.h b/src/compiler/shader_enums.h
+index 5bd7826..6bbbdb3 100644
+--- a/src/compiler/shader_enums.h
++++ b/src/compiler/shader_enums.h
+@@ -975,6 +975,8 @@ typedef enum
+    SYSTEM_VALUE_COLOR0_AMD,
+    SYSTEM_VALUE_COLOR1_AMD,
+ 
++   SYSTEM_VALUE_RAY_HIT_IS_SPHERE,
++   SYSTEM_VALUE_RAY_HIT_IS_LSS,
+    SYSTEM_VALUE_MAX             /**< Number of values */
+ } gl_system_value;
+ 
+diff --git a/src/compiler/spirv/spirv_to_nir.c b/src/compiler/spirv/spirv_to_nir.c
+index beb708f..abd40e8 100644
+--- a/src/compiler/spirv/spirv_to_nir.c
++++ b/src/compiler/spirv/spirv_to_nir.c
+@@ -149,6 +149,8 @@ static const struct spirv_capabilities implemented_capabilities = {
+    /* EXT and KHR share capability 5381. The two-state flag travels
+     * through the ordinary ray flags to the driver traversal. */
+    .RayTracingOpacityMicromapKHR = true,
++   .RayTracingSpheresGeometryNV = true,
++   .RayTracingLinearSweptSpheresGeometryNV = true,
+    .RayTracingOpacityMicromapExecutionModeKHR = true,
+    .RayTracingPositionFetchKHR = true,
+    .RayTraversalPrimitiveCullingKHR = true,
+@@ -6183,6 +6185,10 @@ spirv_to_nir_type_ray_query_intrinsic(struct vtn_builder *b,
+       CASE(RayFlagsKHR,                                           flags,                                  glsl_uint_type());
+       CASE(WorldRayDirectionKHR,                                  world_ray_direction,                    glsl_vec_type(3));
+       CASE(WorldRayOriginKHR,                                     world_ray_origin,                       glsl_vec_type(3));
++   case SpvOpRayQueryIsSphereHitNV:
++      return (struct ray_query_value) { .nir_value = nir_ray_query_value_intersection_is_sphere, .glsl_type = glsl_bool_type() };
++   case SpvOpRayQueryIsLSSHitNV:
++      return (struct ray_query_value) { .nir_value = nir_ray_query_value_intersection_is_lss, .glsl_type = glsl_bool_type() };
+       CASE(IntersectionTypeKHR,                                   intersection_type,                      glsl_uint_type());
+       CASE(IntersectionTKHR,                                      intersection_t,                         glsl_floatN_t_type(32));
+       CASE(IntersectionInstanceCustomIndexKHR,                    intersection_instance_custom_index,     glsl_int_type());
+@@ -6282,6 +6288,8 @@ vtn_handle_ray_query_intrinsic(struct vtn_builder *b, SpvOp opcode,
+ 
+    case SpvOpRayQueryGetIntersectionTKHR:
+    case SpvOpRayQueryGetIntersectionTypeKHR:
++   case SpvOpRayQueryIsSphereHitNV:
++   case SpvOpRayQueryIsLSSHitNV:
+    case SpvOpRayQueryGetIntersectionInstanceCustomIndexKHR:
+    case SpvOpRayQueryGetIntersectionInstanceIdKHR:
+    case SpvOpRayQueryGetIntersectionInstanceShaderBindingTableRecordOffsetKHR:
+@@ -6843,6 +6851,8 @@ vtn_handle_body_instruction(struct vtn_builder *b, SpvOp opcode,
+    case SpvOpRayQueryConfirmIntersectionKHR:
+    case SpvOpRayQueryProceedKHR:
+    case SpvOpRayQueryGetIntersectionTypeKHR:
++   case SpvOpRayQueryIsSphereHitNV:
++   case SpvOpRayQueryIsLSSHitNV:
+    case SpvOpRayQueryGetRayTMinKHR:
+    case SpvOpRayQueryGetRayFlagsKHR:
+    case SpvOpRayQueryGetIntersectionTKHR:
+diff --git a/src/compiler/spirv/vtn_variables.c b/src/compiler/spirv/vtn_variables.c
+index 22f7f28..92b22c6 100644
+--- a/src/compiler/spirv/vtn_variables.c
++++ b/src/compiler/spirv/vtn_variables.c
+@@ -1234,6 +1234,14 @@ vtn_get_builtin_location(struct vtn_builder *b,
+       *location = SYSTEM_VALUE_RAY_INSTANCE_CUSTOM_INDEX;
+       set_mode_system_value(b, mode);
+       break;
++   case SpvBuiltInHitIsSphereNV:
++      *location = SYSTEM_VALUE_RAY_HIT_IS_SPHERE;
++      set_mode_system_value(b, mode);
++      break;
++   case SpvBuiltInHitIsLSSNV:
++      *location = SYSTEM_VALUE_RAY_HIT_IS_LSS;
++      set_mode_system_value(b, mode);
++      break;
+    case SpvBuiltInHitKindKHR:
+       *location = SYSTEM_VALUE_RAY_HIT_KIND;
+       set_mode_system_value(b, mode);
+diff --git a/src/intel/vulkan_hasvk/anv_device.c b/src/intel/vulkan_hasvk/anv_device.c
+index 510947e..f5deabd 100644
+--- a/src/intel/vulkan_hasvk/anv_device.c
++++ b/src/intel/vulkan_hasvk/anv_device.c
+@@ -241,6 +241,10 @@ get_device_extensions(const struct anv_physical_device *device,
+       .KHR_ray_query                         = device->info.platform == INTEL_PLATFORM_HSW,
+       /* Command HasVK: opt-in (HASVK_RT_PIPELINE=1) until it passes on the Iris */
+       .KHR_ray_tracing_pipeline              = hsw_rt_pipeline,
++      /* Applications can request the pre-promotion name for the Haswell
++       * descriptor indexing path. Individual feature bits remain gated. */
++      .EXT_descriptor_indexing = hsw_rt_pipeline && debug_get_bool_option("HASVK_SWEEP", false),
++      .NV_ray_tracing_linear_swept_spheres = hsw_rt_pipeline && debug_get_bool_option("HASVK_SWEEP", false),
+       .EXT_opacity_micromap = hsw_rt_pipeline && debug_get_bool_option("HASVK_OPACITY_MAPS", false),
+       .KHR_device_address_commands = hsw_rt_pipeline && debug_get_bool_option("HASVK_ADDRESS_COMMANDS", false),
+       .EXT_shader_stencil_export = device->info.platform == INTEL_PLATFORM_HSW &&
+@@ -542,7 +546,7 @@ get_features(const struct anv_physical_device *pdevice,
+       .shaderSubgroupRotate                = pdevice->info.platform == INTEL_PLATFORM_HSW,
+       .shaderSubgroupRotateClustered       = pdevice->info.platform == INTEL_PLATFORM_HSW,
+ 
+-      .descriptorIndexing                                 = false,
++      .descriptorIndexing = pdevice->vk.supported_extensions.EXT_descriptor_indexing,
+       .shaderInputAttachmentArrayDynamicIndexing          = pdevice->info.platform == INTEL_PLATFORM_HSW,
+       .shaderUniformTexelBufferArrayDynamicIndexing       = pdevice->info.platform == INTEL_PLATFORM_HSW,
+       .shaderStorageTexelBufferArrayDynamicIndexing       = pdevice->info.platform == INTEL_PLATFORM_HSW,
+@@ -592,6 +596,8 @@ get_features(const struct anv_physical_device *pdevice,
+        */
+       .accelerationStructure = pdevice->info.platform == INTEL_PLATFORM_HSW,
+       .accelerationStructureCaptureReplay = false,
++      .linearSweptSpheres = pdevice->vk.supported_extensions.NV_ray_tracing_linear_swept_spheres,
++      .spheres = pdevice->vk.supported_extensions.NV_ray_tracing_linear_swept_spheres,
+       .micromapEXT = pdevice->vk.supported_extensions.EXT_opacity_micromap,
+       .deviceAddressCommands = pdevice->vk.supported_extensions.KHR_device_address_commands,
+       .descriptorHeap = pdevice->vk.supported_extensions.EXT_descriptor_heap,
+@@ -1531,8 +1537,10 @@ get_properties(const struct anv_physical_device *pdevice,
+       props->maxInstanceCount = (1 << 24) - 1;
+       props->maxPrimitiveCount = (1 << 29) - 1;
+       if (pdevice->vk.supported_extensions.EXT_opacity_micromap) {
+-         props->maxOpacity2StateSubdivisionLevel = 8;
+-         props->maxOpacity4StateSubdivisionLevel = 8;
++         const uint32_t map_limit = debug_get_bool_option("HASVK_STREAM_MAPS", false) ? 15 :
++                                    debug_get_bool_option("HASVK_DEEP_MAPS", false) ? 12 : 8;
++         props->maxOpacity2StateSubdivisionLevel = map_limit;
++         props->maxOpacity4StateSubdivisionLevel = map_limit;
+          if (pdevice->vk.supported_extensions.KHR_opacity_micromap) {
+             props->maxOpacityLossy4StateSubdivisionLevel = 12;
+             props->maxMicromapTriangles = (1 << 24) - 1;
+diff --git a/src/intel/vulkan_hasvk/anv_hsw_micromap.hpp b/src/intel/vulkan_hasvk/anv_hsw_micromap.hpp
+index cb4ba5d..67b350c 100644
+--- a/src/intel/vulkan_hasvk/anv_hsw_micromap.hpp
++++ b/src/intel/vulkan_hasvk/anv_hsw_micromap.hpp
+@@ -16,7 +16,7 @@ struct hsw_map_layout {
+    template<class Info> explicit hsw_map_layout(const Info &info) {
+       for (unsigned i = 0; i < info.usageCountsCount; i++) {
+          const auto &u = info.pUsageCounts ? info.pUsageCounts[i] : *info.ppUsageCounts[i];
+-         if (u.subdivisionLevel > 12 || (u.format != 1 && u.format != 2) ||
++         if (u.subdivisionLevel > 15 || (u.format != 1 && u.format != 2) ||
+              u.count > UINT32_MAX - count) {
+             count = stride = 0;
+             return;
+@@ -90,8 +90,11 @@ dispatch_map(VkCommandBuffer cb, const hasvk_fill_args &a)
+       return;
+    }
+    d->dispatch_table.CmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
+-   d->dispatch_table.CmdPushConstants(cb, layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(a), &a);
+-   d->dispatch_table.CmdDispatch(cb, MIN2(a.count, 1024u), 1, 1);
++   /* Split deep single-record maps among multiple workgroups. */
++   auto split = a;
++   split.pad = MIN2(MAX2(1u, 1024u / a.count), MAX2(1u, DIV_ROUND_UP(a.value, 4096)));
++   d->dispatch_table.CmdPushConstants(cb, layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(split), &split);
++   d->dispatch_table.CmdDispatch(cb, MIN2(a.count, 1024u) * split.pad, 1, 1);
+ }
+ 
+ extern "C" VKAPI_ATTR void VKAPI_CALL
+diff --git a/src/intel/vulkan_hasvk/anv_hsw_rt_as.cpp b/src/intel/vulkan_hasvk/anv_hsw_rt_as.cpp
+index 0c97057..0d7f6bc 100644
+--- a/src/intel/vulkan_hasvk/anv_hsw_rt_as.cpp
++++ b/src/intel/vulkan_hasvk/anv_hsw_rt_as.cpp
+@@ -366,6 +366,7 @@ build_args(void)
+ #include "anv_hsw_address.hpp"
+ #include "anv_hsw_heap.hpp"
+ #include "anv_hsw_micromap.hpp"
++#include "anv_hsw_sweep.hpp"
+ 
+ extern "C" VKAPI_ATTR void VKAPI_CALL
+ anv_CmdBuildAccelerationStructuresKHR(VkCommandBuffer commandBuffer, uint32_t infoCount,
+@@ -380,12 +381,17 @@ anv_CmdBuildAccelerationStructuresKHR(VkCommandBuffer commandBuffer, uint32_t in
+    struct vk_acceleration_structure_build_args args = build_args();
+    bool has_maps = false;
+    for (uint32_t i = 0; i < infoCount; i++)
+-      has_maps |= pInfos[i].type == VK_ACCELERATION_STRUCTURE_TYPE_OPACITY_MICROMAP_KHR;
++      has_maps |= sweep_geometry(pInfos[i]) || pInfos[i].type == VK_ACCELERATION_STRUCTURE_TYPE_OPACITY_MICROMAP_KHR;
+    if (has_maps) {
+       compute_barrier(commandBuffer);
+       for (uint32_t i = 0; i < infoCount; i++) {
+          if (pInfos[i].type == VK_ACCELERATION_STRUCTURE_TYPE_OPACITY_MICROMAP_KHR)
+             build_map_as(commandBuffer, pInfos[i]);
++         else if (sweep_geometry(pInfos[i])) {
++            VkResult r = build_sweep(commandBuffer, pInfos[i], ppBuildRangeInfos[i], &args);
++            if (r != VK_SUCCESS)
++               vk_command_buffer_set_error(cmd, r);
++         }
+          else
+             vk_cmd_build_acceleration_structures(commandBuffer, device, &rt_dev(device)->meta,
+                                                  1, pInfos + i, ppBuildRangeInfos + i, &args);
+@@ -479,6 +485,10 @@ anv_GetAccelerationStructureBuildSizesKHR(VkDevice device, VkAccelerationStructu
+       pSizeInfo->updateScratchSize = 256;
+       return;
+    }
++   if (sweep_geometry(*pBuildInfo)) {
++      sweep_size(device, buildType, *pBuildInfo, pMaxPrimitiveCounts, pSizeInfo, &args);
++      return;
++   }
+    vk_get_as_build_sizes(device, buildType, pBuildInfo, pMaxPrimitiveCounts, pSizeInfo, &args);
+    for (unsigned i = 0; i < pBuildInfo->geometryCount; i++) {
+       if (khr_opacity_data(*pBuildInfo, i))
+diff --git a/src/intel/vulkan_hasvk/anv_hsw_rt_pipeline.cpp b/src/intel/vulkan_hasvk/anv_hsw_rt_pipeline.cpp
+index 5e78f76..cce40f4 100644
+--- a/src/intel/vulkan_hasvk/anv_hsw_rt_pipeline.cpp
++++ b/src/intel/vulkan_hasvk/anv_hsw_rt_pipeline.cpp
+@@ -302,6 +302,8 @@ move_rt_sysvals(nir_builder *b, nir_intrinsic_instr *instr, void *data)
+    case nir_intrinsic_load_primitive_id:
+    case nir_intrinsic_load_ray_geometry_index:
+    case nir_intrinsic_load_instance_id:
++   case nir_intrinsic_load_ray_hit_is_sphere:
++   case nir_intrinsic_load_ray_hit_is_lss:
+    case nir_intrinsic_load_ray_hit_kind:
+    case nir_intrinsic_load_ray_world_to_object:
+    case nir_intrinsic_load_ray_object_to_world:
+@@ -566,6 +568,12 @@ lower_body_instr(nir_builder *b, nir_instr *instr, void *data)
+    case nir_intrinsic_load_ray_flags:
+       def = nir_load_var(b, s->flags);
+       break;
++   case nir_intrinsic_load_ray_hit_is_sphere:
++      def = nir_test_mask(b, nir_load_var(b, s->geometry_id_and_flags), 1u << 28);
++      break;
++   case nir_intrinsic_load_ray_hit_is_lss:
++      def = nir_test_mask(b, nir_load_var(b, s->geometry_id_and_flags), 1u << 29);
++      break;
+    case nir_intrinsic_load_ray_hit_kind:
+       def = nir_load_var(b, s->hit_kind);
+       break;
+diff --git a/src/intel/vulkan_hasvk/anv_hsw_rt_query.cpp b/src/intel/vulkan_hasvk/anv_hsw_rt_query.cpp
+index 2321cc6..deb47bd 100644
+--- a/src/intel/vulkan_hasvk/anv_hsw_rt_query.cpp
++++ b/src/intel/vulkan_hasvk/anv_hsw_rt_query.cpp
+@@ -511,12 +511,14 @@ hrt_build_triangle_case(nir_builder *b, const struct hrt_ray_traversal_args *arg
+    nir_pop_if(b, NULL);
+ }
+ 
++#include "anv_hsw_sweep_nir.hpp"
++
+ static void
+ hrt_build_aabb_case(nir_builder *b, const struct hrt_ray_traversal_args *args,
+                            const struct hrt_ray_flags *ray_flags, nir_def *node_addr,
+                            nir_def **node_data)
+ {
+-   if (!args->aabb_cb)
++   if (!args->aabb_cb && !args->triangle_cb)
+       return;
+ 
+    struct hrt_leaf_intersection intersection;
+@@ -530,6 +532,15 @@ hrt_build_aabb_case(nir_builder *b, const struct hrt_ray_traversal_args *args,
+ 
+    nir_def *not_cull =
+       nir_bcsel(b, intersection.opaque, ray_flags->no_cull_opaque, ray_flags->no_cull_no_opaque);
++   if (debug_get_bool_option("HASVK_SWEEP", false) && args->triangle_cb) {
++      nir_def *swept = nir_test_mask(b, intersection.geometry_id_and_flags, 3u << 28);
++      nir_push_if(b, nir_iand(b, swept, not_cull));
++      hrt_sweep(b, args, ray_flags, intersection, node_data);
++      nir_pop_if(b, NULL);
++      not_cull = nir_iand(b, not_cull, nir_inot(b, swept));
++   }
++   if (!args->aabb_cb)
++      return;
+    not_cull = nir_iand(b, not_cull, ray_flags->no_skip_aabbs);
+    nir_push_if(b, not_cull);
+    {
+@@ -1103,6 +1114,11 @@ lower_rq_load(nir_builder *b, nir_def *index, nir_intrinsic_instr *instr,
+       return rq_load_var(b, index, intersection->primitive_id);
+    case nir_ray_query_value_intersection_t:
+       return rq_load_var(b, index, intersection->t);
++   case nir_ray_query_value_intersection_is_sphere:
++   case nir_ray_query_value_intersection_is_lss: {
++      uint32_t bit = value == nir_ray_query_value_intersection_is_sphere ? 28 : 29;
++      return nir_test_mask(b, rq_load_var(b, index, intersection->geometry_id_and_flags), 1u << bit);
++   }
+    case nir_ray_query_value_intersection_type: {
+       nir_def *intersection_type = rq_load_var(b, index, intersection->intersection_type);
+       if (!committed)
+diff --git a/src/intel/vulkan_hasvk/anv_hsw_sweep.hpp b/src/intel/vulkan_hasvk/anv_hsw_sweep.hpp
+new file mode 100644
+index 0000000..46ae348
+--- /dev/null
++++ b/src/intel/vulkan_hasvk/anv_hsw_sweep.hpp
+@@ -0,0 +1,157 @@
++/* SPDX-License-Identifier: MIT
++ * Build bounds in a temporary prefix of device scratch. The common LBVH
++ * builder sees ordinary AABBs. Keep the two float4 endpoints inside the
++ * BLAS, addressed relative to each leaf so copies are self-contained.
++ */
++static bool
++sweep_geometry(const VkAccelerationStructureBuildGeometryInfoKHR &info)
++{
++   auto t = vk_get_as_geometry_type(&info);
++   return t == VK_GEOMETRY_TYPE_LINEAR_SWEPT_SPHERES_NV || t == VK_GEOMETRY_TYPE_SPHERES_NV;
++}
++
++static VkAccelerationStructureGeometryKHR
++sweep_box(VkDeviceAddress va)
++{
++   VkAccelerationStructureGeometryKHR g = {};
++   g.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR;
++   g.geometryType = VK_GEOMETRY_TYPE_AABBS_KHR;
++   g.geometry.aabbs.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_AABBS_DATA_KHR;
++   g.geometry.aabbs.data.deviceAddress = va;
++   g.geometry.aabbs.stride = 24;
++   return g;
++}
++
++static void
++sweep_size(VkDevice dev, VkAccelerationStructureBuildTypeKHR type,
++           VkAccelerationStructureBuildGeometryInfoKHR info, const uint32_t *counts,
++           VkAccelerationStructureBuildSizesInfoKHR *size,
++           const vk_acceleration_structure_build_args *args)
++{
++   uint64_t n = 0;
++   for (unsigned i = 0; i < info.geometryCount; i++)
++      n += counts[i];
++   if (n > UINT32_MAX / 160) {
++      size->accelerationStructureSize = size->buildScratchSize = size->updateScratchSize = 0;
++      return;
++   }
++   auto box = sweep_box(0);
++   uint32_t work = n;
++   info.geometryCount = 1;
++   info.pGeometries = &box;
++   info.ppGeometries = nullptr;
++   vk_get_as_build_sizes(dev, type, &info, &work, size, args);
++   size->accelerationStructureSize += n * 48;
++   size->buildScratchSize += align64(24 * n, 256);
++   size->updateScratchSize += align64(24 * n, 256);
++}
++
++template<typename T>
++static bool
++sweep_inputs(hasvk_fill_args &a, const T *data, const VkAccelerationStructureBuildRangeInfoKHR &range)
++{
++   if (!data || range.primitiveOffset || range.firstVertex || range.transformOffset ||
++       (data->vertexFormat != VK_FORMAT_R16G16B16_SFLOAT &&
++        data->vertexFormat != VK_FORMAT_R16G16_SFLOAT &&
++        data->vertexFormat != VK_FORMAT_R32G32_SFLOAT &&
++        data->vertexFormat != VK_FORMAT_R32G32B32_SFLOAT &&
++        data->vertexFormat != VK_FORMAT_R16G16B16A16_SFLOAT &&
++        data->vertexFormat != VK_FORMAT_R32G32B32A32_SFLOAT) ||
++       (data->radiusFormat != VK_FORMAT_R16_SFLOAT && data->radiusFormat != VK_FORMAT_R32_SFLOAT) ||
++       !data->vertexData.deviceAddress || !data->radiusData.deviceAddress ||
++       data->vertexStride > UINT32_MAX || data->radiusStride > UINT32_MAX ||
++       data->indexStride > UINT32_MAX)
++      return false;
++   store_va(a.data + 2, data->vertexData.deviceAddress);
++   store_va(a.data + 4, data->radiusData.deviceAddress);
++   store_va(a.data + 6, data->indexData.deviceAddress);
++   a.data[8] = data->vertexStride;
++   a.data[9] = data->radiusStride;
++   a.data[10] = data->indexStride;
++   a.data[16] = data->vertexFormat == VK_FORMAT_R16G16_SFLOAT ||
++                data->vertexFormat == VK_FORMAT_R32G32_SFLOAT;
++   a.data[11] = data->vertexFormat == VK_FORMAT_R16G16B16_SFLOAT ||
++                data->vertexFormat == VK_FORMAT_R16G16_SFLOAT ||
++                data->vertexFormat == VK_FORMAT_R16G16B16A16_SFLOAT ? 2 : 4;
++   a.data[12] = data->radiusFormat == VK_FORMAT_R16_SFLOAT ? 2 : 4;
++   switch (data->indexType) {
++   case VK_INDEX_TYPE_NONE_KHR: return true;
++   case VK_INDEX_TYPE_UINT16: a.data[13] = 2; break;
++   case VK_INDEX_TYPE_UINT32: a.data[13] = 4; break;
++   default: return false;
++   }
++   return data->indexData.deviceAddress != 0;
++}
++
++static VkResult
++build_sweep(VkCommandBuffer cb, VkAccelerationStructureBuildGeometryInfoKHR info,
++            const VkAccelerationStructureBuildRangeInfoKHR *ranges,
++            const vk_acceleration_structure_build_args *args)
++{
++   auto *device = cmd_device(cb);
++   VK_FROM_HANDLE(vk_acceleration_structure, dst, info.dstAccelerationStructure);
++   uint64_t n = 0;
++   for (unsigned i = 0; i < info.geometryCount; i++)
++      n += ranges[i].primitiveCount;
++   if (n > UINT32_MAX / 160 || info.mode != VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR)
++      return VK_ERROR_FEATURE_NOT_PRESENT;
++   const auto layout = get_layout(VK_GEOMETRY_TYPE_AABBS_KHR, n);
++   const auto base = vk_acceleration_structure_get_va(dst);
++   const uint64_t size = layout.size + n * 48;
++   if (size > dst->size)
++      return VK_ERROR_OUT_OF_DEVICE_MEMORY;
++
++   auto *boxes = static_cast<VkAccelerationStructureGeometryKHR *>(
++      calloc(info.geometryCount, sizeof(VkAccelerationStructureGeometryKHR)));
++   if (!boxes)
++      return VK_ERROR_OUT_OF_HOST_MEMORY;
++   uint32_t first = 0;
++   for (unsigned i = 0; i < info.geometryCount; first += ranges[i++].primitiveCount) {
++      auto &g = info.pGeometries ? info.pGeometries[i] : *info.ppGeometries[i];
++      boxes[i] = sweep_box(info.scratchData.deviceAddress + uint64_t(first) * 24);
++      boxes[i].flags = g.flags;
++      hasvk_fill_args a = {};
++      a.mode = 5;
++      a.addr = boxes[i].geometry.aabbs.data.deviceAddress;
++      a.count = ranges[i].primitiveCount;
++      if (!a.count)
++         continue;
++      store_va(a.data, base + layout.size + uint64_t(first) * 48);
++      bool ok = false;
++      if (g.geometryType == VK_GEOMETRY_TYPE_SPHERES_NV) {
++         auto *d = vk_find_struct_const(g.pNext, ACCELERATION_STRUCTURE_GEOMETRY_SPHERES_DATA_NV);
++         ok = sweep_inputs(a, d, ranges[i]);
++         a.value = 1u << 28;
++      } else if (g.geometryType == VK_GEOMETRY_TYPE_LINEAR_SWEPT_SPHERES_NV) {
++         auto *d = vk_find_struct_const(g.pNext, ACCELERATION_STRUCTURE_GEOMETRY_LINEAR_SWEPT_SPHERES_DATA_NV);
++         ok = sweep_inputs(a, d, ranges[i]);
++         if (ok) {
++            a.data[14] = d->indexingMode == VK_RAY_TRACING_LSS_INDEXING_MODE_SUCCESSIVE_NV;
++            a.data[15] = d->endCapsMode == VK_RAY_TRACING_LSS_PRIMITIVE_END_CAPS_MODE_CHAINED_NV;
++         }
++         a.value = 1u << 29;
++      }
++      if (!ok) {
++         free(boxes);
++         return VK_ERROR_FEATURE_NOT_PRESENT;
++      }
++      dispatch_map(cb, a);
++   }
++   compute_barrier(cb);
++   info.scratchData.deviceAddress += align64(n * 24, 256);
++   info.pGeometries = boxes;
++   info.ppGeometries = nullptr;
++   vk_cmd_build_acceleration_structures(cb, device, &rt_dev(device)->meta, 1, &info, &ranges, args);
++   free(boxes);
++   compute_barrier(cb);
++   hasvk_fill_args link = {};
++   link.mode = 6;
++   link.addr = base + layout.leaf_nodes_offset;
++   link.count = n;
++   store_va(link.data, base + layout.size);
++   dispatch_map(cb, link);
++   uint32_t sizes[2] = {uint32_t(size), uint32_t(size + sizeof(vk_accel_struct_serialization_header))};
++   cmd_write_dwords(cb, base + offsetof(hasvk_bvh_header, compacted_size), 2, sizes, 0);
++   compute_barrier(cb);
++   return VK_SUCCESS;
++}
+diff --git a/src/intel/vulkan_hasvk/anv_hsw_sweep_nir.hpp b/src/intel/vulkan_hasvk/anv_hsw_sweep_nir.hpp
+new file mode 100644
+index 0000000..53ab8ff
+--- /dev/null
++++ b/src/intel/vulkan_hasvk/anv_hsw_sweep_nir.hpp
+@@ -0,0 +1,83 @@
++/* SPDX-License-Identifier: MIT
++ * For a sweep of A + u E with radius r + u dr, minimize
++ * |O + t D - A - u E|^2 - (r + u dr)^2 over 0 <= u <= 1.
++ * A minimum in the interior gives the conical wall. At the ends
++ * keep only the exposed parts of the spherical caps.
++ */
++static void
++hrt_sweep(nir_builder *b, const hrt_ray_traversal_args *args,
++          const hrt_ray_flags *flags, hrt_leaf_intersection leaf, nir_def **words)
++{
++   auto *offset = hrt_load_node_data(b, leaf.node_addr, words, 0);
++   auto *caps = hrt_load_node_data(b, leaf.node_addr, words, 4);
++   auto *addr = nir_iadd(b, leaf.node_addr, nir_u2u64(b, offset));
++   auto *a = nir_load_global(b, 4, 32, addr);
++   auto *z = nir_load_global(b, 4, 32, nir_iadd_imm(b, addr, 16));
++   auto *e = nir_fsub(b, nir_channels(b, z, 7), nir_channels(b, a, 7));
++   auto *o = nir_fsub(b, nir_load_deref(b, args->vars.origin), nir_channels(b, a, 7));
++   auto *d = nir_load_deref(b, args->vars.dir);
++   auto *r = nir_channel(b, a, 3);
++   auto *dr = nir_fsub(b, nir_channel(b, z, 3), r);
++   auto mul = [b](nir_def *x, nir_def *y) { return nir_fmul(b, x, y); };
++   auto sub = [b](nir_def *x, nir_def *y) { return nir_fsub(b, x, y); };
++   auto add = [b](nir_def *x, nir_def *y) { return nir_fadd(b, x, y); };
++   auto dot = [b](nir_def *x, nir_def *y) { return nir_fdot3(b, x, y); };
++   auto both = [b](nir_def *x, nir_def *y) { return nir_iand(b, x, y); };
++   auto *ball = nir_test_mask(b, leaf.geometry_id_and_flags, 1u << 28);
++   auto *den = sub(dot(e, e), mul(dr, dr));
++   auto *p = add(dot(o, e), mul(r, dr));
++   auto *v = dot(d, e);
++   auto *dd = dot(d, d);
++   auto *od = dot(o, d);
++   auto *oo = sub(dot(o, o), mul(r, r));
++   auto *zero = nir_imm_float(b, 0);
++   auto *one = nir_imm_float(b, 1);
++   auto *wall = nir_flt(b, zero, den);
++   auto *inv = nir_frcp(b, nir_bcsel(b, wall, den, one));
++   auto *limit = nir_load_deref(b, args->vars.tmax);
++   nir_def *best = limit, *u = zero, *entering = nir_imm_true(b);
++   auto roots = [&](nir_def *aa, nir_def *bb, nir_def *cc, int part) {
++      auto *det = sub(mul(bb, bb), mul(aa, cc));
++      auto *rad = nir_fsqrt(b, nir_fmax(b, det, zero));
++      auto *ok = nir_fge(b, det, zero);
++      auto *linear = nir_feq(b, aa, zero);
++      auto *divisor = nir_bcsel(b, linear, add(bb, bb), aa);
++      ok = both(ok, nir_fneu(b, divisor, zero));
++      for (unsigned side = 0; side < 2; ++side) {
++         auto *num = sub(side ? rad : nir_fneg(b, rad), bb);
++         auto *t = nir_fdiv(b, nir_bcsel(b, linear, nir_fneg(b, cc), num), divisor);
++         auto *at = add(p, mul(v, t));
++         nir_def *accept;
++         if (part == 0) {
++            accept = both(wall, both(nir_fge(b, at, zero), nir_fge(b, den, at)));
++         } else {
++            bool start = part < 0;
++            auto *exposed = start ? nir_fge(b, zero, at) : nir_fge(b, at, den);
++            auto *larger = start ? nir_fge(b, zero, dr) : nir_flt(b, zero, dr);
++            accept = both(nir_test_mask(b, caps, start ? 1 : 2),
++                          nir_bcsel(b, wall, exposed, larger));
++            if (start)
++               accept = nir_ior(b, ball, accept);
++         }
++         auto *valid = both(both(accept, ok), both(nir_fge(b, t, args->tmin), nir_flt(b, t, best)));
++         auto *where = part == 0 ? mul(at, inv) : part < 0 ? zero : one;
++         u = nir_bcsel(b, valid, where, u);
++         entering = nir_bcsel(b, valid, nir_flt(b, add(mul(aa, t), bb), zero), entering);
++         best = nir_bcsel(b, valid, t, best);
++      }
++   };
++   roots(sub(dd, mul(mul(v, v), inv)), sub(od, mul(mul(v, p), inv)),
++         sub(oo, mul(mul(p, p), inv)), 0);
++   roots(dd, od, oo, -1);
++   roots(dd, sub(od, v), add(sub(oo, add(p, p)), den), 1);
++   nir_push_if(b, nir_flt(b, best, limit));
++   {
++      hrt_triangle_intersection hit = {};
++      hit.base = leaf;
++      hit.t = best;
++      hit.barycentrics = nir_vec2(b, u, zero);
++      hit.frontface = entering;
++      args->triangle_cb(b, &hit, args, flags);
++   }
++   nir_pop_if(b, NULL);
++}
+diff --git a/src/intel/vulkan_hasvk/bvh/fill.comp b/src/intel/vulkan_hasvk/bvh/fill.comp
+index 7bf3d92..999b0e3 100644
+--- a/src/intel/vulkan_hasvk/bvh/fill.comp
++++ b/src/intel/vulkan_hasvk/bvh/fill.comp
+@@ -59,7 +59,7 @@ build_map(uint i, uint lane)
+       store_word(dst, 0, meta);
+    }
+    uint n = min(args.value - 4, payload_bytes(meta));
+-   for (uint off = 4 * lane; off < n; off += 256) {
++   for (uint off = 4 * lane; off < n; off += 256 * args.pad) {
+       uint word = 0;
+       for (uint k = 0; k < 4 && off + k < n; ++k)
+          word |= uint(DEREF(INDEX(uint8_t, data, off + k))) << (8 * k);
+@@ -103,7 +103,7 @@ attach_map(uint i, uint lane)
+       }
+       uint meta = read_word(src, 0);
+       uint end = min(args.value, min(stride, 4 + payload_bytes(meta)));
+-      for (uint k = lane; k * 4 < end; k += 64)
++      for (uint k = lane; k * 4 < end; k += 64 * args.pad)
+          store_word(dst, k, read_word(src, k));
+    }
+    if (lane == 0)
+@@ -111,13 +111,88 @@ attach_map(uint i, uint lane)
+ }
+ 
+ 
++// sweep payload
++float
++sweep_float(uint64_t ptr, uint width)
++{
++   if (width == 2)
++      return unpackHalf2x16(uint(DEREF(INDEX(uint16_t, ptr, 0)))).x;
++   return uintBitsToFloat(read_word(ptr, 0));
++}
++
++uint
++sweep_index(uint i)
++{
++   uint64_t ptr = address(6) + uint64_t(i) * args.data[10];
++   if (args.data[13] == 4)
++      return read_word(ptr, 0);
++   if (args.data[13] == 2)
++      return uint(DEREF(INDEX(uint16_t, ptr, 0)));
++   return i;
++}
++
++vec4
++sweep_endpoint(uint i)
++{
++   uint64_t p = address(2) + uint64_t(i) * args.data[8];
++   uint64_t r = address(4) + uint64_t(i) * args.data[9];
++   uint w = args.data[11];
++   return vec4(sweep_float(p, w), sweep_float(p + w, w),
++               args.data[16] != 0 ? 0.0 : sweep_float(p + 2 * w, w), sweep_float(r, args.data[12]));
++}
++
+ void
+-main(void)
++build_sweep(uint i)
+ {
++   uint64_t pair = address(0) + uint64_t(i) * 48;
++   if (args.mode == 6) {
++      /* The internal node retains the bounds. The leaf itself stores
++       * a relative reference and the cap bits in their place. */
++      uint64_t leaf = args.addr + uint64_t(i) * HASVK_BVH_AABB_SIZE;
++      store_word(leaf, 0, uint(pair - leaf));
++      store_word(leaf, 1, read_word(pair, 9));
++      store_word(leaf, 7, read_word(leaf, 7) | read_word(pair, 8));
++      return;
++   }
++   bool ball = args.value == (1u << 28);
++   bool successive = args.data[14] != 0;
++   uint j = (ball || successive) ? i : 2 * i;
++   uint k = sweep_index(j);
++   uint l = ball ? k : (successive ? k + 1 : sweep_index(j + 1));
++   vec4 a = sweep_endpoint(k);
++   vec4 b = sweep_endpoint(l);
++   vec3 lo = min(a.xyz - a.w, b.xyz - b.w);
++   vec3 hi = max(a.xyz + a.w, b.xyz + b.w);
++   for (uint c = 0; c < 3; ++c) {
++      store_word(args.addr, i * 6 + c, floatBitsToUint(lo[c]));
++      store_word(args.addr, i * 6 + 3 + c, floatBitsToUint(hi[c]));
++   }
++   for (uint c = 0; c < 4; ++c) {
++      store_word(pair, c, floatBitsToUint(a[c]));
++      store_word(pair, 4 + c, floatBitsToUint(b[c]));
++   }
++   uint caps = args.data[15] != 0 ? 3 : 0;
++   if (successive && i != 0 && sweep_index(i - 1) + 1 == k)
++      caps &= 2u;
++   store_word(pair, 8, args.value);
++   store_word(pair, 9, caps);
++   store_word(pair, 10, 0);
++   store_word(pair, 11, 0);
++}
++
++void main(void)
++{
++   if (args.mode >= 5) {
++      for (uint i = gl_GlobalInvocationID.x; i < args.count; i += 64 * gl_NumWorkGroups.x)
++         build_sweep(i);
++      return;
++   }
+    if (args.mode >= 2) {
+-      for (uint i = gl_WorkGroupID.x; i < args.count; i += gl_NumWorkGroups.x) {
+-         if (args.mode == 2) build_map(i, gl_LocalInvocationIndex);
+-         else attach_map(i, gl_LocalInvocationIndex);
++      uint lane = gl_LocalInvocationIndex + 64 * (gl_WorkGroupID.x % args.pad);
++      uint step = gl_NumWorkGroups.x / args.pad;
++      for (uint i = gl_WorkGroupID.x / args.pad; i < args.count; i += step) {
++         if (args.mode == 2) build_map(i, lane);
++         else attach_map(i, lane);
+       }
+       return;
+    }

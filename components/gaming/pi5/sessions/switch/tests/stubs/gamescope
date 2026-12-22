@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Stands in for Gamescope: ok, fail (exits at once) or noready (never reports ready).
+echo $$ >>"$FAKE/procs"
+echo "gamescope $*" >>"$FAKE/calls"
+[[ ${FAKE_GAMESCOPE:-ok} != fail ]] || exit 1
+while [[ $1 != -- ]]; do
+    if [[ $1 == -R ]]; then shift; report=$1; fi
+    shift
+done
+shift
+echo $$ >"$FAKE/gamescope.pid"
+export GAMESCOPE_WAYLAND_DISPLAY=gamescope-1 DISPLAY=:9
+exec "$FAKE_GAMESCOPE_SERVER" "${report:?}" "${FAKE_GAMESCOPE:-ok}" "$@"

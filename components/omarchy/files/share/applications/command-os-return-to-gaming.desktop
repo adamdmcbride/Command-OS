@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Steam Big Picture
+Comment=Open Steam's controller interface on this desktop
+TryExec=/mnt/command-host/command-os-session
+Exec=/mnt/command-host/command-os-session switch gaming
+Icon=/mnt/command-host/steam.png
+Categories=Game;
+Keywords=Valve;Gamepad;Gaming;Controller;
+Terminal=false

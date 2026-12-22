@@ -1,0 +1,346 @@
+--- a/external/vulkancts/modules/vulkan/ray_query/vktRayQueryOpacityMicromapTests.cpp
++++ b/external/vulkancts/modules/vulkan/ray_query/vktRayQueryOpacityMicromapTests.cpp
+@@ -120,4 +120,14 @@
+ DE_STATIC_ASSERT(kWorkGroupCount *kLocalSize == kNumThreadsAtOnce);
+ 
++/* Keep the original dispatch width and the complete set of rays. Each
++ * compute submission sees a contiguous window of the two storage buffers.
++ * Counts are powers of two, including the doubled mixed-geometry cases.
++ */
++static uint32_t rayBatchSize(ShaderSourceType stage, uint32_t count)
++{
++    constexpr uint32_t capacity = 1u << 20;
++    return stage == SST_COMPUTE_SHADER && count > capacity ? capacity : count;
++}
++
+ class OpacityMicromapCase : public TestCase
+ {
+@@ -298,5 +308,5 @@
+     std::ostringstream mainLoop;
+     mainLoop
+-        << "  while (index < " << numRays << ") {\n"
++        << "  while (index < " << rayBatchSize(m_params.shaderSourceType, numRays) << ") {\n"
+         << "    const uint  cullMask  = 0xFF;\n"
+         << "    const vec3  origin    = origins.values[index].xyz;\n"
+@@ -1019,6 +1029,9 @@
+         numRays *= 2u;
+ 
++    const uint32_t batch = rayBatchSize(m_params.shaderSourceType, numRays);
++    DE_ASSERT(batch && numRays % batch == 0u);
++
+     // SSBO buffer for origins.
+-    const auto originsBufferSize = static_cast<VkDeviceSize>(sizeof(tcu::Vec4) * numRays);
++    const auto originsBufferSize = static_cast<VkDeviceSize>(sizeof(tcu::Vec4) * batch);
+     auto originsBufferInfo       = makeBufferCreateInfo(originsBufferSize, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+     if (m_params.useMaintenance5)
+@@ -1034,106 +1047,112 @@
+     std::vector<tcu::Vec4> origins;
+     std::vector<uint32_t> expectedOutputModes;
+-    origins.reserve(numRays);
+-    expectedOutputModes.reserve(numRays);
++    origins.reserve(batch);
++    expectedOutputModes.reserve(batch);
+ 
+     const auto micromapDataOffset = (m_params.nonZeroBase ? verifyTriangleMicromapBytes : 0u);
+ 
+-    // Fill in vector of expected outputs
+-    for (uint32_t index = 0; index < numRays; index++)
+-    {
+-        uint32_t state =
+-            m_params.testFlagMask & (TEST_FLAG_BIT_FORCE_OPAQUE_INSTANCE | TEST_FLAG_BIT_FORCE_OPAQUE_RAY_FLAG) ?
+-                VK_OPACITY_MICROMAP_SPECIAL_INDEX_FULLY_OPAQUE_EXT :
+-                VK_OPACITY_MICROMAP_SPECIAL_INDEX_FULLY_UNKNOWN_OPAQUE_EXT;
++    // Storage buffer for output modes
++    const auto outputModesBufferSize = static_cast<VkDeviceSize>(sizeof(uint32_t) * batch);
++    const auto outputModesBufferInfo = makeBufferCreateInfo(outputModesBufferSize, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
++    BufferWithMemory outputModesBuffer(vkd, device, alloc, outputModesBufferInfo, MemoryRequirement::HostVisible);
++    auto &outputModesBufferAlloc = outputModesBuffer.getAllocation();
++    void *outputModesBufferData  = outputModesBufferAlloc.getHostPtr();
+ 
+-        if (!(m_params.testFlagMask & TEST_FLAG_BIT_DISABLE_OPACITY_MICROMAP_INSTANCE))
+-        {
+-            if (m_params.useSpecialIndex)
++    const auto prepareBatch = [&](uint32_t base)
++    {
++        origins.clear();
++        expectedOutputModes.clear();
++        // Fill in vector of expected outputs
++        for (uint32_t index = base; index < base + batch; index++)
++        {
++            uint32_t state =
++                m_params.testFlagMask & (TEST_FLAG_BIT_FORCE_OPAQUE_INSTANCE | TEST_FLAG_BIT_FORCE_OPAQUE_RAY_FLAG) ?
++                    VK_OPACITY_MICROMAP_SPECIAL_INDEX_FULLY_OPAQUE_EXT :
++                    VK_OPACITY_MICROMAP_SPECIAL_INDEX_FULLY_UNKNOWN_OPAQUE_EXT;
++
++            if (!(m_params.testFlagMask & TEST_FLAG_BIT_DISABLE_OPACITY_MICROMAP_INSTANCE))
+             {
+-                state = verifyMode;
+-            }
+-            else
+-            {
+-                if (verifyMode == 2)
++                if (m_params.useSpecialIndex)
+                 {
+-                    uint8_t byte = opacityMicromapData[(index % numSubtriangles) / 8 + micromapDataOffset];
+-                    state        = (byte >> ((index % numSubtriangles) % 8)) & 0x1;
++                    state = verifyMode;
+                 }
+                 else
+                 {
+-                    DE_ASSERT(verifyMode == 4);
+-                    uint8_t byte = opacityMicromapData[(index % numSubtriangles) / 4 + micromapDataOffset];
+-                    state        = (byte >> 2 * ((index % numSubtriangles) % 4)) & 0x3;
+-                }
+-                // Process in SPECIAL_INDEX number space
+-                state = ~state;
+-            }
+-
+-            if (m_params.testFlagMask & (TEST_FLAG_BIT_FORCE_2_STATE_INSTANCE | TEST_FLAG_BIT_FORCE_2_STATE_RAY_FLAG))
++                    if (verifyMode == 2)
++                    {
++                        uint8_t byte = opacityMicromapData[(index % numSubtriangles) / 8 + micromapDataOffset];
++                        state        = (byte >> ((index % numSubtriangles) % 8)) & 0x1;
++                    }
++                    else
++                    {
++                        DE_ASSERT(verifyMode == 4);
++                        uint8_t byte = opacityMicromapData[(index % numSubtriangles) / 4 + micromapDataOffset];
++                        state        = (byte >> 2 * ((index % numSubtriangles) % 4)) & 0x3;
++                    }
++                    // Process in SPECIAL_INDEX number space
++                    state = ~state;
++                }
++
++                if (m_params.testFlagMask & (TEST_FLAG_BIT_FORCE_2_STATE_INSTANCE | TEST_FLAG_BIT_FORCE_2_STATE_RAY_FLAG))
++                {
++                    if (state == uint32_t(VK_OPACITY_MICROMAP_SPECIAL_INDEX_FULLY_UNKNOWN_TRANSPARENT_EXT))
++                        state = uint32_t(VK_OPACITY_MICROMAP_SPECIAL_INDEX_FULLY_TRANSPARENT_EXT);
++                    if (state == uint32_t(VK_OPACITY_MICROMAP_SPECIAL_INDEX_FULLY_UNKNOWN_OPAQUE_EXT))
++                        state = uint32_t(VK_OPACITY_MICROMAP_SPECIAL_INDEX_FULLY_OPAQUE_EXT);
++                }
++            }
++
++            if (state != uint32_t(VK_OPACITY_MICROMAP_SPECIAL_INDEX_FULLY_TRANSPARENT_EXT))
+             {
+-                if (state == uint32_t(VK_OPACITY_MICROMAP_SPECIAL_INDEX_FULLY_UNKNOWN_TRANSPARENT_EXT))
+-                    state = uint32_t(VK_OPACITY_MICROMAP_SPECIAL_INDEX_FULLY_TRANSPARENT_EXT);
+-                if (state == uint32_t(VK_OPACITY_MICROMAP_SPECIAL_INDEX_FULLY_UNKNOWN_OPAQUE_EXT))
++                if (m_params.testFlagMask & (TEST_FLAG_BIT_FORCE_OPAQUE_INSTANCE | TEST_FLAG_BIT_FORCE_OPAQUE_RAY_FLAG))
++                {
+                     state = uint32_t(VK_OPACITY_MICROMAP_SPECIAL_INDEX_FULLY_OPAQUE_EXT);
++                }
++                else if (state != uint32_t(VK_OPACITY_MICROMAP_SPECIAL_INDEX_FULLY_OPAQUE_EXT))
++                {
++                    state = uint32_t(VK_OPACITY_MICROMAP_SPECIAL_INDEX_FULLY_UNKNOWN_OPAQUE_EXT);
++                }
+             }
+-        }
+ 
+-        if (state != uint32_t(VK_OPACITY_MICROMAP_SPECIAL_INDEX_FULLY_TRANSPARENT_EXT))
+-        {
+-            if (m_params.testFlagMask & (TEST_FLAG_BIT_FORCE_OPAQUE_INSTANCE | TEST_FLAG_BIT_FORCE_OPAQUE_RAY_FLAG))
++            if (state == uint32_t(VK_OPACITY_MICROMAP_SPECIAL_INDEX_FULLY_TRANSPARENT_EXT))
+             {
+-                state = uint32_t(VK_OPACITY_MICROMAP_SPECIAL_INDEX_FULLY_OPAQUE_EXT);
++                expectedOutputModes.push_back(0);
+             }
+-            else if (state != uint32_t(VK_OPACITY_MICROMAP_SPECIAL_INDEX_FULLY_OPAQUE_EXT))
++            else if (state == uint32_t(VK_OPACITY_MICROMAP_SPECIAL_INDEX_FULLY_UNKNOWN_OPAQUE_EXT))
+             {
+-                state = uint32_t(VK_OPACITY_MICROMAP_SPECIAL_INDEX_FULLY_UNKNOWN_OPAQUE_EXT);
++                expectedOutputModes.push_back(1);
+             }
++            else if (state == uint32_t(VK_OPACITY_MICROMAP_SPECIAL_INDEX_FULLY_OPAQUE_EXT))
++            {
++                expectedOutputModes.push_back(2);
++            }
++            else
++            {
++                DE_ASSERT(false);
++            }
+         }
+ 
+-        if (state == uint32_t(VK_OPACITY_MICROMAP_SPECIAL_INDEX_FULLY_TRANSPARENT_EXT))
++        for (uint32_t index = base; index < base + batch; index++)
+         {
+-            expectedOutputModes.push_back(0);
+-        }
+-        else if (state == uint32_t(VK_OPACITY_MICROMAP_SPECIAL_INDEX_FULLY_UNKNOWN_OPAQUE_EXT))
+-        {
+-            expectedOutputModes.push_back(1);
+-        }
+-        else if (state == uint32_t(VK_OPACITY_MICROMAP_SPECIAL_INDEX_FULLY_OPAQUE_EXT))
+-        {
+-            expectedOutputModes.push_back(2);
+-        }
+-        else
+-        {
+-            DE_ASSERT(false);
+-        }
+-    }
+-
+-    for (uint32_t index = 0; index < numRays; index++)
+-    {
+-        if (index < numSubtriangles)
+-        {
+-            tcu::Vec2 centroid = calcSubtriangleCentroid(index, m_params.subdivisionLevel);
+-            origins.push_back(tcu::Vec4(centroid.x(), centroid.y(), 1.0, 0.0));
++            if (index < numSubtriangles)
++            {
++                tcu::Vec2 centroid = calcSubtriangleCentroid(index, m_params.subdivisionLevel);
++                origins.push_back(tcu::Vec4(centroid.x(), centroid.y(), 1.0, 0.0));
++            }
++            else
++            {
++                tcu::Vec2 centroid = calcSubtriangleCentroid((index % numSubtriangles), m_params.subdivisionLevel);
++                origins.push_back(tcu::Vec4(centroid.x() * -1.0f, centroid.y() * -1.0f, 1.0, 0.0));
++            }
+         }
+-        else
+-        {
+-            tcu::Vec2 centroid = calcSubtriangleCentroid((index % numSubtriangles), m_params.subdivisionLevel);
+-            origins.push_back(tcu::Vec4(centroid.x() * -1.0f, centroid.y() * -1.0f, 1.0, 0.0));
+-        }
+-    }
+ 
+-    const auto originsBufferSizeSz = static_cast<size_t>(originsBufferSize);
+-    deMemcpy(originsBufferData, origins.data(), originsBufferSizeSz);
+-    flushAlloc(vkd, device, originsBufferAlloc);
++        const auto originsBufferSizeSz = static_cast<size_t>(originsBufferSize);
++        deMemcpy(originsBufferData, origins.data(), originsBufferSizeSz);
++        flushAlloc(vkd, device, originsBufferAlloc);
++        deMemset(outputModesBufferData, 0xFF, static_cast<size_t>(outputModesBufferSize));
++        flushAlloc(vkd, device, outputModesBufferAlloc);
++    };
++    prepareBatch(0u);
+ 
+-    // Storage buffer for output modes
+-    const auto outputModesBufferSize = static_cast<VkDeviceSize>(sizeof(uint32_t) * numRays);
+-    const auto outputModesBufferInfo = makeBufferCreateInfo(outputModesBufferSize, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+-    BufferWithMemory outputModesBuffer(vkd, device, alloc, outputModesBufferInfo, MemoryRequirement::HostVisible);
+-    auto &outputModesBufferAlloc = outputModesBuffer.getAllocation();
+-    void *outputModesBufferData  = outputModesBufferAlloc.getHostPtr();
+-    deMemset(outputModesBufferData, 0xFF, static_cast<size_t>(outputModesBufferSize));
+-    flushAlloc(vkd, device, outputModesBufferAlloc);
+-
+     // Descriptor set layout.
+     DescriptorSetLayoutBuilder dsLayoutBuilder;
+@@ -1193,4 +1212,12 @@
+     };
+ 
++    const auto dispatchCompute = [&]()
++    {
++        vkd.cmdBindPipeline(cmdBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline.get());
++        vkd.cmdBindDescriptorSets(cmdBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, pipelineLayout.get(), 0u, 1u,
++                                  &descriptorSet.get(), 0u, nullptr);
++        vkd.cmdDispatch(cmdBuffer, kWorkGroupCount, 1u, 1u);
++    };
++
+     if (m_params.shaderSourceType == SST_VERTEX_SHADER)
+     {
+@@ -1279,36 +1306,16 @@
+         pipeline = createComputePipeline(vkd, device, VK_NULL_HANDLE, &pipelineInfo);
+ 
+-        // Dispatch work with ray queries.
+-        vkd.cmdBindPipeline(cmdBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline.get());
+-        vkd.cmdBindDescriptorSets(cmdBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, pipelineLayout.get(), 0u, 1u,
+-                                  &descriptorSet.get(), 0u, nullptr);
+-        vkd.cmdDispatch(cmdBuffer, kWorkGroupCount, 1u, 1u);
++        dispatchCompute();
+     }
+ 
+-    // Barrier for the output buffer.
+-    const auto bufferBarrier = makeMemoryBarrier(VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT);
+-    vkd.cmdPipelineBarrier(cmdBuffer, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0u, 1u,
+-                           &bufferBarrier, 0u, nullptr, 0u, nullptr);
+-
+-    endCommandBuffer(vkd, cmdBuffer);
+-    submitCommandsAndWait(vkd, device, queue, cmdBuffer);
+-
+-    if (micromap != VK_NULL_HANDLE)
+-        vkd.destroyMicromapEXT(device, micromap, nullptr);
+-    if (origMicromap != VK_NULL_HANDLE)
+-        vkd.destroyMicromapEXT(device, origMicromap, nullptr);
+-    if (updatedMicromap != VK_NULL_HANDLE)
+-        vkd.destroyMicromapEXT(device, updatedMicromap, nullptr);
+-
+     // Verify results.
+     std::vector<uint32_t> outputData(expectedOutputModes.size());
+     const auto outputModesBufferSizeSz = static_cast<size_t>(outputModesBufferSize);
+ 
+-    invalidateAlloc(vkd, device, outputModesBufferAlloc);
+-    DE_ASSERT(de::dataSize(outputData) == outputModesBufferSizeSz);
+-    deMemcpy(outputData.data(), outputModesBufferData, outputModesBufferSizeSz);
+-
+     bool fail = false;
+     auto &log = m_context.getTestContext().getLog();
++    uint64_t checked = 0;
++    uint64_t counts[3] = {};
++    uint64_t wrong = 0;
+ 
+     const auto logValues = [&](uint32_t ref, uint32_t res, size_t idx)
+@@ -1319,16 +1326,58 @@
+     };
+ 
+-    for (size_t i = 0; i < outputData.size(); ++i)
++
++    for (uint32_t base = 0; base < numRays; base += batch)
+     {
+-        const auto &outVal      = outputData[i];
+-        const auto &expectedVal = expectedOutputModes[i];
++        if (base != 0u)
++        {
++            VK_CHECK(vkd.resetCommandPool(device, cmdPool.get(), 0u));
++            prepareBatch(base);
++            beginCommandBuffer(vkd, cmdBuffer);
++            dispatchCompute();
++        }
++        // Barrier for the output buffer.
++        const auto bufferBarrier = makeMemoryBarrier(VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT);
++        vkd.cmdPipelineBarrier(cmdBuffer, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0u, 1u,
++                               &bufferBarrier, 0u, nullptr, 0u, nullptr);
+ 
+-        if (outVal != expectedVal)
++        endCommandBuffer(vkd, cmdBuffer);
++        submitCommandsAndWait(vkd, device, queue, cmdBuffer);
++        invalidateAlloc(vkd, device, outputModesBufferAlloc);
++        DE_ASSERT(de::dataSize(outputData) == outputModesBufferSizeSz);
++        deMemcpy(outputData.data(), outputModesBufferData, outputModesBufferSizeSz);
++        for (size_t i = 0; i < outputData.size(); ++i)
+         {
+-            logValues(expectedVal, outVal, i);
+-            fail = true;
++            const auto &outVal      = outputData[i];
++            const auto &expectedVal = expectedOutputModes[i];
++
++            if (outVal < 3u)
++                counts[outVal]++;
++            ++checked;
++            if (outVal != expectedVal)
++            {
++                if (wrong++ < 16)
++                    logValues(expectedVal, outVal, base + i);
++                fail = true;
++            }
+         }
+     }
++
++    if (micromap != VK_NULL_HANDLE)
++        vkd.destroyMicromapEXT(device, micromap, nullptr);
++    if (origMicromap != VK_NULL_HANDLE)
++        vkd.destroyMicromapEXT(device, origMicromap, nullptr);
++    if (updatedMicromap != VK_NULL_HANDLE)
++        vkd.destroyMicromapEXT(device, updatedMicromap, nullptr);
+ 
++    if (checked != numRays)
++        TCU_FAIL("Incomplete ray traversal");
++    std::ostringstream report;
++    report << "Bounded replay seed=" << m_params.seed << " flags=" << m_params.testFlagMask
++           << " level=" << m_params.subdivisionLevel << " total=" << checked
++           << " batch=" << batch << " dispatches=" << numRays / batch
++           << " miss=" << counts[0] << " candidate=" << counts[1] << " opaque=" << counts[2]
++           << " mismatches=" << wrong;
++    log << tcu::TestLog::Message << report.str() << tcu::TestLog::EndMessage;
++
+     if (fail)
+         TCU_FAIL("Unexpected values found in output buffer; check log for details --");

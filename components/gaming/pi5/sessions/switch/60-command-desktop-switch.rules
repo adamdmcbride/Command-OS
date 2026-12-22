@@ -1,0 +1,11 @@
+// The desktop account may switch the screen between KDE Plasma, Omarchy and
+// Gaming Mode, and return from Gaming Mode. Nothing else.
+polkit.addRule(function(action, subject) {
+    var units = ["kde", "omarchy", "gaming", "play", "back"].map(function(i) {
+        return "command-desktop-switch@" + i + ".service";
+    });
+    if (action.id == "org.freedesktop.systemd1.manage-units" && subject.user == "steamos" &&
+        action.lookup("verb") == "start" && units.indexOf(action.lookup("unit")) >= 0) {
+        return polkit.Result.YES;
+    }
+});

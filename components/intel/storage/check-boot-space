@@ -1,0 +1,73 @@
+#!/bin/bash
+# Read-only: does the Mac's EFI partition have room for a new Command OS boot file while keeping the
+# previous one as a second OpenCore Tools entry? Never writes anything.
+#   check-boot-space DIR [NEW_BOOT_FILE [SLOT]]
+# DIR is a mounted EFI partition (holding EFI/OC/Tools) or the Tools folder itself. NEW_BOOT_FILE
+# defaults to the current Command.efi (a new build of the same size). SLOT names an existing file in
+# Tools that the owner has agreed may become the previous-boot slot: the plan is then to overwrite SLOT
+# with the current Command.efi, then Command.efi with the new file, both in place, so a good boot file
+# is on the disk at every step and only the growth needs free space.
+# Exit: 0 the previous copy fits (as a new file, or by rotation into SLOT when SLOT is given);
+#       1 it does not (the bytes short are printed); 2 bad arguments or something unreadable.
+# Test overrides: COMMAND_ESP_FREE_BYTES (free bytes instead of df), COMMAND_ESP_CLUSTER_BYTES
+# (allocation unit instead of stat -f), COMMAND_ESP_RESERVE_BYTES (room kept for the OpenCore
+# config.plist rewrite and FAT bookkeeping, default 65536).
+set -uo pipefail
+say() { printf '%s\n' "$*"; }
+stop() { say "check-boot-space: $*" >&2; exit 2; }
+(( $# >= 1 && $# <= 3 )) || stop "use: check-boot-space ESP-or-Tools-folder [new-boot-file [slot]]"
+
+if [[ -d $1/EFI/OC/Tools ]]; then tools=$1/EFI/OC/Tools
+elif [[ -f $1/Command.efi ]]; then tools=$1
+else stop "$1 holds neither EFI/OC/Tools nor Command.efi"; fi
+current=$tools/Command.efi
+[[ -f $current && -r $current ]] || stop "$current is missing or unreadable"
+new=${2:-$current}
+[[ -f $new && -r $new ]] || stop "$new is missing or unreadable"
+slot=${3:-}
+if [[ -n $slot ]]; then
+    [[ $slot != */* && $slot != Command.efi && -f $tools/$slot ]] || stop "slot must be another file in $tools: $slot"
+fi
+
+size() { stat -c %s "$1" 2>/dev/null || stat -f %z "$1" 2>/dev/null; }
+number() { [[ $1 =~ ^[0-9]+$ ]] || stop "$2 is not a number: $1"; }
+
+if [[ -n ${COMMAND_ESP_FREE_BYTES:-} ]]; then free=$COMMAND_ESP_FREE_BYTES
+else free=$(df -Pk "$tools" 2>/dev/null | awk 'NR==2 {print $4 * 1024}'); fi
+number "${free:-}" "free space of $tools"
+if [[ -n ${COMMAND_ESP_CLUSTER_BYTES:-} ]]; then cluster=$COMMAND_ESP_CLUSTER_BYTES
+else cluster=$(stat -f -c %S "$tools" 2>/dev/null) || cluster=512; fi
+number "${cluster:-}" "cluster size"; (( cluster > 0 )) || stop "cluster size must be above 0"
+reserve=${COMMAND_ESP_RESERVE_BYTES:-65536}; number "$reserve" "reserve"
+old_bytes=$(size "$current"); new_bytes=$(size "$new")
+number "${old_bytes:-}" "size of $current"; number "${new_bytes:-}" "size of $new"
+on_disk() { echo $(( ($1 + cluster - 1) / cluster * cluster )); }
+old_disk=$(on_disk "$old_bytes") new_disk=$(on_disk "$new_bytes")
+
+verdict() {  # name needed
+    if (( $2 <= free )); then say "$1: needs $2 bytes, free $free: fits"; return 0; fi
+    say "$1: needs $2 bytes, free $free: does not fit, $(( $2 - free )) bytes short"; return 1
+}
+
+say "tools: $tools"
+say "free: $free bytes (cluster $cluster, reserve $reserve)"
+say "current: Command.efi $old_bytes bytes"
+say "new: $new $new_bytes bytes"
+# Keeping the previous file: rename Command.efi to Command-previous.efi (no new space), write the new
+# file, add a second Tools entry to config.plist.
+verdict "keep previous (Command-previous.efi + new Command.efi)" $(( new_disk + reserve )); keep=$?
+# Replacing without a previous copy, the safe way: write beside, then rename over the old file.
+verdict "replace, written beside then renamed" $(( new_disk + reserve ))
+# Overwriting in place needs only the growth, but a cut-off write leaves no Command OS boot file
+# (OpenCore and macOS still boot).
+grow=$(( new_disk - old_disk )); (( grow < 0 )) && grow=0
+verdict "replace, overwritten in place" "$grow"
+others=$(cd "$tools" && for f in *; do [[ -f $f && $f != Command.efi ]] && printf '%s %s\n' "$(size "$f")" "$f"; done | sort -rn | awk '{printf "%s%s %s", (NR>1?", ":""), $2, $1}')
+say "other files in Tools (decisions for the owner and Codex, not removed here): ${others:-none}"
+if [[ -n $slot ]]; then
+    slot_disk=$(on_disk "$(size "$tools/$slot")")
+    step1=$(( old_disk - slot_disk )) step2=$(( new_disk - old_disk ))
+    peak=$step1; (( step1 + step2 > peak )) && peak=$(( step1 + step2 )); (( peak < 0 )) && peak=0
+    verdict "rotate in place (Command.efi into $slot, then the new file into Command.efi)" $(( peak + reserve )); keep=$?
+fi
+exit $(( keep == 0 ? 0 : 1 ))

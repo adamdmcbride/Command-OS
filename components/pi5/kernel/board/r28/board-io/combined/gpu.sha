@@ -1,0 +1,7 @@
+a88d4ed4973ede5a592157bace0a35c8ef9d8dd7efa9ebbaf3cf90828f034588  drivers/gpu/drm/v3d/v3d_bo.c
+3fbb98b16d7a156cded9726a56dfddb6ab3741d08dc7397a4c915c27b8324414  drivers/gpu/drm/v3d/v3d_drv.c
+f9e67198b82bfbfabeedeb13d3a713128bd982a370697d8397998f0353f8670e  drivers/gpu/drm/v3d/v3d_drv.h
+8b9b6c0d1054050f7de1b75dd04e902a7b674ad7cdfe7e70bde86a1557800bb2  drivers/gpu/drm/v3d/v3d_mmu.c
+049989fd574e295c4fa901c69102c03949b1d5f8f2d140c6f9875c5c16c9fbde  drivers/gpu/drm/v3d/v3d_sched.c
+48323daa742ed2b2f4e972f47656a5ec399538fe2a8797c4a48845cc7c3e4970  include/uapi/drm/v3d_drm.h
+14a581d3d843bbde030622db4d1dcce009a0d442d0d1e26c4532d72da08f36c2  drivers/gpu/drm/v3d/v3d_submit.c

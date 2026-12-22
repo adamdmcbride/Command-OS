@@ -1,0 +1,9 @@
+[Unit]
+Description=Command OS Omarchy release media
+RequiresMountsFor=/var/lib/command-os/omarchy
+
+[Mount]
+What=/var/lib/command-os/omarchy/omarchy-root.sfs
+Where=/opt/commandos/omarchy/media
+Type=squashfs
+Options=ro,loop,nosuid,nodev

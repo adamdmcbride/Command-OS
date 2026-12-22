@@ -1,0 +1,102 @@
+Source notices from the Broadcom, Gallium VC4/V3D/KMSRO, EGL, GBM and GLX paths of Valve commit 4e819fcaa252b5de6d726d714fe49602a6001f6a.
+
+(C) Copyright 2016, NVIDIA CORPORATION.
+(C) Copyright IBM Corporation 2002, 2004
+(C) Copyright IBM Corporation 2003
+(C) Copyright IBM Corporation 2004
+(C) Copyright IBM Corporation 2004, 2005
+(C) Copyright IBM Corporation 2005
+Copyright (C) 1991-2000 Silicon Graphics, Inc. All Rights Reserved.
+Copyright (C) 1995 Thorsten.Ohl @ Physik.TH-Darmstadt.de
+Copyright (C) 1999  Brian Paul   All Rights Reserved.
+Copyright (C) 2005  Brian Paul   All Rights Reserved.
+Copyright (C) 2010-2011 Chia-I Wu <olvaffe@gmail.com>
+Copyright (C) 2010-2011 LunarG Inc.
+Copyright (C) 2012 Rob Clark <robclark@freedesktop.org>
+Copyright (C) 2014 Adrián Arroyo Calle <adrian.arroyocalle@gmail.com>
+Copyright (C) 2016 Broadcom
+Copyright (C) 2016 Christian Gmeiner <christian.gmeiner@gmail.com>
+Copyright (C) 2016 Intel Corporation
+Copyright (C) 2017 Broadcom
+Copyright (C) 2021, GlobalLogic Ukraine
+Copyright (c) 2002 Greg Parker. All Rights Reserved.
+Copyright (c) 2002, 2008 Apple Computer, Inc.
+Copyright (c) 2002, 2008, 2009 Apple Computer, Inc.
+Copyright (c) 2004 Torrey T. Lyons. All Rights Reserved.
+Copyright (c) 2007-2011 Apple Inc.
+Copyright (c) 2008 Apple Inc.
+Copyright (c) 2008, 2009 Apple Inc.
+Copyright (c) 2008-2011 Apple Inc.
+Copyright (c) 2009 Apple Inc.
+Copyright (c) 2009-2011 Apple Inc.
+Copyright (c) 2011 Apple Inc.
+Copyright (c) 2012 Apple Inc.
+Copyright (c) 2014 Scott Mansell
+Copyright (c) 2014 The Chromium OS Authors.
+Copyright (c) 2021 Etnaviv Project
+Copyright (c) 2026 Apple Inc.
+Copyright 1998-1999 Precision Insight, Inc., Cedar Park, Texas.
+Copyright 1999 Precision Insight, Inc., Cedar Park, Texas.
+Copyright 2000 VA Linux Systems, Inc.
+Copyright 2003 VMware, Inc.
+Copyright 2008 George Sapountzis
+Copyright 2008 VMware, Inc.
+Copyright 2009-2010 Chia-I Wu <olvaffe@gmail.com>
+Copyright 2010 LunarG, Inc.
+Copyright 2010-2011 LunarG, Inc.
+Copyright 2013-2020 The Khronos Group Inc.
+Copyright 2015, 2018 Collabora
+Copyright 2017 Imagination Technologies.
+Copyright 2018 Collabora
+Copyright 2019 Imagination Technologies.
+Copyright 2022 Yonggang Luo
+Copyright 2025 Raspberry Pi Ltd
+Copyright 2026 Igalia S.L.
+Copyright © 2006 Intel Corporation
+Copyright © 2007 Intel Corporation
+Copyright © 2008 Red Hat, Inc.
+Copyright © 2008-2011 Kristian Høgsberg
+Copyright © 2010 Intel Corporation
+Copyright © 2010-2011 Intel Corporation
+Copyright © 2011 Apple Inc.
+Copyright © 2011 Benjamin Franzke
+Copyright © 2011 Intel Corporation
+Copyright © 2011 Kristian Høgsberg
+Copyright © 2011-2012 Intel Corporation
+Copyright © 2012 Collabora, Ltd.
+Copyright © 2012 Intel Corporation
+Copyright © 2013 Intel Corporation
+Copyright © 2013 Keith Packard
+Copyright © 2014 Broadcom
+Copyright © 2014 Jon Turney
+Copyright © 2014-2015 Broadcom
+Copyright © 2014-2017 Broadcom
+Copyright © 2014-2018 Broadcom
+Copyright © 2015 Boyan Ding
+Copyright © 2015 Broadcom
+Copyright © 2015 Intel Corporation
+Copyright © 2015-2017 Broadcom
+Copyright © 2016 Bas Nieuwenhuizen
+Copyright © 2016 Broadcom
+Copyright © 2016 Broadcom Limited
+Copyright © 2016 Intel Corporation
+Copyright © 2016 Red Hat.
+Copyright © 2016-2017 Broadcom
+Copyright © 2016-2018 Broadcom
+Copyright © 2017 Broadcom
+Copyright © 2018 Broadcom
+Copyright © 2018 Intel Corporation
+Copyright © 2019 Broadcom
+Copyright © 2019 Raspberry Pi Ltd
+Copyright © 2020 Raspberry Pi Ltd
+Copyright © 2021 NVIDIA Corporation
+Copyright © 2021 Raspberry Pi Ltd
+Copyright © 2021, Google Inc.
+Copyright © 2022 Raspberry Pi Ltd
+Copyright © 2023 Raspberry Pi Ltd
+Copyright © 2024 Raspberry Pi Ltd
+Copyright © 2025 Broadcom
+Copyright © 2025 Raspberry Pi Ltd
+Copyright © 2026 Igalia S.L.
+Copyright © 2026 NXP
+Copyright © 2026 Raspberry Pi Ltd

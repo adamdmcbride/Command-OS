@@ -1,0 +1,68 @@
+--- a/src/broadcom/vulkan/v3dv_pipeline.c
++++ b/src/broadcom/vulkan/v3dv_pipeline.c
+@@ -2342,7 +2342,27 @@
+     * compiler to remove that callback.
+     */
+ }
++
++enum {
++   V3DV_KEY_STATS = 1,
++   V3DV_KEY_REDUCTION = 2,
++   V3DV_KEY_NULL_DESCRIPTOR = 4,
++};
+
++/* The device feature bits that affect the compiler must also participate
++ * in pipeline lookup, including key-only queries before compilation.
++ */
++static uint8_t
++pipeline_shader_features(const struct v3dv_pipeline *pipeline)
++{
++   const struct v3dv_device *device = pipeline->device;
++   return ((device->vk.enabled_features.pipelineStatisticsQuery ||
++            device->vk.enabled_features.primitivesGeneratedQuery) ? V3DV_KEY_STATS : 0) |
++          ((device->devinfo.ver >= 71 &&
++            device->vk.enabled_features.samplerFilterMinmax) ? V3DV_KEY_REDUCTION : 0) |
++          (device->vk.enabled_features.nullDescriptor ? V3DV_KEY_NULL_DESCRIPTOR : 0);
++}
++
+ static void
+ pipeline_populate_v3d_key(struct v3d_key *key,
+                           const struct v3dv_pipeline_stage *p_stage)
+@@ -2416,15 +2436,12 @@
+        p_stage->stage == BROADCOM_SHADER_GEOMETRY ||
+        p_stage->stage == BROADCOM_SHADER_GEOMETRY_BIN);
+    key->texel_buffer_offset = true;
+-   key->sampler_reduction = p_stage->pipeline->device->devinfo.ver >= 71 &&
+-      p_stage->pipeline->device->vk.enabled_features.samplerFilterMinmax;
+-   key->pipeline_stats =
+-      p_stage->pipeline->device->vk.enabled_features.pipelineStatisticsQuery ||
+-      p_stage->pipeline->device->vk.enabled_features.primitivesGeneratedQuery;
++   const uint8_t features = pipeline_shader_features(p_stage->pipeline);
++   key->sampler_reduction = (features & V3DV_KEY_REDUCTION) != 0;
++   key->pipeline_stats = (features & V3DV_KEY_STATS) != 0;
+    key->robust_image_access_2 =
+       p_stage->robustness.images == robust_image2_enabled;
+-   key->null_descriptor =
+-      p_stage->pipeline->device->vk.enabled_features.nullDescriptor;
++   key->null_descriptor = (features & V3DV_KEY_NULL_DESCRIPTOR) != 0;
+
+    const VkPipelineRobustnessBufferBehaviorEXT robust_buffer2_enabled =
+       VK_PIPELINE_ROBUSTNESS_BUFFER_BEHAVIOR_ROBUST_BUFFER_ACCESS_2_EXT;
+@@ -3156,6 +3173,8 @@
+    /* Also separate cached variants and VK_KHR_pipeline_binary keys. */
+    const uint8_t binning_owns_stores = !pipeline->rasterization_enabled;
+    _mesa_blake3_update(&ctx, &binning_owns_stores, sizeof(binning_owns_stores));
++   const uint8_t features = pipeline_shader_features(pipeline);
++   _mesa_blake3_update(&ctx, &features, sizeof(features));
+    _mesa_blake3_update(&ctx, key, sizeof(struct v3dv_pipeline_key));
+
+    _mesa_blake3_final(&ctx, blake3_out);
+@@ -3179,6 +3198,8 @@
+
+    _mesa_blake3_update(&ctx, p_stage->shader_blake3, sizeof(p_stage->shader_blake3));
+
++   const uint8_t features = pipeline_shader_features(pipeline);
++   _mesa_blake3_update(&ctx, &features, sizeof(features));
+    _mesa_blake3_update(&ctx, key, sizeof(struct v3dv_pipeline_key));
+
+    _mesa_blake3_final(&ctx, blake3_out);

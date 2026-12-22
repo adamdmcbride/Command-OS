@@ -1,0 +1,10 @@
+--- a/drivers/usb/host/xhci-ring.c
++++ b/drivers/usb/host/xhci-ring.c
+@@ -3591,2 +3591,5 @@
+-	maxp = xhci_usb_endpoint_maxp(urb->dev, urb->ep);
+-	total_packet_count = DIV_ROUND_UP(td_total_len, maxp);
++	maxp = xhci_usb_endpoint_maxp(urb->dev, urb->ep);
++	if (maxp == 1024)
++		return DIV_ROUND_UP(td_total_len, 1024u) -
++		       ((transferred + trb_buff_len) / 1024u);
++	total_packet_count = DIV_ROUND_UP(td_total_len, maxp);

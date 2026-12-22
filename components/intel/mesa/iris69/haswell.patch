@@ -1,0 +1,1215 @@
+diff --git a/src/intel/blorp/blorp.h b/src/intel/blorp/blorp.h
+index b34de96..8b1bc52 100644
+--- a/src/intel/blorp/blorp.h
++++ b/src/intel/blorp/blorp.h
+@@ -310,6 +310,15 @@ blorp_blit_copy(struct blorp_batch *batch,
+                 uint32_t src_width, uint32_t src_height);
+ 
+ void
++blorp_blit_copy_packed(struct blorp_batch *batch,
++                const struct blorp_surf *src_surf,
++                unsigned src_level, unsigned src_layer,
++                const struct blorp_surf *dst_surf,
++                unsigned dst_level, unsigned dst_layer,
++                uint32_t src_x, uint32_t src_y,
++                uint32_t dst_x, uint32_t dst_y,
++                uint32_t src_width, uint32_t src_height, unsigned rotate);
++void
+ blorp_blit_buffer_copy(struct blorp_batch *batch,
+                        struct blorp_address src,
+                        struct blorp_address dst,
+diff --git a/src/intel/blorp/blorp_blit.c b/src/intel/blorp/blorp_blit.c
+index e4641e5..ebb2a2f 100644
+--- a/src/intel/blorp/blorp_blit.c
++++ b/src/intel/blorp/blorp_blit.c
+@@ -114,6 +114,7 @@ struct blorp_blit_prog_key
+ 
+    /* Whether or not the format workarounds are a bitcast operation */
+    bool format_bit_cast;
++   uint8_t rotate16;
+ 
+    /** True if we need to perform SINT -> UINT clamping. */
+    bool sint32_to_uint;
+@@ -1646,6 +1647,13 @@ blorp_build_nir_shader(struct blorp_context *blorp,
+                             nir_type_int);
+    }
+ 
++   if (key->rotate16) {
++      nir_def *word = nir_channel(&b, color, 0);
++      nir_def *packed = nir_ior(&b, nir_ishl_imm(&b, word, key->rotate16),
++                                nir_ushr_imm(&b, word, 16 - key->rotate16));
++      color = nir_vector_insert_imm(&b, color, nir_iand_imm(&b, packed, 0xffff), 0);
++   }
++
+    if (key->format_bit_cast) {
+       assert(isl_swizzle_is_identity(key->src_swizzle));
+       assert(isl_swizzle_is_identity(key->dst_swizzle));
+@@ -3499,6 +3507,21 @@ blorp_blit_copy(struct blorp_batch *batch,
+                 uint32_t src_x, uint32_t src_y,
+                 uint32_t dst_x, uint32_t dst_y,
+                 uint32_t src_width, uint32_t src_height)
++{
++   blorp_blit_copy_packed(batch, src_surf, src_level, src_layer,
++                          dst_surf, dst_level, dst_layer, src_x, src_y,
++                          dst_x, dst_y, src_width, src_height, 0);
++}
++
++void
++blorp_blit_copy_packed(struct blorp_batch *batch,
++                const struct blorp_surf *src_surf,
++                unsigned src_level, unsigned src_layer,
++                const struct blorp_surf *dst_surf,
++                unsigned dst_level, unsigned dst_layer,
++                uint32_t src_x, uint32_t src_y,
++                uint32_t dst_x, uint32_t dst_y,
++                uint32_t src_width, uint32_t src_height, unsigned rotate)
+ {
+    const struct isl_device *isl_dev = batch->blorp->isl_dev;
+    const struct intel_device_info *devinfo = isl_dev->info;
+@@ -3559,6 +3582,12 @@ blorp_blit_copy(struct blorp_batch *batch,
+     */
+    blorp_copy_get_formats(isl_dev, &params.src.surf, &params.dst.surf,
+                           &params.src.view.format, &params.dst.view.format);
++   if (rotate) {
++      assert(rotate < 16 && src_fmtl->bpb == 16 && dst_fmtl->bpb == 16);
++      assert(!(batch->flags & BLORP_BATCH_USE_BLITTER));
++      key.rotate16 = rotate;
++      params.src.view.format = params.dst.view.format = ISL_FORMAT_R16_UINT;
++   }
+ 
+    if (isl_aux_usage_has_fast_clears(params.src.aux_usage) &&
+        isl_dev->ss.clear_color_state_size > 0) {
+@@ -3605,6 +3634,10 @@ blorp_blit_copy(struct blorp_batch *batch,
+                                                 false);
+    int copy_fmt_bpb = MIN2(src_fmtl->bpb * max_fmt_scale_src,
+                            dst_fmtl->bpb * max_fmt_scale_dst);
++   /* Rotation operates on a single 16-bit pixel. Widening the copy
++    * would put several pixels in each shader lane. */
++   if (rotate)
++      copy_fmt_bpb = 16;
+ 
+    if (src_fmtl->bpb < copy_fmt_bpb) {
+       format_scale_copy(isl_dev, &params.src, &src_x, &src_width,
+diff --git a/src/intel/vulkan_hasvk/anv_batch_chain.c b/src/intel/vulkan_hasvk/anv_batch_chain.c
+index 2244cc2..91c165c 100644
+--- a/src/intel/vulkan_hasvk/anv_batch_chain.c
++++ b/src/intel/vulkan_hasvk/anv_batch_chain.c
+@@ -2409,6 +2409,48 @@ anv_queue_submit_locked(struct anv_queue *queue,
+                         struct vk_queue_submit *submit)
+ {
+    VkResult result;
++   /* vk_common_QueueBindSparse supplies ordinary queue waits, signals and
++    * the completion fence. Validate the entire submission before updating
++    * any buffer. Only first-time, contiguous arena mappings are supported. */
++   if (vk_queue_submit_has_bind(submit)) {
++      struct anv_device *device = queue->device;
++      if (!device->vk.enabled_features.sparseBinding ||
++          !device->command_arena || submit->image_bind_count ||
++          submit->image_opaque_bind_count)
++         return VK_ERROR_FEATURE_NOT_PRESENT;
++
++      for (uint32_t i = 0; i < submit->buffer_bind_count; i++) {
++         const VkSparseBufferMemoryBindInfo *info = &submit->buffer_binds[i];
++         ANV_FROM_HANDLE(anv_buffer, buf, info->buffer);
++         if (!(buf->vk.create_flags & VK_BUFFER_CREATE_SPARSE_BINDING_BIT) ||
++             !anv_address_is_null(buf->address) || info->bindCount != 1)
++            return VK_ERROR_FEATURE_NOT_PRESENT;
++
++         const VkSparseMemoryBind *b = info->pBinds;
++         ANV_FROM_HANDLE(anv_device_memory, mem, b->memory);
++         if (!mem || mem->bo != device->command_arena || b->flags ||
++             b->resourceOffset || b->size < buf->vk.size ||
++             b->memoryOffset > mem->command_size ||
++             b->size > mem->command_size - b->memoryOffset)
++            return VK_ERROR_FEATURE_NOT_PRESENT;
++         for (uint32_t j = 0; j < i; j++)
++            if (submit->buffer_binds[j].buffer == info->buffer)
++               return VK_ERROR_FEATURE_NOT_PRESENT;
++      }
++
++      for (uint32_t i = 0; i < submit->buffer_bind_count; i++) {
++         const VkSparseBufferMemoryBindInfo *info = &submit->buffer_binds[i];
++         const VkSparseMemoryBind *b = info->pBinds;
++         ANV_FROM_HANDLE(anv_buffer, buf, info->buffer);
++         ANV_FROM_HANDLE(anv_device_memory, mem, b->memory);
++         buf->address = (struct anv_address) {
++            .bo = mem->bo,
++            .offset = mem->command_offset + b->memoryOffset,
++         };
++         buf->vk.device_address = (1ull << 32) + buf->address.offset;
++      }
++   }
++
+ 
+    if (submit->command_buffer_count == 0) {
+       result = anv_queue_exec_locked(queue, submit->wait_count, submit->waits,
+diff --git a/src/intel/vulkan_hasvk/anv_blorp.c b/src/intel/vulkan_hasvk/anv_blorp.c
+index c2757b8..f40c7d7 100644
+--- a/src/intel/vulkan_hasvk/anv_blorp.c
++++ b/src/intel/vulkan_hasvk/anv_blorp.c
+@@ -22,6 +22,7 @@
+  */
+ 
+ #include "anv_private.h"
++#include "anv_hsw_packed.h"
+ 
+ static bool
+ lookup_blorp_shader(struct blorp_batch *batch,
+@@ -396,12 +397,15 @@ copy_image(struct anv_cmd_buffer *cmd_buffer,
+                                         dst_surf.aux_usage, dst_level,
+                                         dst_base_layer, layer_count);
+ 
++      const unsigned rotate =
++         (hsw_alpha_bits(cmd_buffer->device->info, src_image->vk.format, src_image->vk.tiling) -
++          hsw_alpha_bits(cmd_buffer->device->info, dst_image->vk.format, dst_image->vk.tiling)) & 15;
+       for (unsigned i = 0; i < layer_count; i++) {
+-         blorp_blit_copy(batch, &src_surf, src_level, src_base_layer + i,
++         blorp_blit_copy_packed(batch, &src_surf, src_level, src_base_layer + i,
+                          &dst_surf, dst_level, dst_base_layer + i,
+                          srcOffset.x, srcOffset.y,
+                          dstOffset.x, dstOffset.y,
+-                         extent.width, extent.height);
++                         extent.width, extent.height, rotate);
+       }
+ 
+       struct blorp_surf dst_shadow_surf;
+@@ -558,12 +562,15 @@ copy_buffer_to_image(struct anv_cmd_buffer *cmd_buffer,
+                                              &dst_shadow_surf);
+    }
+ 
++   const unsigned alpha = hsw_alpha_bits(cmd_buffer->device->info, anv_image->vk.format,
++                                          anv_image->vk.tiling);
++   const unsigned rotate = buffer_to_image ? (-alpha & 15) : alpha;
+    for (unsigned z = 0; z < extent.depth; z++) {
+-      blorp_blit_copy(batch, &src->surf, src->level, src->offset.z,
++      blorp_blit_copy_packed(batch, &src->surf, src->level, src->offset.z,
+                       &dst->surf, dst->level, dst->offset.z,
+                       src->offset.x, src->offset.y,
+                       dst->offset.x, dst->offset.y,
+-                      extent.width, extent.height);
++                      extent.width, extent.height, rotate);
+ 
+       if (dst_has_shadow) {
+          blorp_blit_copy(batch, &src->surf, src->level, src->offset.z,
+diff --git a/src/intel/vulkan_hasvk/anv_cmd_buffer.c b/src/intel/vulkan_hasvk/anv_cmd_buffer.c
+index 2bfc2fe..7d0bc91 100644
+--- a/src/intel/vulkan_hasvk/anv_cmd_buffer.c
++++ b/src/intel/vulkan_hasvk/anv_cmd_buffer.c
+@@ -1418,3 +1418,40 @@ anv_hsw_rt_cmd_dispatch_unaligned(VkCommandBuffer commandBuffer,
+                                               DIV_ROUND_UP(x, prog_data->local_size[0]),
+                                               y, z);
+ }
++
++/* Independent, page-rounded mappings keep host AS commands usable with
++ * a 32-bit address space even while an application maps its own buffers. */
++VkResult
++anv_hsw_map_as(struct vk_acceleration_structure *as, struct hsw_as_mapping *map)
++{
++   struct anv_device *dev = container_of(as->base.device, struct anv_device, vk);
++   if (!as->buffer || !dev->command_arena || !dev->info->has_llc ||
++       as->offset > as->buffer->size || as->size > as->buffer->size - as->offset)
++      return VK_ERROR_FEATURE_NOT_PRESENT;
++
++   struct anv_buffer *buf = container_of(as->buffer, struct anv_buffer, vk);
++   if (buf->address.bo != dev->command_arena ||
++       buf->address.offset > dev->command_arena->size ||
++       as->offset > dev->command_arena->size - buf->address.offset)
++      return VK_ERROR_MEMORY_MAP_FAILED;
++   uint64_t start = buf->address.offset + as->offset;
++   uint64_t page = start & ~4095ull;
++   if (!as->size || as->size > dev->command_arena->size - start)
++      return VK_ERROR_MEMORY_MAP_FAILED;
++   uint64_t length = align64(start - page + as->size, 4096);
++   if (length > SIZE_MAX || length > dev->command_arena->size - page)
++      return VK_ERROR_MEMORY_MAP_FAILED;
++   map->length = length;
++   VkResult result = anv_device_map_bo(dev, dev->command_arena, page, length,
++                                       0, &map->base);
++   if (result == VK_SUCCESS)
++      map->data = (uint8_t *)map->base + (start - page);
++   return result;
++}
++
++void
++anv_hsw_unmap_as(struct vk_device *vk, struct hsw_as_mapping *map)
++{
++   struct anv_device *dev = container_of(vk, struct anv_device, vk);
++   anv_device_unmap_bo(dev, dev->command_arena, map->base, map->length);
++}
+diff --git a/src/intel/vulkan_hasvk/anv_device.c b/src/intel/vulkan_hasvk/anv_device.c
+index ac225f5..94ba9b7 100644
+--- a/src/intel/vulkan_hasvk/anv_device.c
++++ b/src/intel/vulkan_hasvk/anv_device.c
+@@ -179,6 +179,18 @@ anv_physical_device_has_video_decode(const struct anv_physical_device *device)
+    return false;
+ }
+ 
++/* The Haswell arena uses offsets as device addresses. A fully backed
++ * contiguous bind can directly reference the allocation with no shadow
++ * copies. Reject any mapping that would change a published address.
++ * This opt-in subset cannot implement arbitrary sparse residency.
++ */
++static bool
++hsw_contiguous_binds(const struct anv_physical_device *pdevice)
++{
++   return pdevice->info.platform == INTEL_PLATFORM_HSW &&
++          debug_get_bool_option("HASVK_CONTIGUOUS_BINDS", false);
++}
++
+ static void
+ get_device_extensions(const struct anv_physical_device *device,
+                       struct vk_device_extension_table *ext)
+@@ -314,7 +326,8 @@ get_device_extensions(const struct anv_physical_device *device,
+       /* Held back (coordinator, 2026-12-19): expose only once GENERAL keeps
+        * HiZ/MCS where the hardware allows, with an A/B timing. v45 had it on
+        * for a correctness run only. */
+-      .KHR_unified_image_layouts             = false,
++      .KHR_unified_image_layouts = device->info.verx10 == 75 &&
++                                  debug_get_bool_option("HASVK_GENERAL_ATTACHMENTS", false),
+       .KHR_uniform_buffer_standard_layout    = true,
+       .KHR_variable_pointers                 = true,
+       .KHR_video_queue                       = video_decode,
+@@ -434,6 +447,8 @@ get_features(const struct anv_physical_device *pdevice,
+              struct vk_features *features)
+ {
+    /* Just pick one; they're all the same */
++   const bool hsw_bias = pdevice->info.platform == INTEL_PLATFORM_HSW &&
++                         debug_get_bool_option("HASVK_VIEWPORT_BIAS", false);
+    const bool has_astc_ldr =
+       isl_format_supports_sampling(&pdevice->info,
+                                    ISL_FORMAT_ASTC_LDR_2D_4X4_FLT16);
+@@ -441,6 +456,7 @@ get_features(const struct anv_physical_device *pdevice,
+    *features = (struct vk_features) {
+       /* Vulkan 1.0 */
+       .robustBufferAccess                       = true,
++      .sparseBinding = hsw_contiguous_binds(pdevice),
+       .fullDrawIndexUint32                      = true,
+       .imageCubeArray                           = true,
+       .independentBlend                         = true,
+@@ -544,7 +560,7 @@ get_features(const struct anv_physical_device *pdevice,
+       .imagelessFramebuffer                = true,
+       .uniformBufferStandardLayout         = true,
+       /* VK_KHR_unified_image_layouts */
+-      .unifiedImageLayouts = false,
++      .unifiedImageLayouts = pdevice->vk.supported_extensions.KHR_unified_image_layouts,
+       .unifiedImageLayoutsVideo = false,
+       .shaderSubgroupExtendedTypes         = true,
+       .separateDepthStencilLayouts         = true,
+@@ -568,7 +584,9 @@ get_features(const struct anv_physical_device *pdevice,
+       .accelerationStructure = pdevice->info.platform == INTEL_PLATFORM_HSW,
+       .accelerationStructureCaptureReplay = false,
+       .accelerationStructureIndirectBuild = false,
+-      .accelerationStructureHostCommands = false,
++      .accelerationStructureHostCommands = pdevice->info.platform == INTEL_PLATFORM_HSW &&
++                                           pdevice->info.has_llc &&
++                                           debug_get_bool_option("HASVK_HOST_AS", false),
+       .descriptorBindingAccelerationStructureUpdateAfterBind =
+          pdevice->info.platform == INTEL_PLATFORM_HSW,
+ 
+@@ -657,8 +675,8 @@ get_features(const struct anv_physical_device *pdevice,
+        * primitive's exponent, so neither the FLOAT nor the force-UNORM
+        * representation can be produced for every format. */
+       .depthBiasControl = true,
+-      .leastRepresentableValueForceUnormRepresentation = false,
+-      .floatRepresentation = false,
++      .leastRepresentableValueForceUnormRepresentation = hsw_bias,
++      .floatRepresentation = hsw_bias,
+       .depthBiasExact = true,
+ 
+       .customBorderColors = pdevice->info.ver >= 8 ||
+@@ -1340,7 +1358,7 @@ get_properties(const struct anv_physical_device *pdevice,
+       .maxMemoryAllocationCount                 = UINT32_MAX,
+       .maxSamplerAllocationCount                = 64 * 1024,
+       .bufferImageGranularity                   = 1,
+-      .sparseAddressSpaceSize                   = 0,
++      .sparseAddressSpaceSize = hsw_contiguous_binds(pdevice) ? pdevice->gtt_size : 0,
+       .maxBoundDescriptorSets                   = MAX_SETS,
+       .maxPerStageDescriptorSamplers            = max_samplers,
+       .maxPerStageDescriptorUniformBuffers      = max_ubos,
+@@ -2065,6 +2083,8 @@ anv_physical_device_init_queue_families(struct anv_physical_device *pdevice)
+    assert(family_count <= ANV_MAX_QUEUE_FAMILIES);
+    for (uint32_t i = 0; i < family_count; i++) {
+       struct anv_queue_family *f = &pdevice->queue.families[i];
++      if (hsw_contiguous_binds(pdevice) && (f->queueFlags & VK_QUEUE_GRAPHICS_BIT))
++         f->queueFlags |= VK_QUEUE_SPARSE_BINDING_BIT;
+       f->hw_flags = f->engine_class == INTEL_ENGINE_CLASS_RENDER ?
+                     VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT :
+                     f->queueFlags;
+@@ -4274,18 +4294,6 @@ VkResult anv_BindBufferMemory2(
+    return VK_SUCCESS;
+ }
+ 
+-VkResult anv_QueueBindSparse(
+-    VkQueue                                     _queue,
+-    uint32_t                                    bindInfoCount,
+-    const VkBindSparseInfo*                     pBindInfo,
+-    VkFence                                     fence)
+-{
+-   ANV_FROM_HANDLE(anv_queue, queue, _queue);
+-   if (vk_device_is_lost(&queue->device->vk))
+-      return VK_ERROR_DEVICE_LOST;
+-
+-   return vk_error(queue, VK_ERROR_FEATURE_NOT_PRESENT);
+-}
+ 
+ // Event functions
+ 
+diff --git a/src/intel/vulkan_hasvk/anv_formats.c b/src/intel/vulkan_hasvk/anv_formats.c
+index 15f3efe..18336e8 100644
+--- a/src/intel/vulkan_hasvk/anv_formats.c
++++ b/src/intel/vulkan_hasvk/anv_formats.c
+@@ -22,6 +22,7 @@
+  */
+ 
+ #include "anv_private.h"
++#include "anv_hsw_packed.h"
+ #include "vk_acceleration_structure.h"
+ #include "anv_hsw_video.h"
+ #include "drm-uapi/drm_fourcc.h"
+@@ -263,7 +264,7 @@ static const struct anv_format main_formats[] = {
+    d_fmt(VK_FORMAT_X8_D24_UNORM_PACK32,              ISL_FORMAT_R24_UNORM_X8_TYPELESS),
+    d_fmt(VK_FORMAT_D32_SFLOAT,                       ISL_FORMAT_R32_FLOAT),
+    s_fmt(VK_FORMAT_S8_UINT,                          ISL_FORMAT_R8_UINT),
+-   fmt_unsupported(VK_FORMAT_D16_UNORM_S8_UINT),
++   ds_fmt2(VK_FORMAT_D16_UNORM_S8_UINT,              ISL_FORMAT_R16_UNORM, ISL_FORMAT_R8_UINT),
+    ds_fmt2(VK_FORMAT_D24_UNORM_S8_UINT,              ISL_FORMAT_R24_UNORM_X8_TYPELESS, ISL_FORMAT_R8_UINT),
+    ds_fmt2(VK_FORMAT_D32_SFLOAT_S8_UINT,             ISL_FORMAT_R32_FLOAT, ISL_FORMAT_R8_UINT),
+ 
+@@ -326,7 +327,7 @@ static const struct anv_format main_formats[] = {
+    fmt_unsupported(VK_FORMAT_B8G8R8_USCALED),
+    fmt_unsupported(VK_FORMAT_B8G8R8_SSCALED),
+    fmt_unsupported(VK_FORMAT_B8G8R8_UINT),
+-   fmt_unsupported(VK_FORMAT_B8G8R8_SINT),
++   swiz_fmt1(VK_FORMAT_B8G8R8_SINT,                  ISL_FORMAT_R8G8B8_SINT, BGRA),
+    fmt_unsupported(VK_FORMAT_B8G8R8_SRGB),
+    fmt1(VK_FORMAT_B8G8R8A8_UNORM,                    ISL_FORMAT_B8G8R8A8_UNORM),
+    swiz_fmt1(VK_FORMAT_B8G8R8A8_SNORM,               ISL_FORMAT_R8G8B8A8_SNORM, BGRA),
+@@ -496,6 +497,13 @@ anv_get_format_plane(const struct intel_device_info *devinfo,
+    if (plane_format.isl_format == ISL_FORMAT_UNSUPPORTED)
+       return unsupported;
+ 
++   unsigned alpha = hsw_alpha_bits(devinfo, vk_format, tiling);
++   if (alpha) {
++      plane_format.isl_format = alpha == 4 ? ISL_FORMAT_B4G4R4A4_UNORM :
++                                            ISL_FORMAT_B5G5R5A1_UNORM;
++      return plane_format;
++   }
++
+    if (tiling == VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT)
+       return plane_format;
+ 
+@@ -527,7 +535,7 @@ anv_get_format_plane(const struct intel_device_info *devinfo,
+       } else {
+          plane_format.isl_format =
+             isl_format_rgb_to_rgba(plane_format.isl_format);
+-         plane_format.swizzle = ISL_SWIZZLE(RED, GREEN, BLUE, ONE);
++         plane_format.swizzle.a = ISL_CHANNEL_SELECT_ONE;
+       }
+    }
+ 
+@@ -564,7 +572,8 @@ anv_get_image_format_features2_base(const struct intel_device_info *devinfo,
+ static bool
+ hsw_bgra_texture(VkFormat fmt)
+ {
+-   return fmt == VK_FORMAT_B8G8R8A8_SNORM ||
++   return fmt == VK_FORMAT_B8G8R8_SINT ||
++          fmt == VK_FORMAT_B8G8R8A8_SNORM ||
+           fmt == VK_FORMAT_B8G8R8A8_UINT ||
+           fmt == VK_FORMAT_B8G8R8A8_SINT;
+ }
+@@ -580,6 +589,9 @@ anv_get_image_format_features2(const struct intel_device_info *devinfo,
+       anv_get_image_format_features2_base(devinfo, vk_format, anv_format,
+                                           vk_tiling, isl_mod_info);
+ 
++   if (hsw_alpha_bits(devinfo, vk_format, vk_tiling))
++      return flags; /* Host copies need the same packing conversion. */
++
+    /* Command HasVK: host image copies (anv_command_host_copy.cpp) for every
+     * single-plane format the device can sample or copy, linear or optimal.
+     */
+@@ -940,6 +952,8 @@ get_buffer_format_features2(const struct intel_device_info *devinfo,
+       get_buffer_format_features2_hw(devinfo, vk_format, anv_format);
+    if (devinfo->platform == INTEL_PLATFORM_HSW &&
+        (vk_acceleration_struct_vtx_format_supported(vk_format) ||
++        vk_format == VK_FORMAT_R8G8B8_SNORM ||
++        vk_format == VK_FORMAT_R16G16B16_SNORM ||
+         (devinfo->has_64bit_float &&
+          (vk_format == VK_FORMAT_R64G64_SFLOAT ||
+           vk_format == VK_FORMAT_R64G64B64_SFLOAT ||
+diff --git a/src/intel/vulkan_hasvk/anv_hsw_bias.h b/src/intel/vulkan_hasvk/anv_hsw_bias.h
+new file mode 100644
+index 0000000..7e0353e
+--- /dev/null
++++ b/src/intel/vulkan_hasvk/anv_hsw_bias.h
+@@ -0,0 +1,46 @@
++/* SPDX-License-Identifier: MIT */
++#pragma once
++
++struct hsw_depth_bias {
++   float constant, slope, clamp, translate;
++};
++
++/* SF scales by the primitive's exponent on floating-point depth targets.
++ * Put a format-independent constant in the post-clip viewport translation
++ * instead. Leave the derivative term in SF and adjust its one-sided clamp.
++ * The case where the clamp would change direction needs a shader path.
++ */
++static inline struct hsw_depth_bias
++hsw_depth_bias(const struct anv_cmd_buffer *cmd)
++{
++   const struct vk_dynamic_graphics_state *dyn = &cmd->vk.dynamic_graphics_state;
++   const VkDepthBiasRepresentationEXT repr = dyn->rs.depth_bias.representation;
++   struct hsw_depth_bias b = {
++      .constant = dyn->rs.depth_bias.constant_factor,
++      .slope = dyn->rs.depth_bias.slope_factor,
++      .clamp = dyn->rs.depth_bias.clamp,
++   };
++   if (!dyn->rs.depth_bias.enable ||
++       repr == VK_DEPTH_BIAS_REPRESENTATION_LEAST_REPRESENTABLE_VALUE_FORMAT_EXT)
++      return b;
++
++   const VkFormat fmt = cmd->state.gfx.depth_att.vk_format;
++   if (fmt != VK_FORMAT_D32_SFLOAT && fmt != VK_FORMAT_D32_SFLOAT_S8_UINT) {
++      if (repr == VK_DEPTH_BIAS_REPRESENTATION_FLOAT_EXT)
++         b.constant *= (fmt == VK_FORMAT_D16_UNORM || fmt == VK_FORMAT_D16_UNORM_S8_UINT)
++                       ? 65536.0f : 16777216.0f;
++      return b;
++   }
++
++   b.translate = repr == VK_DEPTH_BIAS_REPRESENTATION_FLOAT_EXT ?
++                 b.constant : b.constant * 0x1p-24f;
++   b.constant = 0;
++   if ((b.clamp > 0 && b.translate >= b.clamp && b.slope >= 0) ||
++       (b.clamp < 0 && b.translate <= b.clamp && b.slope <= 0)) {
++      b.translate = b.clamp;
++      b.slope = b.clamp = 0;
++   } else if (b.clamp != 0) {
++      b.clamp -= b.translate;
++   }
++   return b;
++}
+diff --git a/src/intel/vulkan_hasvk/anv_hsw_host_as.hpp b/src/intel/vulkan_hasvk/anv_hsw_host_as.hpp
+new file mode 100644
+index 0000000..0177bb2
+--- /dev/null
++++ b/src/intel/vulkan_hasvk/anv_hsw_host_as.hpp
+@@ -0,0 +1,462 @@
++/* SPDX-License-Identifier: MIT */
++
++/* Synchronous host builds use the same byte layout as encode.comp.
++ * Keep leaf order for primitive IDs, updates and serialization, and split
++ * contiguous ranges in half to bound traversal depth on the Haswell EUs.
++ */
++namespace {
++struct mapped_as {
++   vk_acceleration_structure *as;
++   hsw_as_mapping map = {};
++   VkResult status;
++
++   explicit mapped_as(VkAccelerationStructureKHR handle)
++      : as(vk_acceleration_structure_from_handle(handle)),
++        status(anv_hsw_map_as(as, &map)) {}
++   mapped_as(const mapped_as &) = delete;
++   mapped_as &operator=(const mapped_as &) = delete;
++   ~mapped_as() {
++      if (status == VK_SUCCESS)
++         anv_hsw_unmap_as(as->base.device, &map);
++   }
++   hasvk_bvh_header *header() const {
++      return reinterpret_cast<hasvk_bvh_header *>(map.data);
++   }
++   bool valid() const {
++      if (status != VK_SUCCESS || as->size < sizeof(hasvk_bvh_header))
++         return false;
++      const auto *h = header();
++      return h->compacted_size <= as->size &&
++             h->leaf_nodes_offset >= HASVK_BVH_HEADER_SIZE + HASVK_BVH_BOX_SIZE &&
++             h->leaf_nodes_offset <= h->compacted_size &&
++             h->instance_count <= (h->compacted_size - h->leaf_nodes_offset) / HASVK_BVH_INSTANCE_SIZE;
++   }
++};
++
++template <class T> static T
++read_value(const void *src)
++{
++   T value;
++   memcpy(&value, src, sizeof(value));
++   return value;
++}
++
++static vk_aabb
++empty_bounds()
++{
++   return {{NAN, NAN, NAN}, {NAN, NAN, NAN}};
++}
++
++static void
++extend(vk_aabb &b, vec3 p)
++{
++   b.min = {fminf(b.min.x, p.x), fminf(b.min.y, p.y), fminf(b.min.z, p.z)};
++   b.max = {fmaxf(b.max.x, p.x), fmaxf(b.max.y, p.y), fmaxf(b.max.z, p.z)};
++}
++
++static vec3
++point(const float m[3][4], vec3 v)
++{
++   auto row = [&](unsigned r) {
++      return m[r][0] * v.x + m[r][1] * v.y + m[r][2] * v.z + m[r][3];
++   };
++   return {row(0), row(1), row(2)};
++}
++
++static bool
++inverse_affine(const mat3x4 &src, mat3x4 &dst)
++{
++   const auto &a = src.values;
++   auto &b = dst.values;
++   double co[3][3];
++   for (int i = 0; i < 3; i++) {
++      for (int j = 0; j < 3; j++) {
++         int r = (j + 1) % 3, s = (j + 2) % 3, u = (i + 1) % 3, v = (i + 2) % 3;
++         co[i][j] = double(a[r][u]) * a[s][v] - double(a[r][v]) * a[s][u];
++      }
++   }
++   double det = a[0][0] * co[0][0] + a[0][1] * co[1][0] + a[0][2] * co[2][0];
++   if (!isfinite(det) || det == 0)
++      return false;
++   for (int i = 0; i < 3; i++) {
++      for (int j = 0; j < 3; j++)
++         b[i][j] = co[i][j] / det;
++      b[i][3] = -(b[i][0] * a[0][3] + b[i][1] * a[1][3] + b[i][2] * a[2][3]);
++   }
++   return true;
++}
++
++static VkResult
++encode_instance(const VkAccelerationStructureGeometryInstancesDataKHR &data,
++                uint32_t offset, uint32_t id, uint8_t *dst, vk_aabb &box)
++{
++   const auto *p = static_cast<const uint8_t *>(data.data.hostAddress) + offset;
++   using Instance = VkAccelerationStructureInstanceKHR;
++   const Instance inst = data.arrayOfPointers ?
++      *read_value<const Instance *>(p + id * sizeof(const Instance *)) :
++      read_value<Instance>(p + id * sizeof(Instance));
++   if (!inst.accelerationStructureReference)
++      return VK_SUCCESS;
++   mapped_as child((VkAccelerationStructureKHR)inst.accelerationStructureReference);
++   if (!child.valid())
++      return child.status != VK_SUCCESS ? child.status : VK_ERROR_UNKNOWN;
++   hasvk_bvh_instance_node n = {};
++   n.bvh_ptr = vk_acceleration_structure_get_va(child.as);
++   n.custom_instance_and_mask = inst.instanceCustomIndex | (uint32_t(inst.mask) << 24);
++   n.sbt_offset_and_flags = inst.instanceShaderBindingTableRecordOffset;
++   if (inst.flags & VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR)
++      n.sbt_offset_and_flags |= HASVK_INSTANCE_FORCE_OPAQUE;
++   if (!(inst.flags & VK_GEOMETRY_INSTANCE_FORCE_NO_OPAQUE_BIT_KHR))
++      n.sbt_offset_and_flags |= HASVK_INSTANCE_NO_FORCE_NOT_OPAQUE;
++   if (inst.flags & VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR)
++      n.sbt_offset_and_flags |= HASVK_INSTANCE_TRIANGLE_FACING_CULL_DISABLE;
++   if (inst.flags & VK_GEOMETRY_INSTANCE_TRIANGLE_FLIP_FACING_BIT_KHR)
++      n.sbt_offset_and_flags |= HASVK_INSTANCE_TRIANGLE_FLIP_FACING;
++   n.instance_id = id;
++   memcpy(&n.otw_matrix, &inst.transform, sizeof(n.otw_matrix));
++   if (!inverse_affine(n.otw_matrix, n.wto_matrix))
++      return VK_ERROR_UNKNOWN;
++   const vk_aabb b = child.header()->bounds;
++   for (unsigned i = 0; i < 8; i++)
++      extend(box, point(n.otw_matrix.values, {i & 1 ? b.max.x : b.min.x,
++                                              i & 2 ? b.max.y : b.min.y,
++                                              i & 4 ? b.max.z : b.min.z}));
++   memcpy(dst, &n, sizeof(n));
++   return VK_SUCCESS;
++}
++
++static VkResult
++encode_triangle(const VkAccelerationStructureGeometryTrianglesDataKHR &t,
++                const VkAccelerationStructureBuildRangeInfoKHR &range,
++                uint32_t id, uint32_t flags, uint8_t *dst, vk_aabb &box)
++{
++   const auto format = vk_format_to_pipe_format(t.vertexFormat);
++   if (format == PIPE_FORMAT_NONE || !util_format_unpack_description(format)->unpack_rgba)
++      return VK_ERROR_FORMAT_NOT_SUPPORTED;
++   const auto *vertices = static_cast<const uint8_t *>(t.vertexData.hostAddress);
++   const auto *indices = static_cast<const uint8_t *>(t.indexData.hostAddress);
++   if (t.indexType == VK_INDEX_TYPE_NONE_KHR)
++      vertices += range.primitiveOffset;
++   else
++      indices += range.primitiveOffset;
++
++   hasvk_bvh_triangle_node n = {};
++   n.primitive_id = id;
++   n.geometry_id_and_flags = flags;
++   for (uint32_t j = 0; j < 3; j++) {
++      size_t k = size_t(id) * 3 + j;
++      switch (t.indexType) {
++      case VK_INDEX_TYPE_NONE_KHR: break;
++      case VK_INDEX_TYPE_UINT8:  k = indices[k]; break;
++      case VK_INDEX_TYPE_UINT16: k = read_value<uint16_t>(indices + k * 2); break;
++      case VK_INDEX_TYPE_UINT32: k = read_value<uint32_t>(indices + k * 4); break;
++      default: return VK_ERROR_FEATURE_NOT_PRESENT;
++      }
++      float v[4] = {};
++      util_format_unpack_rgba(format, v, vertices + (range.firstVertex + k) * t.vertexStride, 1);
++      if (isnan(v[0])) {
++         box = empty_bounds();
++         return VK_SUCCESS;
++      }
++      vec3 p = {v[0], v[1], v[2]};
++      if (t.transformData.hostAddress) {
++         const auto *m = static_cast<const uint8_t *>(t.transformData.hostAddress);
++         p = point(read_value<VkTransformMatrixKHR>(m + range.transformOffset).matrix, p);
++      }
++      n.coords[j][0] = p.x;
++      n.coords[j][1] = p.y;
++      n.coords[j][2] = p.z;
++      extend(box, p);
++   }
++   memcpy(dst, &n, sizeof(n));
++   return VK_SUCCESS;
++}
++
++struct host_tree {
++   uint8_t *base;
++   vk_aabb *bounds;
++   uint32_t leaf_start, stride, tag, next_box;
++
++   uint32_t build(uint32_t start, uint32_t count, vk_aabb &out, bool root = false)
++   {
++      if (count == 1 && !root) {
++         out = bounds[start];
++         return isnan(out.min.x) ? HASVK_BVH_INVALID_NODE : ((leaf_start + stride * start) | tag);
++      }
++      const uint32_t off = HASVK_BVH_HEADER_SIZE + next_box++ * HASVK_BVH_BOX_SIZE;
++      hasvk_bvh_box_node n = {};
++      out = empty_bounds();
++      for (uint32_t i = 0; i < 2; i++) {
++         uint32_t len = i ? count / 2 : (count + 1) / 2;
++         vk_aabb b = empty_bounds();
++         n.children[i] = len ? build(start, len, b) : HASVK_BVH_INVALID_NODE;
++         start += len;
++         if (n.children[i] != HASVK_BVH_INVALID_NODE) {
++            extend(out, b.min);
++            extend(out, b.max);
++            auto pad = [](float v) { return fmaxf(fabsf(v), 1.0f) * 0x1p-23f; };
++            b.min = {b.min.x - pad(b.min.x), b.min.y - pad(b.min.y), b.min.z - pad(b.min.z)};
++            b.max = {b.max.x + pad(b.max.x), b.max.y + pad(b.max.y), b.max.z + pad(b.max.z)};
++         }
++         n.bounds[i] = b;
++      }
++      memcpy(base + off, &n, sizeof(n));
++      return isnan(out.min.x) ? HASVK_BVH_INVALID_NODE : (off | hasvk_bvh_node_internal);
++   }
++};
++
++static VkResult
++host_build(const VkAccelerationStructureBuildGeometryInfoKHR &info,
++           const VkAccelerationStructureBuildRangeInfoKHR *ranges)
++{
++   mapped_as dst(info.dstAccelerationStructure);
++   if (dst.status != VK_SUCCESS)
++      return dst.status;
++   const auto type = vk_get_as_geometry_type(&info);
++   const bool top = type == VK_GEOMETRY_TYPE_INSTANCES_KHR;
++   const uint32_t stride = leaf_size(type);
++   uint64_t count = 0;
++   for (uint32_t g = 0; g < info.geometryCount; g++)
++      count += ranges[g].primitiveCount;
++   if (count * (stride + HASVK_BVH_BOX_SIZE + 8ull) + 256 > UINT32_MAX)
++      return VK_ERROR_OUT_OF_DEVICE_MEMORY;
++   auto layout = get_layout(type, count);
++   if (layout.size > dst.as->size)
++      return VK_ERROR_OUT_OF_DEVICE_MEMORY;
++   memset(dst.map.data, 0, layout.size);
++   auto *h = dst.header();
++   h->compacted_size = layout.size;
++   h->leaf_nodes_offset = layout.leaf_nodes_offset;
++   h->instance_count = top ? count : 0;
++   h->serialization_size = layout.size + sizeof(vk_accel_struct_serialization_header) +
++                           h->instance_count * 8;
++   uint32_t tag = top ? hasvk_bvh_node_instance :
++      type == VK_GEOMETRY_TYPE_TRIANGLES_KHR ? hasvk_bvh_node_triangle : hasvk_bvh_node_aabb;
++   auto *bounds = static_cast<vk_aabb *>(info.scratchData.hostAddress);
++   host_tree tree = {dst.map.data, bounds, h->leaf_nodes_offset, stride, tag, 0};
++   uint32_t leaf = 0;
++   for (uint32_t g = 0; g < info.geometryCount; g++) {
++      const auto &geom = info.pGeometries ? info.pGeometries[g] : *info.ppGeometries[g];
++      const auto &range = ranges[g];
++      if (geom.geometryType != type)
++         return VK_ERROR_FEATURE_NOT_PRESENT;
++      const uint32_t flags = g | ((geom.flags & VK_GEOMETRY_OPAQUE_BIT_KHR) ? HASVK_GEOMETRY_OPAQUE : 0);
++      for (uint32_t j = 0; j < range.primitiveCount; j++, leaf++) {
++         uint8_t *node = dst.map.data + h->leaf_nodes_offset + leaf * stride;
++         vk_aabb &b = bounds[leaf];
++         b = empty_bounds();
++         VkResult result = VK_SUCCESS;
++         switch (type) {
++         case VK_GEOMETRY_TYPE_INSTANCES_KHR:
++            result = encode_instance(geom.geometry.instances, range.primitiveOffset, j, node, b);
++            break;
++         case VK_GEOMETRY_TYPE_TRIANGLES_KHR:
++            result = encode_triangle(geom.geometry.triangles, range, j, flags, node, b);
++            break;
++         case VK_GEOMETRY_TYPE_AABBS_KHR: {
++            const auto &a = geom.geometry.aabbs;
++            const auto *ptr = static_cast<const uint8_t *>(a.data.hostAddress);
++            b = read_value<vk_aabb>(ptr + range.primitiveOffset + j * a.stride);
++            const hasvk_bvh_aabb_node n = {b, j, flags};
++            memcpy(node, &n, sizeof(n));
++            break;
++         }
++         default: return VK_ERROR_FEATURE_NOT_PRESENT;
++         }
++         if (result != VK_SUCCESS)
++            return result;
++      }
++   }
++   tree.build(0, count, h->bounds, true);
++   return VK_SUCCESS;
++}
++
++static VkResult
++finished(VkDeferredOperationKHR op)
++{
++   return op != VK_NULL_HANDLE ? VK_OPERATION_NOT_DEFERRED_KHR : VK_SUCCESS;
++}
++} // namespace
++
++extern "C" VKAPI_ATTR VkResult VKAPI_CALL
++anv_BuildAccelerationStructuresKHR(VkDevice device, VkDeferredOperationKHR op, uint32_t count,
++                                   const VkAccelerationStructureBuildGeometryInfoKHR *infos,
++                                   const VkAccelerationStructureBuildRangeInfoKHR *const *ranges)
++{
++   for (uint32_t i = 0; i < count; i++) {
++      VkResult r = host_build(infos[i], ranges[i]);
++      if (r != VK_SUCCESS)
++         return r;
++   }
++   return finished(op);
++}
++
++extern "C" VKAPI_ATTR VkResult VKAPI_CALL
++anv_WriteAccelerationStructuresPropertiesKHR(VkDevice device, uint32_t count,
++                                             const VkAccelerationStructureKHR *handles,
++                                             VkQueryType query, size_t size, void *data, size_t stride)
++{
++   if (count && (size < sizeof(VkDeviceSize) || stride < sizeof(VkDeviceSize) ||
++                 (count - 1) > (size - sizeof(VkDeviceSize)) / stride))
++      return VK_ERROR_UNKNOWN;
++   for (uint32_t i = 0; i < count; i++) {
++      mapped_as src(handles[i]);
++      if (!src.valid())
++         return src.status != VK_SUCCESS ? src.status : VK_ERROR_UNKNOWN;
++      const auto *h = src.header();
++      VkDeviceSize value;
++      switch (query) {
++      case VK_QUERY_TYPE_ACCELERATION_STRUCTURE_COMPACTED_SIZE_KHR:
++      case VK_QUERY_TYPE_ACCELERATION_STRUCTURE_SIZE_KHR: value = h->compacted_size; break;
++      case VK_QUERY_TYPE_ACCELERATION_STRUCTURE_SERIALIZATION_SIZE_KHR: value = h->serialization_size; break;
++      case VK_QUERY_TYPE_ACCELERATION_STRUCTURE_SERIALIZATION_BOTTOM_LEVEL_POINTERS_KHR:
++         value = h->instance_count; break;
++      default: return VK_ERROR_FEATURE_NOT_PRESENT;
++      }
++      memcpy(static_cast<uint8_t *>(data) + i * stride, &value, sizeof(value));
++   }
++   return VK_SUCCESS;
++}
++
++extern "C" VKAPI_ATTR VkResult VKAPI_CALL
++anv_CopyAccelerationStructureKHR(VkDevice device, VkDeferredOperationKHR op,
++                                 const VkCopyAccelerationStructureInfoKHR *info)
++{
++   mapped_as src(info->src), dst(info->dst);
++   if (!src.valid() || dst.status != VK_SUCCESS || src.header()->compacted_size > dst.as->size)
++      return VK_ERROR_UNKNOWN;
++   memcpy(dst.map.data, src.map.data, src.header()->compacted_size);
++   return finished(op);
++}
++
++/* Serialized host instance lists carry Vulkan handles. Traversal needs
++ * arena addresses instead. Resolve through live objects on this device. */
++extern "C" VKAPI_ATTR VkResult VKAPI_CALL
++anv_CreateAccelerationStructureKHR(VkDevice dev, const VkAccelerationStructureCreateInfoKHR *info,
++                                   const VkAllocationCallbacks *alloc, VkAccelerationStructureKHR *out)
++{
++   VK_FROM_HANDLE(vk_device, device, dev);
++   if (!device->enabled_features.accelerationStructureHostCommands)
++      return vk_common_CreateAccelerationStructureKHR(dev, info, alloc, out);
++   auto *entry = static_cast<hsw_as_entry *>(vk_alloc(&device->alloc, sizeof(hsw_as_entry), 8,
++                                                       VK_SYSTEM_ALLOCATION_SCOPE_OBJECT));
++   if (!entry)
++      return VK_ERROR_OUT_OF_HOST_MEMORY;
++   VkResult result = vk_common_CreateAccelerationStructureKHR(dev, info, alloc, out);
++   if (result != VK_SUCCESS) {
++      vk_free(&device->alloc, entry);
++      return result;
++   }
++
++   auto *rt = rt_dev(device);
++   entry->handle = *out;
++   simple_mtx_lock(&rt->as_lock);
++   entry->next = rt->structures;
++   rt->structures = entry;
++   simple_mtx_unlock(&rt->as_lock);
++   return VK_SUCCESS;
++}
++
++extern "C" VKAPI_ATTR void VKAPI_CALL
++anv_DestroyAccelerationStructureKHR(VkDevice dev, VkAccelerationStructureKHR handle,
++                                    const VkAllocationCallbacks *alloc)
++{
++   VK_FROM_HANDLE(vk_device, device, dev);
++   if (handle && device->enabled_features.accelerationStructureHostCommands) {
++      auto *rt = rt_dev(device);
++      simple_mtx_lock(&rt->as_lock);
++      auto **it = &rt->structures;
++      while (*it && (*it)->handle != handle)
++         it = &(*it)->next;
++      auto *entry = *it;
++      if (entry)
++         *it = entry->next;
++      simple_mtx_unlock(&rt->as_lock);
++      if (entry)
++         vk_free(&device->alloc, entry);
++   }
++   vk_common_DestroyAccelerationStructureKHR(dev, handle, alloc);
++}
++
++static uint64_t
++host_reference(anv_hsw_rt_device *rt, uint64_t value, bool to_address)
++{
++   if (!value)
++      return 0;
++   uint64_t result = 0;
++   simple_mtx_lock(&rt->as_lock);
++   for (auto *e = rt->structures; e; e = e->next) {
++      auto *as = vk_acceleration_structure_from_handle(e->handle);
++      if (to_address && value != uint64_t(e->handle))
++         continue;
++      if (!as->buffer || !as->buffer->device_address)
++         continue;
++      const uint64_t va = vk_acceleration_structure_get_va(as);
++      if (to_address || value == va) {
++         result = to_address ? va : uint64_t(e->handle);
++         break;
++      }
++   }
++   simple_mtx_unlock(&rt->as_lock);
++   return result;
++}
++
++extern "C" VKAPI_ATTR VkResult VKAPI_CALL
++anv_CopyAccelerationStructureToMemoryKHR(VkDevice dev, VkDeferredOperationKHR op,
++                                         const VkCopyAccelerationStructureToMemoryInfoKHR *info)
++{
++   VK_FROM_HANDLE(vk_device, device, dev);
++   auto *rt = rt_dev(device);
++   mapped_as src(info->src);
++   if (!src.valid())
++      return VK_ERROR_UNKNOWN;
++   const auto *h = src.header();
++   auto *out = static_cast<vk_accel_struct_serialization_header *>(info->dst.hostAddress);
++   const uint64_t bytes = sizeof(*out) + 8ull * h->instance_count + h->compacted_size;
++   if (bytes != h->serialization_size)
++      return VK_ERROR_UNKNOWN;
++   memcpy(out->driver_uuid, rt->driver_uuid, VK_UUID_SIZE);
++   memcpy(out->accel_struct_compat, rt->cache_uuid, VK_UUID_SIZE);
++   out->serialization_size = bytes;
++   out->deserialization_size = h->compacted_size;
++   out->instance_count = h->instance_count;
++   for (uint32_t i = 0; i < h->instance_count; i++) {
++      const auto *p = src.map.data + h->leaf_nodes_offset + i * HASVK_BVH_INSTANCE_SIZE;
++      const uint64_t addr = read_value<uint64_t>(p);
++      out->instances[i] = host_reference(rt, addr, false);
++      if (addr && !out->instances[i])
++         return VK_ERROR_UNKNOWN;
++   }
++   memcpy(out->instances + h->instance_count, src.map.data, h->compacted_size);
++   return finished(op);
++}
++
++extern "C" VKAPI_ATTR VkResult VKAPI_CALL
++anv_CopyMemoryToAccelerationStructureKHR(VkDevice dev, VkDeferredOperationKHR op,
++                                         const VkCopyMemoryToAccelerationStructureInfoKHR *info)
++{
++   VK_FROM_HANDLE(vk_device, device, dev);
++   auto *rt = rt_dev(device);
++   mapped_as dst(info->dst);
++   if (dst.status != VK_SUCCESS)
++      return dst.status;
++   const auto *s = static_cast<const vk_accel_struct_serialization_header *>(info->src.hostAddress);
++   if (memcmp(s->driver_uuid, rt->driver_uuid, VK_UUID_SIZE) ||
++       memcmp(s->accel_struct_compat, rt->cache_uuid, VK_UUID_SIZE) ||
++       s->deserialization_size < HASVK_BVH_HEADER_SIZE || s->deserialization_size > dst.as->size ||
++       s->instance_count > s->deserialization_size / HASVK_BVH_INSTANCE_SIZE ||
++       s->serialization_size != sizeof(*s) + 8ull * s->instance_count + s->deserialization_size)
++      return VK_ERROR_UNKNOWN;
++   memcpy(dst.map.data, s->instances + s->instance_count, s->deserialization_size);
++   const auto *h = dst.header();
++   if (!dst.valid() || h->compacted_size != s->deserialization_size ||
++       h->instance_count != s->instance_count || h->serialization_size != s->serialization_size)
++      return VK_ERROR_UNKNOWN;
++   for (uint32_t i = 0; i < h->instance_count; i++) {
++      uint64_t addr = host_reference(rt, s->instances[i], true);
++      if (!addr && s->instances[i])
++         return VK_ERROR_UNKNOWN;
++      memcpy(dst.map.data + h->leaf_nodes_offset + i * HASVK_BVH_INSTANCE_SIZE, &addr, sizeof(addr));
++   }
++   return finished(op);
++}
+diff --git a/src/intel/vulkan_hasvk/anv_hsw_packed.h b/src/intel/vulkan_hasvk/anv_hsw_packed.h
+new file mode 100644
+index 0000000..c008c75
+--- /dev/null
++++ b/src/intel/vulkan_hasvk/anv_hsw_packed.h
+@@ -0,0 +1,16 @@
++/* SPDX-License-Identifier: MIT */
++#pragma once
++#include "util/u_debug.h"
++
++/* Haswell renders 4444 and 5551 with alpha in the high bits. Store
++ * optimal images that way, rotating each texel at raw-copy boundaries. */
++static inline unsigned
++hsw_alpha_bits(const struct intel_device_info *info, VkFormat fmt, VkImageTiling tiling)
++{
++   if (info->verx10 != 75 || tiling != VK_IMAGE_TILING_OPTIMAL ||
++       (fmt != VK_FORMAT_R4G4B4A4_UNORM_PACK16 && fmt != VK_FORMAT_R5G5B5A1_UNORM_PACK16) ||
++       !debug_get_bool_option("HASVK_PACKED_ALPHA", false))
++      return 0;
++
++   return fmt == VK_FORMAT_R4G4B4A4_UNORM_PACK16 ? 4 : 1;
++}
+diff --git a/src/intel/vulkan_hasvk/anv_hsw_rt.h b/src/intel/vulkan_hasvk/anv_hsw_rt.h
+index d6f6f40..0a99f77 100644
+--- a/src/intel/vulkan_hasvk/anv_hsw_rt.h
++++ b/src/intel/vulkan_hasvk/anv_hsw_rt.h
+@@ -44,6 +44,14 @@ VkResult anv_hsw_rt_device_create(struct vk_device *device, const uint8_t *drive
+ void anv_hsw_rt_device_destroy(struct vk_device *device, struct anv_hsw_rt_device *rt);
+ 
+ /* C bridge, anv_cmd_buffer.c */
++struct vk_acceleration_structure;
++struct hsw_as_mapping {
++   void *base;
++   size_t length;
++   uint8_t *data;
++};
++VkResult anv_hsw_map_as(struct vk_acceleration_structure *as, struct hsw_as_mapping *map);
++void anv_hsw_unmap_as(struct vk_device *vk, struct hsw_as_mapping *map);
+ struct anv_hsw_rt_device *anv_hsw_rt_get(struct vk_device *device);
+ void anv_hsw_rt_save_compute(struct vk_command_buffer *cmd, struct anv_hsw_saved_compute *s);
+ void anv_hsw_rt_restore_compute(struct vk_command_buffer *cmd, const struct anv_hsw_saved_compute *s);
+diff --git a/src/intel/vulkan_hasvk/anv_hsw_rt_as.cpp b/src/intel/vulkan_hasvk/anv_hsw_rt_as.cpp
+index c1affb3..e87ec27 100644
+--- a/src/intel/vulkan_hasvk/anv_hsw_rt_as.cpp
++++ b/src/intel/vulkan_hasvk/anv_hsw_rt_as.cpp
+@@ -26,6 +26,10 @@
+ #include "vk_acceleration_structure.h"
+ #include "vk_alloc.h"
+ #include "vk_buffer.h"
++#include "vk_format.h"
++#include "vk_common_entrypoints.h"
++#include "util/simple_mtx.h"
++#include <math.h>
+ #include "vk_command_buffer.h"
+ #include "vk_device.h"
+ #include "vk_meta.h"
+@@ -67,7 +71,14 @@ static_assert(sizeof(struct hasvk_encode_args) <= 128, "encode args fit the push
+ /* SIMD16 is the Haswell compute width the builder's subgroup code runs at. */
+ #define HASVK_BVH_SUBGROUP_SIZE 16
+ 
++struct hsw_as_entry {
++   VkAccelerationStructureKHR handle;
++   hsw_as_entry *next;
++};
++
+ struct anv_hsw_rt_device {
++   simple_mtx_t as_lock;
++   hsw_as_entry *structures;
+    struct vk_meta_device meta;
+    uint8_t driver_uuid[VK_UUID_SIZE];
+    uint8_t cache_uuid[VK_UUID_SIZE];
+@@ -440,6 +451,13 @@ anv_GetAccelerationStructureBuildSizesKHR(VkDevice device, VkAccelerationStructu
+ {
+    struct vk_acceleration_structure_build_args args = build_args();
+    vk_get_as_build_sizes(device, buildType, pBuildInfo, pMaxPrimitiveCounts, pSizeInfo, &args);
++   if (buildType != VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR) {
++      VkDeviceSize bytes = 0;
++      for (uint32_t i = 0; i < pBuildInfo->geometryCount; i++)
++         bytes += VkDeviceSize(pMaxPrimitiveCounts[i]) * sizeof(vk_aabb);
++      pSizeInfo->buildScratchSize = MAX2(pSizeInfo->buildScratchSize, bytes);
++      pSizeInfo->updateScratchSize = MAX2(pSizeInfo->updateScratchSize, bytes);
++   }
+ }
+ 
+ extern "C" VKAPI_ATTR void VKAPI_CALL
+@@ -471,6 +489,7 @@ anv_hsw_rt_device_create(struct vk_device *device, const uint8_t *driver_uuid,
+       vk_free(&device->alloc, rt);
+       return result;
+    }
++   simple_mtx_init(&rt->as_lock, mtx_plain);
+    memcpy(rt->driver_uuid, driver_uuid, VK_UUID_SIZE);
+    memcpy(rt->cache_uuid, cache_uuid, VK_UUID_SIZE);
+ 
+@@ -487,6 +506,8 @@ anv_hsw_rt_device_destroy(struct vk_device *device, struct anv_hsw_rt_device *rt
+ {
+    if (!rt)
+       return;
++   simple_mtx_destroy(&rt->as_lock);
+    vk_meta_device_finish(device, &rt->meta);
+    vk_free(&device->alloc, rt);
+ }
++#include "anv_hsw_host_as.hpp"
+diff --git a/src/intel/vulkan_hasvk/anv_image.c b/src/intel/vulkan_hasvk/anv_image.c
+index a271197..c25a6c2 100644
+--- a/src/intel/vulkan_hasvk/anv_image.c
++++ b/src/intel/vulkan_hasvk/anv_image.c
+@@ -31,6 +31,7 @@
+ 
+ #include "anv_command_host_copy.h"
+ #include "anv_private.h"
++#include "util/u_debug.h"
+ #include "anv_hsw_video.h"
+ #include "util/u_debug.h"
+ #include "vk_util.h"
+@@ -2033,6 +2034,24 @@ anv_command_host_plane_put(VkDevice _device, struct anv_command_host_plane *p)
+    p->mapping = NULL;
+ }
+ 
++/* A GENERAL attachment with no other allowed use cannot be sampled or
++ * accessed by raw transfers. Keep its CCS_D/MCS state through draws and
++ * clears, just as for COLOR_ATTACHMENT_OPTIMAL. Other uses must remain
++ * readable without a layout change. Haswell never allocates HiZ here. */
++static bool
++hsw_attachment_layout(const struct intel_device_info *devinfo,
++                      const struct anv_image *image, VkImageLayout layout)
++{
++   if (layout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL)
++      return true;
++   const VkImageUsageFlags attachments =
++      VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT;
++   return devinfo->verx10 == 75 && layout == VK_IMAGE_LAYOUT_GENERAL &&
++          (image->vk.usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) &&
++          !(image->vk.usage & ~attachments) &&
++          debug_get_bool_option("HASVK_GENERAL_ATTACHMENTS", false);
++}
++
+ /**
+  * This function returns the assumed isl_aux_state for a given VkImageLayout.
+  * Because Vulkan image layouts don't map directly to isl_aux_state enums, the
+@@ -2175,7 +2194,7 @@ anv_layout_to_aux_state(const struct intel_device_info * const devinfo,
+    switch (aux_usage) {
+    case ISL_AUX_USAGE_CCS_D:
+       /* We only support clear in exactly one state */
+-      if (layout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL) {
++      if (hsw_attachment_layout(devinfo, image, layout)) {
+          assert(aux_supported);
+          assert(clear_supported);
+          return ISL_AUX_STATE_PARTIAL_CLEAR;
+@@ -2311,7 +2330,7 @@ anv_layout_to_fast_clear_type(const struct intel_device_info * const devinfo,
+    case ISL_AUX_STATE_COMPRESSED_CLEAR:
+       if (aspect == VK_IMAGE_ASPECT_DEPTH_BIT) {
+          return ANV_FAST_CLEAR_DEFAULT_VALUE;
+-      } else if (layout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL) {
++      } else if (hsw_attachment_layout(devinfo, image, layout)) {
+          /* The image might not support non zero fast clears when mutable. */
+          if (!image->planes[plane].can_non_zero_fast_clear)
+             return ANV_FAST_CLEAR_DEFAULT_VALUE;
+diff --git a/src/intel/vulkan_hasvk/genX_cmd_buffer.c b/src/intel/vulkan_hasvk/genX_cmd_buffer.c
+index 760daa3..1ebd8b4 100644
+--- a/src/intel/vulkan_hasvk/genX_cmd_buffer.c
++++ b/src/intel/vulkan_hasvk/genX_cmd_buffer.c
+@@ -25,6 +25,7 @@
+ #include <stdbool.h>
+ 
+ #include "anv_private.h"
++#include "anv_hsw_bias.h"
+ #include "anv_measure.h"
+ #include "vk_format.h"
+ #include "vk_render_pass.h"
+@@ -424,8 +425,8 @@ anv_can_hiz_clear_ds_view(struct anv_device *device,
+       return false;
+ 
+    assert(GFX_VER == 8);
+-   assert(iview->vk.format != VK_FORMAT_D16_UNORM_S8_UINT);
+-   if (iview->vk.format == VK_FORMAT_D16_UNORM) {
++   if (iview->vk.format == VK_FORMAT_D16_UNORM ||
++       iview->vk.format == VK_FORMAT_D16_UNORM_S8_UINT) {
+       /* From the BDW PRM, Vol 7, "Depth Buffer Clear":
+        *
+        *   The following restrictions apply only if the depth buffer surface
+@@ -3249,6 +3250,9 @@ cmd_buffer_emit_viewport(struct anv_cmd_buffer *cmd_buffer)
+       /* Fix depth test misrenderings by lowering translated depth range */
+       if (instance->drirc.quality.lower_depth_range_rate != 1.0f)
+          sfv.ViewportMatrixElementm32 *= instance->drirc.quality.lower_depth_range_rate;
++#if GFX_VERx10 == 75
++      sfv.ViewportMatrixElementm32 += hsw_depth_bias(cmd_buffer).translate;
++#endif
+ 
+       const uint32_t fb_size_max = 1 << 14;
+       uint32_t x_min = 0, x_max = fb_size_max;
+@@ -3730,6 +3734,8 @@ genX(cmd_buffer_flush_gfx_state)(struct anv_cmd_buffer *cmd_buffer)
+    if ((cmd_buffer->state.gfx.dirty & (ANV_CMD_DIRTY_PIPELINE |
+                                        ANV_CMD_DIRTY_RENDER_TARGETS)) ||
+        BITSET_TEST(dyn->dirty, MESA_VK_DYNAMIC_VP_VIEWPORTS) ||
++       BITSET_TEST(dyn->dirty, MESA_VK_DYNAMIC_RS_DEPTH_BIAS_ENABLE) ||
++       BITSET_TEST(dyn->dirty, MESA_VK_DYNAMIC_RS_DEPTH_BIAS_FACTORS) ||
+        BITSET_TEST(dyn->dirty, MESA_VK_DYNAMIC_VP_SCISSORS)) {
+       cmd_buffer_emit_viewport(cmd_buffer);
+       cmd_buffer_emit_depth_viewport(cmd_buffer,
+diff --git a/src/intel/vulkan_hasvk/gfx7_cmd_buffer.c b/src/intel/vulkan_hasvk/gfx7_cmd_buffer.c
+index 63a60e2..dcbf6ce 100644
+--- a/src/intel/vulkan_hasvk/gfx7_cmd_buffer.c
++++ b/src/intel/vulkan_hasvk/gfx7_cmd_buffer.c
+@@ -28,6 +28,7 @@
+ #include <fcntl.h>
+ 
+ #include "anv_private.h"
++#include "anv_hsw_bias.h"
+ #include "vk_format.h"
+ 
+ #include "genxml/gen_macros.h"
+@@ -91,6 +92,7 @@ genX(cmd_buffer_flush_dynamic_state)(struct anv_cmd_buffer *cmd_buffer)
+                        !cmd_buffer->state.gfx.has_uint_rt;
+ 
+       uint32_t sf_dw[GENX(3DSTATE_SF_length)];
++      const struct hsw_depth_bias bias = hsw_depth_bias(cmd_buffer);
+       struct GENX(3DSTATE_SF) sf = {
+          GENX(3DSTATE_SF_header),
+          .DepthBufferSurfaceFormat = get_depth_format(cmd_buffer),
+@@ -102,9 +104,9 @@ genX(cmd_buffer_flush_dynamic_state)(struct anv_cmd_buffer *cmd_buffer)
+          .GlobalDepthOffsetEnableSolid       = dyn->rs.depth_bias.enable,
+          .GlobalDepthOffsetEnableWireframe   = dyn->rs.depth_bias.enable,
+          .GlobalDepthOffsetEnablePoint       = dyn->rs.depth_bias.enable,
+-         .GlobalDepthOffsetConstant          = dyn->rs.depth_bias.constant_factor,
+-         .GlobalDepthOffsetScale             = dyn->rs.depth_bias.slope_factor,
+-         .GlobalDepthOffsetClamp             = dyn->rs.depth_bias.clamp,
++         .GlobalDepthOffsetConstant          = bias.constant,
++         .GlobalDepthOffsetScale             = bias.slope,
++         .GlobalDepthOffsetClamp             = bias.clamp,
+       };
+       GENX(3DSTATE_SF_pack)(NULL, sf_dw, &sf);
+ 
+diff --git a/src/vulkan/runtime/bvh/vk_bvh_helpers.h b/src/vulkan/runtime/bvh/vk_bvh_helpers.h
+index f778e71..671b61d 100644
+--- a/src/vulkan/runtime/bvh/vk_bvh_helpers.h
++++ b/src/vulkan/runtime/bvh/vk_bvh_helpers.h
+@@ -181,6 +181,10 @@ load_vertices(VOID_REF vertices, triangle_indices indices, uint32_t vertex_forma
+          vertex.x = max(-1.0, DEREF(INDEX(int16_t, vertex_ptr, 0)) / float(0x7FFF));
+          vertex.y = max(-1.0, DEREF(INDEX(int16_t, vertex_ptr, 1)) / float(0x7FFF));
+          break;
++#ifdef HASVK_HSW_BVH_FP64
++      /* These three-component inputs share the xyz-only loads below. */
++      case VK_FORMAT_R16G16B16_SNORM:
++#endif
+       case VK_FORMAT_R16G16B16A16_SNORM:
+          vertex.x = max(-1.0, DEREF(INDEX(int16_t, vertex_ptr, 0)) / float(0x7FFF));
+          vertex.y = max(-1.0, DEREF(INDEX(int16_t, vertex_ptr, 1)) / float(0x7FFF));
+@@ -190,6 +194,9 @@ load_vertices(VOID_REF vertices, triangle_indices indices, uint32_t vertex_forma
+          vertex.x = max(-1.0, DEREF(INDEX(int8_t, vertex_ptr, 0)) / float(0x7F));
+          vertex.y = max(-1.0, DEREF(INDEX(int8_t, vertex_ptr, 1)) / float(0x7F));
+          break;
++#ifdef HASVK_HSW_BVH_FP64
++      case VK_FORMAT_R8G8B8_SNORM:
++#endif
+       case VK_FORMAT_R8G8B8A8_SNORM:
+          vertex.x = max(-1.0, DEREF(INDEX(int8_t, vertex_ptr, 0)) / float(0x7F));
+          vertex.y = max(-1.0, DEREF(INDEX(int8_t, vertex_ptr, 1)) / float(0x7F));

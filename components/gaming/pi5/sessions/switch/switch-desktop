@@ -1,0 +1,249 @@
+#!/usr/bin/env bash
+# Put a desktop on the Pi's screen. Run as root by command-desktop-switch@.service.
+#
+#   kde | omarchy  swap the full desktop on tty1. The other desktop stops.
+#   gaming         Gaming Mode (Steam Big Picture) on tty2. The desktop on tty1
+#                  keeps running underneath, with its windows, and comes back.
+#   play           the same, running only the game command-play asked for.
+#   back           leave Gaming Mode for the desktop it was opened from.
+#   guard          the safety timer: go back unless Gaming Mode was confirmed.
+#
+# Paths can be moved for the off-Pi tests (tests/run-tests.sh).
+#
+# Another machine (the MacBook, components/intel/macbookpro11/run) puts a switch.env beside this
+# script with its own unit names and screen. Without one, the Pi's values below are used.
+set -euo pipefail
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+settings=${COMMAND_SWITCH_SETTINGS:-$here/switch.env}
+# shellcheck source=/dev/null
+[[ ! -r $settings ]] || . "$settings"
+run=${COMMAND_SWITCH_RUN:-/run}
+sys=${COMMAND_SWITCH_SYS:-/sys}
+self=${COMMAND_SWITCH_SELF:-$here/switch-desktop}
+timeout=${COMMAND_GAMING_TIMEOUT:-30}
+poll=${COMMAND_SWITCH_POLL:-0.25}
+state=$run/command-gaming-switch      # root-owned: where we came from, and progress
+ready=$run/command-gaming/ready       # written by the Gaming Mode session (its RuntimeDirectory)
+kde=${COMMAND_SWITCH_KDE_UNIT:-command-kde-console.service}
+omarchy=${COMMAND_SWITCH_OMARCHY_UNIT:-command-omarchy-console.service}
+inner=${COMMAND_SWITCH_INNER_UNIT-command-kde-inner.service}  # Omarchy nested in KDE; empty: none
+connectors=${COMMAND_SWITCH_CONNECTORS:-HDMI-A-*}               # lit connector that confirms the screen
+desktop_vt=1 gaming_vt=2
+guard=command-gaming-guard
+
+log() { echo "switch-desktop: $*" >&2; }
+active() { systemctl is-active --quiet "$1"; }
+unit_of() { [[ $1 == omarchy ]] && echo "$omarchy" || echo "$kde"; }
+running_desktop() {
+    if active "$kde"; then echo kde; elif active "$omarchy"; then echo omarchy; fi
+}
+gaming_unit() { echo "command-gaming@$1.service"; }
+# A unit that is starting, running or stopping still holds tty2.
+holds_screen() {
+    case $(systemctl is-active "$1" 2>/dev/null || true) in
+    active | activating | deactivating | reloading) return 0 ;;
+    esac
+    return 1
+}
+gaming_mode_now() {
+    local m
+    for m in steam play; do
+        if holds_screen "$(gaming_unit "$m")"; then echo "$m"; return; fi
+    done
+}
+foreground_vt() {
+    local tty
+    read -r tty <"$sys/class/tty/tty0/active" || return 0
+    echo "${tty#tty}"
+}
+
+# Omarchy starts only once KDE's runtime folder is gone. The document
+# portal can leave its empty mount point behind.
+clear_kde_runtime() {
+    if [[ -d $run/command-kde ]]; then
+        if mountpoint -q "$run/command-kde/doc"; then umount "$run/command-kde/doc"; fi
+        find "$run/command-kde" -depth -type d -empty -delete
+    fi
+}
+
+# Stop Gaming Mode. Forget the return first, so that the OnSuccess/OnFailure
+# return the gaming unit queues finds nothing left to do.
+stop_gaming() {
+    rm -f "$state/from" "$state/mode" "$state/confirmed"
+    systemctl stop "$guard.timer" 2>/dev/null || true
+    # The guard's own service runs this very script: never stop it from inside.
+    [[ $action == guard ]] || systemctl stop "$guard.service" 2>/dev/null || true
+    systemctl stop "$(gaming_unit steam)" "$(gaming_unit play)"
+    systemctl reset-failed "$(gaming_unit steam)" "$(gaming_unit play)" 2>/dev/null || true
+    rm -f "$ready" "$state/reserve-tty2"
+}
+
+# Show the desktop on tty1 again. It kept running under Gaming Mode; if it did
+# not survive (KDE's own OnFailure may already have started Omarchy), start
+# the desktop we came from so the screen is never left empty.
+show_desktop() {
+    local from=${1:-kde} unit i
+    chvt "$desktop_vt"
+    unit=$(unit_of "$from")
+    for ((i = 0; i < 20; i++)); do
+        [[ -z $(running_desktop) ]] || return 0
+        holds_screen "$kde" || holds_screen "$omarchy" || break
+        sleep "$poll"
+    done
+    [[ -z $(running_desktop) ]] || return 0
+    log "the $from desktop did not survive Gaming Mode; starting it again"
+    systemctl reset-failed "$kde" "$omarchy" 2>/dev/null || true
+    [[ $from != omarchy ]] || clear_kde_runtime
+    systemctl start "$unit"
+}
+
+back() {
+    local from=kde
+    [[ ! -r $state/from ]] || read -r from <"$state/from"
+    stop_gaming
+    show_desktop "$from"
+}
+
+# The screen is confirmed once the session said Gamescope is ready, tty2 is in
+# front with an active logind session on it, and a screen connector is lit.
+confirmed() {
+    local unit=$1
+    [[ -f $ready && ! -L $ready && $(foreground_vt) == "$gaming_vt" ]] || return 1
+    active "$unit" || return 1
+    local sid c
+    sid=$(loginctl show-seat seat0 -p ActiveSession --value 2>/dev/null) || return 1
+    [[ -n $sid && $(loginctl show-session "$sid" -p VTNr --value 2>/dev/null) == "$gaming_vt" ]] || return 1
+    [[ $(loginctl show-session "$sid" -p User --value 2>/dev/null) == 1000 &&
+       $(loginctl show-session "$sid" -p Active --value 2>/dev/null) == yes ]] || return 1
+    for c in "$sys"/class/drm/card*-$connectors/enabled; do
+        [[ ! -r $c || $(<"$c") != enabled ]] || return 0
+    done
+    return 1
+}
+
+gaming() {
+    local mode=$1 now from unit deadline
+    now=$(gaming_mode_now)
+    if [[ -n $now ]]; then
+        if [[ $now == "$mode" ]]; then
+            unit=$(gaming_unit "$now")
+            [[ -f $state/confirmed ]] && active "$unit" || return 1
+            chvt "$gaming_vt" # already open, perhaps behind Ctrl+Alt+F1: bring it back
+            deadline=$((SECONDS + timeout))
+            until confirmed "$unit"; do
+                if ! active "$unit" || ((SECONDS >= deadline)); then
+                    # An existing session can own unsaved work. Leave it running.
+                    chvt "$desktop_vt"
+                    return 1
+                fi
+                sleep "$poll"
+            done
+            return 0
+        fi
+        log "Gaming Mode is busy with $now"
+        return 75
+    fi
+    from=$(running_desktop)
+    if [[ -z $from ]]; then
+        log "no desktop is running on tty1"
+        return 1
+    fi
+    unit=$(gaming_unit "$mode")
+    echo "$from" >"$state/from"
+    echo "$mode" >"$state/mode"
+    rm -f "$state/confirmed" "$ready"
+    # The guarantee: even if this script is killed outright, the timer puts the
+    # desktop back unless Gaming Mode was confirmed first.
+    systemctl stop "$guard.timer" "$guard.service" 2>/dev/null || true
+    systemctl reset-failed "$guard.timer" "$guard.service" 2>/dev/null || true
+    systemd-run --quiet --unit="$guard" --on-active="$((timeout + 30))s" \
+        --timer-property=AccuracySec=1s --timer-property=RemainAfterElapse=no "$self" guard
+    # Until confirmed, any way out of this script returns to the desktop.
+    trap 'rc=$?; trap - EXIT; log "Gaming Mode did not come up; returning to $from"; back || true; exit $((rc ? rc : 1))' EXIT
+    trap 'exit 143' TERM
+    trap 'exit 130' INT
+    # Keep logind's automatic getty off tty2 (see getty@tty2.service.d).
+    : >"$state/reserve-tty2"
+    # Switch the VT first. logind then deactivates the desktop's session and
+    # KWin gives up DRM master; Gamescope's session becomes the active one.
+    chvt "$gaming_vt"
+    systemctl reset-failed "$unit" 2>/dev/null || true
+    systemctl start "$unit"
+    deadline=$((SECONDS + timeout))
+    until confirmed "$unit"; do
+        if ! holds_screen "$unit"; then
+            log "$unit stopped before the screen came up"
+            exit 1
+        fi
+        if ((SECONDS >= deadline)); then
+            log "the screen was not confirmed within ${timeout}s"
+            exit 1
+        fi
+        sleep "$poll"
+    done
+    : >"$state/confirmed"
+    systemctl stop "$guard.timer" "$guard.service" 2>/dev/null || true
+    trap - EXIT TERM INT
+}
+
+full_desktop() {
+    local to=$1 from_unit to_unit restore=0
+    local probe=${COMMAND_DESKTOP_READY:-$here/command-desktop-ready}
+    [[ -x $probe ]] || { log "missing desktop readiness check"; return 1; }
+    to_unit=$(unit_of "$to")
+    [[ $to == kde ]] && from_unit=$omarchy || from_unit=$kde
+    if [[ -n $(gaming_mode_now) || -e $state/from ]]; then stop_gaming; fi
+    if active "$to_unit"; then
+        [[ $(foreground_vt) == "$desktop_vt" ]] || chvt "$desktop_vt"
+        return 0
+    fi
+    if active "$from_unit"; then restore=1; fi
+    [[ -z $inner ]] || systemctl stop "$inner" 2>/dev/null || true
+    systemctl stop "$from_unit"
+    systemctl reset-failed "$from_unit" 2>/dev/null || true
+    if { [[ $to != omarchy ]] || clear_kde_runtime; } &&
+       { [[ $(foreground_vt) == "$desktop_vt" ]] || chvt "$desktop_vt"; } &&
+       systemctl start "$to_unit" && active "$to_unit" &&
+       "$probe" "$to" && active "$to_unit"; then
+        return 0
+    fi
+    log "$to did not become ready"
+    # KDE's own fallback may already have restored Omarchy.
+    if (( restore )) && ! active "$from_unit"; then
+        log "restoring $from_unit"
+        systemctl stop "$to_unit" || true
+        if [[ $from_unit == "$omarchy" ]]; then clear_kde_runtime; fi
+        systemctl reset-failed "$from_unit" 2>/dev/null || true
+        systemctl start "$from_unit"
+    fi
+    return 1
+}
+
+action=${1:-}
+case $action in
+kde | omarchy | gaming | play | back | guard) ;;
+*) echo "usage: $0 kde|omarchy|gaming|play|back|guard" >&2; exit 2 ;;
+esac
+mkdir -p -m 0755 "$state"
+# One switch at a time. A queued one (such as the return Gaming Mode's unit
+# asks for when it stops) waits for the current one.
+exec {lock}>"$state/lock"
+flock -w 120 "$lock"
+case $action in
+kde | omarchy) full_desktop "$action" ;;
+gaming) gaming steam ;;
+play) gaming play ;;
+back)
+    if [[ -e $state/from ]] || [[ -n $(gaming_mode_now) ]]; then
+        back
+    elif [[ $(foreground_vt) == "$gaming_vt" ]]; then
+        chvt "$desktop_vt" # nothing left on tty2: do not leave an empty screen
+    fi
+    ;;
+guard)
+    if [[ -e $state/from && ! -e $state/confirmed ]]; then
+        log "Gaming Mode was not confirmed in time; returning to the desktop"
+        back
+    fi
+    ;;
+esac

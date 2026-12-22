@@ -1,0 +1,11 @@
+[Unit]
+Description=Check the VM services after graphical startup
+ConditionKernelCommandLine=command.vmtest=1
+ConditionVirtualization=qemu
+
+[Timer]
+OnBootSec=180s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

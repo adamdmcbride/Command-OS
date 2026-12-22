@@ -1,0 +1,25 @@
+SHIMTEST modprobe rc=1 FAIL /mnt/command-os/work/claude-vk14/tools/modprobe.c:73 XB24/AB24 srgb LINEAR: image format properties result -11, external f
+MOD XR24/AR24       format  44 LINEAR planes 1 features 0x40000000c980 MISSING-NEEDED
+IFP XR24/AR24       LINEAR result -11 max 0x0 layers 0 external 0x0
+MOD XR24/AR24       format  44 UIF    planes 1 features 0x40008000dd83
+IFP XR24/AR24       UIF    result 0 max 8192x8192 layers 2048 external 0x6
+MOD XR24/AR24 srgb  format  50 LINEAR planes 1 features 0x40000000c980 MISSING-NEEDED
+IFP XR24/AR24 srgb  LINEAR result -11 max 0x0 layers 0 external 0x0
+MOD XR24/AR24 srgb  format  50 UIF    planes 1 features 0x40008000dd83
+IFP XR24/AR24 srgb  UIF    result 0 max 8192x8192 layers 2048 external 0x6
+MOD XB24/AB24       format  37 LINEAR planes 1 features 0x40000000c980 MISSING-NEEDED
+IFP XB24/AB24       LINEAR result -11 max 0x0 layers 0 external 0x0
+MOD XB24/AB24       format  37 UIF    planes 1 features 0x40018000dd83
+IFP XB24/AB24       UIF    result 0 max 8192x8192 layers 2048 external 0x6
+MOD XB24/AB24 srgb  format  43 LINEAR planes 1 features 0x40000000c980 MISSING-NEEDED
+IFP XB24/AB24 srgb  LINEAR result -11 max 0x0 layers 0 external 0x0
+MOD XB24/AB24 srgb  format  43 UIF    planes 1 features 0x40008000dd83
+IFP XB24/AB24 srgb  UIF    result 0 max 8192x8192 layers 2048 external 0x6
+MOD XR30/AR30       format  58 LINEAR planes 1 features 0x40000000c980 MISSING-NEEDED
+IFP XR30/AR30       LINEAR result -11 max 0x0 layers 0 external 0x0
+MOD XR30/AR30       format  58 UIF    planes 1 features 0x40008000dd83
+IFP XR30/AR30       UIF    result 0 max 8192x8192 layers 2048 external 0x6
+MOD XB30/AB30       format  64 LINEAR planes 1 features 0x40000000c980 MISSING-NEEDED
+IFP XB30/AB30       LINEAR result -11 max 0x0 layers 0 external 0x0
+MOD XB30/AB30       format  64 UIF    planes 1 features 0x40018000dd83
+IFP XB30/AB30       UIF    result 0 max 8192x8192 layers 2048 external 0x6

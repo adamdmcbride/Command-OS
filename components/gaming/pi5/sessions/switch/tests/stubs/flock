@@ -1,0 +1,17 @@
+#!/usr/bin/env python3
+"""flock [-n | -w SECONDS] FD, as util-linux, for hosts without it."""
+import fcntl, sys, time
+args, nb, wait = sys.argv[1:], False, None
+while args and args[0].startswith("-"):
+    a = args.pop(0)
+    if a == "-n": nb = True
+    elif a == "-w": wait = float(args.pop(0))
+fd = int(args[0])
+end = None if wait is None else time.time() + wait
+while True:
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        sys.exit(0)
+    except BlockingIOError:
+        if nb or (end is not None and time.time() > end): sys.exit(1)
+        time.sleep(0.02)

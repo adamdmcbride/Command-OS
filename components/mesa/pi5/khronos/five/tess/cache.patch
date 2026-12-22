@@ -1,0 +1,157 @@
+--- a/probe.cpp
++++ b/probe.cpp
+@@ -25,7 +25,9 @@
+     return out;
+ }
+ int main(int argc,char **argv){
+-    CHECK(argc==3 && access("/dev/dri",F_OK)!=0 && errno==ENOENT);
++    CHECK(argc==4 && access("/dev/dri",F_OK)!=0 && errno==ENOENT);
++    const bool produce=!std::strcmp(argv[3],"produce");
++    CHECK(produce || !std::strcmp(argv[3],"consume"));
+     const bool dependent=!std::strcmp(argv[1],"dependent");
+     CHECK(dependent || !std::strcmp(argv[1],"independent"));
+     CHECK(argv[2][0]>='0' && argv[2][0]<='8' && !argv[2][1]);
+@@ -63,6 +65,9 @@
+     robust.nullDescriptor=(flags>>2)&1u;v12.pNext=&robust;
+     auto generated=info<VkPhysicalDevicePrimitivesGeneratedQueryFeaturesEXT>(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRIMITIVES_GENERATED_QUERY_FEATURES_EXT);
+     generated.primitivesGeneratedQuery=flags==8;robust.pNext=&generated;
++    auto ctl=info<VkPhysicalDevicePipelineCreationCacheControlFeatures>(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_CREATION_CACHE_CONTROL_FEATURES);
++    ctl.pipelineCreationCacheControl=true;
++    generated.pNext=&ctl;
+     const char *ext[]={VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME,VK_KHR_PIPELINE_BINARY_EXTENSION_NAME,
+                        VK_EXT_ROBUSTNESS_2_EXTENSION_NAME,VK_EXT_PRIMITIVES_GENERATED_QUERY_EXTENSION_NAME};
+     auto dev=info<VkDeviceCreateInfo>(VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO);
+@@ -70,11 +75,6 @@
+     dev.enabledExtensionCount=4;dev.ppEnabledExtensionNames=ext;
+     VkDevice d{};
+     OK(vkCreateDevice(phys,&dev,nullptr,&d));
+-    auto properties=reinterpret_cast<PFN_vkGetPipelineExecutablePropertiesKHR>(vkGetDeviceProcAddr(d,"vkGetPipelineExecutablePropertiesKHR"));
+-    auto representations=reinterpret_cast<PFN_vkGetPipelineExecutableInternalRepresentationsKHR>(vkGetDeviceProcAddr(d,"vkGetPipelineExecutableInternalRepresentationsKHR"));
+-    CHECK(properties && representations);
+-    auto getKey=reinterpret_cast<PFN_vkGetPipelineKeyKHR>(vkGetDeviceProcAddr(d,"vkGetPipelineKeyKHR"));
+-    CHECK(getKey);
+     auto sl=info<VkDescriptorSetLayoutCreateInfo>(VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO);
+     VkDescriptorSetLayoutBinding b{0,VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,1,VK_SHADER_STAGE_VERTEX_BIT,nullptr};
+     b.stageFlags=VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT|VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT;
+@@ -91,15 +91,6 @@
+     compute.layout=layout;
+     compute.stage=vs; compute.stage.stage=VK_SHADER_STAGE_COMPUTE_BIT;
+     compute.stage.module=load(d,"emptycomp.spv");
+-    auto query=info<VkPipelineCreateInfoKHR>(VK_STRUCTURE_TYPE_PIPELINE_CREATE_INFO_KHR);
+-    query.pNext=&compute;
+-    auto cskey=info<VkPipelineBinaryKeyKHR>(VK_STRUCTURE_TYPE_PIPELINE_BINARY_KEY_KHR);
+-    OK(getKey(d,&query,&cskey));
+-    CHECK(cskey.keySize==32);
+-    std::printf("COMPUTE ");
+-    for(unsigned k=0;k<cskey.keySize;k++)std::printf("%02x",cskey.key[k]);
+-    std::puts("");
+-    vkDestroyShaderModule(d,compute.stage.module,nullptr);
+     auto fs=vs;fs.module=load(d,"empty.spv");fs.stage=VK_SHADER_STAGE_FRAGMENT_BIT;
+     auto tc=vs;
+     tc.module=load(d,dependent?"return.spv":"control.spv");
+@@ -130,54 +121,59 @@
+     pipeline.pRasterizationState=&rs;pipeline.pMultisampleState=&ms;pipeline.pColorBlendState=&cb;
+     pipeline.pTessellationState=&tess;
+     pipeline.layout=layout;pipeline.pStages=stages;
+-    auto dyn=info<VkPipelineDynamicStateCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO);
+-    VkDynamicState state=VK_DYNAMIC_STATE_RASTERIZER_DISCARD_ENABLE;
+-    dyn.dynamicStateCount=1;dyn.pDynamicStates=&state;
+-    for(int mode: {0,3,1,2,4,0,3}){
+-        rs.rasterizerDiscardEnable=mode==1 || mode==2 || mode==4;
+-        pipeline.pDynamicState=mode>=3?&dyn:nullptr;
+-        pipeline.stageCount=mode==2?3:4;
+-        auto create=info<VkPipelineCreateInfoKHR>(VK_STRUCTURE_TYPE_PIPELINE_CREATE_INFO_KHR);
+-        create.pNext=&pipeline;
+-        auto key=info<VkPipelineBinaryKeyKHR>(VK_STRUCTURE_TYPE_PIPELINE_BINARY_KEY_KHR);
+-        OK(getKey(d,&create,&key));
+-        CHECK(key.keySize && key.keySize<=sizeof(key.key));
+-        std::printf("KEY %d ",mode);
+-        for(unsigned k=0;k<key.keySize;k++)std::printf("%02x",key.key[k]);
+-        std::puts("");
+-        if(flags>1)continue;
+-        VkPipeline pipe{};
+-        OK(vkCreateGraphicsPipelines(d,VK_NULL_HANDLE,1,&pipeline,nullptr,&pipe));
+-        auto pi=info<VkPipelineInfoKHR>(VK_STRUCTURE_TYPE_PIPELINE_INFO_KHR);
+-        pi.pipeline=pipe;
+-        uint32_t n=0;
+-        OK(properties(d,&pi,&n,nullptr));CHECK(n>=2 && n<20);
+-        std::vector<VkPipelineExecutablePropertiesKHR> props(n,info<VkPipelineExecutablePropertiesKHR>(VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_PROPERTIES_KHR));
+-        OK(properties(d,&pi,&n,props.data()));
+-        uint32_t found=0;
+-        for(unsigned i=0;i<n;i++){
+-            if(props[i].stages!=tc.stage && props[i].stages!=te.stage)continue;
+-            auto e=info<VkPipelineExecutableInfoKHR>(VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_INFO_KHR);
+-            e.pipeline=pipe;e.executableIndex=i;
+-            uint32_t m=0;
+-            OK(representations(d,&e,&m,nullptr)); CHECK(m && m<=3);
+-            std::vector<VkPipelineExecutableInternalRepresentationKHR> ir(m,info<VkPipelineExecutableInternalRepresentationKHR>(VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_INTERNAL_REPRESENTATION_KHR));
+-            OK(representations(d,&e,&m,ir.data()));
+-            std::vector<std::vector<char>> data(m);
+-            for(unsigned j=0;j<m;j++){
+-                CHECK(ir[j].dataSize<1024*1024);
+-                data[j].resize(ir[j].dataSize+1);ir[j].pData=data[j].data();
+-            }
+-            OK(representations(d,&e,&m,ir.data()));
+-            for(auto &r:ir) if(!std::strncmp(r.name,"QPU",3)){
+-                CHECK(r.isText && r.dataSize);
+-                std::printf("BEGIN %d %s\n%s\nEND\n",mode,props[i].name,static_cast<const char*>(r.pData));
+-                ++found;
+-            }
++    pipeline.stageCount=4;
++    auto init=info<VkPipelineCacheCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO);
++    std::vector<char> data;
++    if(!produce){
++        std::ifstream f("blob", std::ios::binary | std::ios::ate);
++        const long n=f.tellg();CHECK(n>32 && n<4194304);
++        data.resize(n);CHECK(f.seekg(0).read(data.data(),n));
++        init.initialDataSize=data.size();init.pInitialData=data.data();
++    }
++    VkPipelineCache cache{};
++    OK(vkCreatePipelineCache(d,&init,nullptr,&cache));
++    auto replay=[&](bool cs,bool compile){
++        auto feedback=info<VkPipelineCreationFeedbackCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_CREATION_FEEDBACK_CREATE_INFO);
++        VkPipelineCreationFeedback detail{};
++        feedback.pPipelineCreationFeedback=&detail;
++        auto c=compute;
++        auto g=pipeline;
++        c.flags=g.flags=compile?0:VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT;
++        feedback.pNext=cs?c.pNext:g.pNext;
++        c.pNext=g.pNext=&feedback;
++        VkPipeline handle{};
++        const auto result=cs?vkCreateComputePipelines(d,cache,1,&c,nullptr,&handle):
++                             vkCreateGraphicsPipelines(d,cache,1,&g,nullptr,&handle);
++        if(result==VK_PIPELINE_COMPILE_REQUIRED){CHECK(!compile && !handle);return 0;}
++        CHECK(result==VK_SUCCESS && handle);
++        const bool hit=detail.flags & VK_PIPELINE_CREATION_FEEDBACK_APPLICATION_PIPELINE_CACHE_HIT_BIT;
++        CHECK(detail.flags & VK_PIPELINE_CREATION_FEEDBACK_VALID_BIT);
++        CHECK(hit!=compile);
++        vkDestroyPipeline(d,handle,nullptr);
++        return 1;
++    };
++    if(produce){
++        for(bool cs:{false,true}){
++            CHECK(!replay(cs,false));
++            CHECK(replay(cs,true));
++            CHECK(replay(cs,false));
+         }
+-        CHECK(found==4);
+-        vkDestroyPipeline(d,pipe,nullptr);
++        size_t bytes=0;
++        OK(vkGetPipelineCacheData(d,cache,&bytes,nullptr));
++        CHECK(bytes>32 && bytes<4194304);
++        data.resize(bytes);
++        OK(vkGetPipelineCacheData(d,cache,&bytes,data.data()));
++        CHECK(bytes==data.size());
++        std::ofstream f("blob",std::ios::binary|std::ios::trunc);
++        CHECK(f.write(data.data(),bytes));f.close();CHECK(f);
++        std::puts("CACHE_SAVED");
++    }else{
++        const int a=replay(false,false);
++        const int b=replay(true,false);
++        std::printf("FEATURE %u GRAPHICS %d COMPUTE %d\n",flags,a,b);
+     }
++    vkDestroyPipelineCache(d,cache,nullptr);
++    vkDestroyShaderModule(d,compute.stage.module,nullptr);
+     vkDestroyShaderModule(d,tc.module,nullptr);vkDestroyShaderModule(d,te.module,nullptr);
+     vkDestroyShaderModule(d,vs.module,nullptr);vkDestroyShaderModule(d,fs.module,nullptr);
+     vkDestroyPipelineLayout(d,layout,nullptr);vkDestroyDescriptorSetLayout(d,set,nullptr);

@@ -1,0 +1,9 @@
+#!/bin/sh
+# Started by kwin as its session program (--exit-with-session): writes KDE's session
+# settings for command-kde-run (this session has no ksmserver, so autostart entries never
+# run), then becomes plasmashell.
+umask 077
+dir=${XDG_RUNTIME_DIR:-/run/command-kde}
+env | grep -E '^(DBUS_SESSION_BUS_ADDRESS|DISPLAY|XAUTHORITY|WAYLAND_DISPLAY|XDG_RUNTIME_DIR|XDG_CONFIG_HOME|XDG_CURRENT_DESKTOP|XDG_SESSION_TYPE|XDG_DATA_DIRS|KDE_SESSION_VERSION)=' >"$dir/session.env.tmp" \
+    && mv -f "$dir/session.env.tmp" "$dir/session.env"
+exec /usr/bin/plasmashell "$@"

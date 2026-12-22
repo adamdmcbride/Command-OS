@@ -1,0 +1,55 @@
+#!/bin/bash
+# Read-only: could the Mac's home folder move out of the system tree, either into a Home.img loop file on
+# the ext4 root or onto its own partition cut from nvme0n1p5? Says what each needs; never writes.
+#   check-home ROOT          ROOT is / on the running Mac or a mounted Command OS Intel root
+# Exit: 0 a Home.img fits; 1 it does not (bytes short printed); 2 bad arguments; 3 already split.
+# Overrides (tests, or figures measured elsewhere): COMMAND_ROOT_FREE_BYTES instead of df,
+# COMMAND_HOME_USED_BYTES instead of du, COMMAND_HOME_IMAGE_BYTES instead of the size chosen here
+# (used plus a quarter, rounded up to whole GiB, at least 4 GiB), COMMAND_ROOT_KEEP_GIB (space kept
+# free for the system and its updates, default 8).
+set -uo pipefail
+say() { printf '%s\n' "$*"; }
+stop() { say "check-home: $*" >&2; exit 2; }
+(( $# == 1 )) || stop "use: check-home command-os-root"
+root=${1%/}; [[ -n $root ]] || root=/
+grep -Eqs '^ID="?steamos"?$' "$root/usr/lib/os-release" || stop "$root is not a Command OS root"
+[[ -d $root/home ]] || stop "$root/home is missing"
+number() { [[ $1 =~ ^[0-9]+$ ]] || stop "$2 is not a number: $1"; }
+gib=1073741824
+
+unit=$root/etc/systemd/system/home.mount
+if [[ -f $unit && ! -L $unit ]] && grep -q 'Home.img' "$unit"; then
+    say "home: already in Home.img ($unit)"; exit 3
+elif [[ -L $unit && $(readlink "$unit") == /dev/null ]]; then
+    say "home.mount: SteamOS's unit is masked; a Home.img unit would replace the mask, as on the Pi"
+else
+    say "home.mount: no Command OS override in $root/etc/systemd/system; check \`systemctl cat home.mount\` first (SteamOS ships one for its own home partition)"
+fi
+
+if [[ -n ${COMMAND_ROOT_FREE_BYTES:-} ]]; then free=$COMMAND_ROOT_FREE_BYTES
+else free=$(df -Pk "$root" 2>/dev/null | awk 'NR==2 {print $4 * 1024}'); fi
+number "${free:-}" "free space of $root"
+if [[ -n ${COMMAND_HOME_USED_BYTES:-} ]]; then used=$COMMAND_HOME_USED_BYTES
+else
+    res=$(du -skx "$root/home" 2>/dev/null); rc=$?; kib=${res%%[[:space:]]*}
+    [[ $kib =~ ^[0-9]+$ ]] && used=$(( kib * 1024 ))
+    (( rc == 0 )) || say "note: du could not read everything under $root/home; the figure is a lower bound"
+fi
+number "${used:-}" "size of $root/home"
+keep_gib=${COMMAND_ROOT_KEEP_GIB:-8}; number "$keep_gib" "COMMAND_ROOT_KEEP_GIB"; keep=$(( keep_gib * gib ))
+if [[ -n ${COMMAND_HOME_IMAGE_BYTES:-} ]]; then image=$COMMAND_HOME_IMAGE_BYTES; number "$image" "COMMAND_HOME_IMAGE_BYTES"
+else image=$(( (used + used / 4 + gib - 1) / gib * gib )); (( image < 4 * gib )) && image=$(( 4 * gib )); fi
+(( image >= used )) || stop "a $image-byte image cannot hold $used bytes of home"
+
+need=$(( image + keep ))
+say "root: $root, free $free bytes; home uses $used bytes; image $image bytes; keep $keep bytes free"
+# Both plans copy home while the old copy still exists, so both need the image size free at once.
+if (( need <= free )); then
+    say "Home.img on the root: needs $need bytes, free $free: fits; afterwards $(( free - image + used )) bytes free once the old copy is removed"
+    fit=0
+else
+    say "Home.img on the root: needs $need bytes, free $free: does not fit, $(( need - free )) bytes short"
+    fit=1
+fi
+say "home partition from nvme0n1p5: same space ($need bytes), plus ext4 shrunk offline (resize2fs cannot shrink a mounted root) and a partition-table change that check-map must be taught first"
+exit $fit

@@ -1,0 +1,30 @@
+# MacBookPro11,1: Omarchy on tty1, the desktop the seat ran before KDE became the default
+# (macbookpro11/command-seat.service). Started by the desktop switch, or when KDE fails. Not
+# enabled: KDE (command-seat.service) starts at boot.
+[Unit]
+Description=Command OS MacBookPro11,1 Omarchy desktop
+ConditionPathExists=/dev/tty1
+# Only once KDE's runtime folder is gone (the switch clears it), as on the Pi.
+ConditionPathExists=!/run/command-kde
+After=systemd-logind.service systemd-user-sessions.service opt-commandos-omarchy-root.mount command-seat.service
+Requires=opt-commandos-omarchy-root.mount
+Conflicts=getty@tty1.service command-seat.service
+Before=getty@tty1.service
+
+[Service]
+User=deck
+PAMName=login
+TTYPath=/dev/tty1
+StandardInput=tty
+StandardOutput=journal
+StandardError=journal
+TTYReset=yes
+TTYVHangup=yes
+TTYVTDisallocate=yes
+Environment=XDG_SEAT=seat0 XDG_VTNR=1 XDG_SESSION_TYPE=wayland XDG_SESSION_CLASS=user
+Environment=XDG_RUNTIME_DIR=/run/user/1000
+Environment=PATH=/run/command-os/bin:/usr/local/sbin:/usr/local/bin:/usr/bin
+WorkingDirectory=/home/deck
+ExecStart=/usr/bin/dbus-run-session -- /usr/bin/command-omarchy-session
+Restart=no
+TimeoutStopSec=30

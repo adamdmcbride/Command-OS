@@ -1,0 +1,21 @@
+[Unit]
+Description=Command OS adaptive package power for Intel MacBookPro11,1
+After=systemd-modules-load.service command-cooling.service
+ConditionPathExists=/sys/class/dmi/id/product_name
+
+[Service]
+Type=exec
+ExecStart=/usr/local/sbin/command-package --package-cooling
+ExecStopPost=/usr/local/sbin/command-package --package-restore
+RuntimeDirectory=command-package
+RuntimeDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=full
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX
+TimeoutStopSec=8s
+
+[Install]
+WantedBy=multi-user.target

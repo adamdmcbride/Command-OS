@@ -1,0 +1,140 @@
+--- a/probe.cpp
++++ b/probe.cpp
+@@ -26,10 +26,11 @@
+ }
+ int main(int argc,char **argv){
+     CHECK(argc==3 && access("/dev/dri",F_OK)!=0 && errno==ENOENT);
+-    const bool geom=!std::strcmp(argv[1],"gs");
+-    CHECK(geom || !std::strcmp(argv[1],"vs"));
+-    const bool stats=!std::strcmp(argv[2],"1");
+-    CHECK(stats || !std::strcmp(argv[2],"0"));
++    const bool dependent=!std::strcmp(argv[1],"dependent");
++    CHECK(dependent || !std::strcmp(argv[1],"independent"));
++    CHECK(argv[2][0]>='0' && argv[2][0]<='8' && !argv[2][1]);
++    const unsigned flags=argv[2][0]-'0';
++    const bool stats=flags & 1u;
+     const char* shim=std::getenv("LD_PRELOAD");
+     CHECK(shim && std::strstr(shim,"/libv3d_noop_drm_shim.so"));
+     auto app=info<VkApplicationInfo>(VK_STRUCTURE_TYPE_APPLICATION_INFO);
+@@ -53,13 +54,20 @@
+     auto dr=info<VkPhysicalDeviceDynamicRenderingFeatures>(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES);
+     dr.dynamicRendering=true;dr.pNext=&exe;
+     VkPhysicalDeviceFeatures f{};f.vertexPipelineStoresAndAtomics=true;
+-    f.geometryShader=geom; f.pipelineStatisticsQuery=stats;
++    f.tessellationShader=true; f.pipelineStatisticsQuery=stats;
+     auto binary=info<VkPhysicalDevicePipelineBinaryFeaturesKHR>(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_BINARY_FEATURES_KHR);
+     binary.pipelineBinaries=true;exe.pNext=&binary;
+-    const char *ext[]={VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME,VK_KHR_PIPELINE_BINARY_EXTENSION_NAME};
++    auto v12=info<VkPhysicalDeviceVulkan12Features>(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES);
++    v12.samplerFilterMinmax=(flags>>1)&1u;binary.pNext=&v12;
++    auto robust=info<VkPhysicalDeviceRobustness2FeaturesEXT>(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT);
++    robust.nullDescriptor=(flags>>2)&1u;v12.pNext=&robust;
++    auto generated=info<VkPhysicalDevicePrimitivesGeneratedQueryFeaturesEXT>(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRIMITIVES_GENERATED_QUERY_FEATURES_EXT);
++    generated.primitivesGeneratedQuery=flags==8;robust.pNext=&generated;
++    const char *ext[]={VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME,VK_KHR_PIPELINE_BINARY_EXTENSION_NAME,
++                       VK_EXT_ROBUSTNESS_2_EXTENSION_NAME,VK_EXT_PRIMITIVES_GENERATED_QUERY_EXTENSION_NAME};
+     auto dev=info<VkDeviceCreateInfo>(VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO);
+     dev.pNext=&dr;dev.pEnabledFeatures=&f;dev.pQueueCreateInfos=&q;dev.queueCreateInfoCount=1;
+-    dev.enabledExtensionCount=2;dev.ppEnabledExtensionNames=ext;
++    dev.enabledExtensionCount=4;dev.ppEnabledExtensionNames=ext;
+     VkDevice d{};
+     OK(vkCreateDevice(phys,&dev,nullptr,&d));
+     auto properties=reinterpret_cast<PFN_vkGetPipelineExecutablePropertiesKHR>(vkGetDeviceProcAddr(d,"vkGetPipelineExecutablePropertiesKHR"));
+@@ -69,7 +77,7 @@
+     CHECK(getKey);
+     auto sl=info<VkDescriptorSetLayoutCreateInfo>(VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO);
+     VkDescriptorSetLayoutBinding b{0,VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,1,VK_SHADER_STAGE_VERTEX_BIT,nullptr};
+-    if(geom)b.stageFlags|=VK_SHADER_STAGE_GEOMETRY_BIT;
++    b.stageFlags=VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT|VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT;
+     sl.bindingCount=1;sl.pBindings=&b;
+     VkDescriptorSetLayout set{};
+     OK(vkCreateDescriptorSetLayout(d,&sl,nullptr,&set));
+@@ -78,14 +86,33 @@
+     VkPipelineLayout layout{};
+     OK(vkCreatePipelineLayout(d,&pl,nullptr,&layout));
+     auto vs=info<VkPipelineShaderStageCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO);
+-    vs.module=load(d,"atomic.spv");vs.pName="main";vs.stage=VK_SHADER_STAGE_VERTEX_BIT;
++    vs.module=load(d,"start.spv");vs.pName="main";vs.stage=VK_SHADER_STAGE_VERTEX_BIT;
++    auto compute=info<VkComputePipelineCreateInfo>(VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO);
++    compute.layout=layout;
++    compute.stage=vs; compute.stage.stage=VK_SHADER_STAGE_COMPUTE_BIT;
++    compute.stage.module=load(d,"emptycomp.spv");
++    auto query=info<VkPipelineCreateInfoKHR>(VK_STRUCTURE_TYPE_PIPELINE_CREATE_INFO_KHR);
++    query.pNext=&compute;
++    auto cskey=info<VkPipelineBinaryKeyKHR>(VK_STRUCTURE_TYPE_PIPELINE_BINARY_KEY_KHR);
++    OK(getKey(d,&query,&cskey));
++    CHECK(cskey.keySize==32);
++    std::printf("COMPUTE ");
++    for(unsigned k=0;k<cskey.keySize;k++)std::printf("%02x",cskey.key[k]);
++    std::puts("");
++    vkDestroyShaderModule(d,compute.stage.module,nullptr);
+     auto fs=vs;fs.module=load(d,"empty.spv");fs.stage=VK_SHADER_STAGE_FRAGMENT_BIT;
+-    auto gs=vs;
+-    if(geom){gs.module=load(d,"point.spv");gs.stage=VK_SHADER_STAGE_GEOMETRY_BIT;}
+-    VkPipelineShaderStageCreateInfo stages[]={vs,geom?gs:fs,fs};
++    auto tc=vs;
++    tc.module=load(d,dependent?"return.spv":"control.spv");
++    tc.stage=VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT;
++    auto te=vs;
++    te.module=load(d,dependent?"barrier.spv":"evaluate.spv");
++    te.stage=VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT;
++    VkPipelineShaderStageCreateInfo stages[]={vs,tc,te,fs};
++    auto tess=info<VkPipelineTessellationStateCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_TESSELLATION_STATE_CREATE_INFO);
++    tess.patchControlPoints=1;
+     auto vi=info<VkPipelineVertexInputStateCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO);
+     auto ia=info<VkPipelineInputAssemblyStateCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO);
+-    ia.topology=VK_PRIMITIVE_TOPOLOGY_POINT_LIST;
++    ia.topology=VK_PRIMITIVE_TOPOLOGY_PATCH_LIST;
+     VkViewport viewport{0,0,8,8,0,1};
+     VkRect2D rect{{0,0},{8,8}};
+     auto vp=info<VkPipelineViewportStateCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO);
+@@ -101,6 +128,7 @@
+     pipeline.flags=VK_PIPELINE_CREATE_CAPTURE_INTERNAL_REPRESENTATIONS_BIT_KHR;
+     pipeline.pVertexInputState=&vi;pipeline.pInputAssemblyState=&ia;pipeline.pViewportState=&vp;
+     pipeline.pRasterizationState=&rs;pipeline.pMultisampleState=&ms;pipeline.pColorBlendState=&cb;
++    pipeline.pTessellationState=&tess;
+     pipeline.layout=layout;pipeline.pStages=stages;
+     auto dyn=info<VkPipelineDynamicStateCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO);
+     VkDynamicState state=VK_DYNAMIC_STATE_RASTERIZER_DISCARD_ENABLE;
+@@ -108,7 +136,7 @@
+     for(int mode: {0,3,1,2,4,0,3}){
+         rs.rasterizerDiscardEnable=mode==1 || mode==2 || mode==4;
+         pipeline.pDynamicState=mode>=3?&dyn:nullptr;
+-        pipeline.stageCount=(mode==2?1:2)+unsigned(geom);
++        pipeline.stageCount=mode==2?3:4;
+         auto create=info<VkPipelineCreateInfoKHR>(VK_STRUCTURE_TYPE_PIPELINE_CREATE_INFO_KHR);
+         create.pNext=&pipeline;
+         auto key=info<VkPipelineBinaryKeyKHR>(VK_STRUCTURE_TYPE_PIPELINE_BINARY_KEY_KHR);
+@@ -117,6 +145,7 @@
+         std::printf("KEY %d ",mode);
+         for(unsigned k=0;k<key.keySize;k++)std::printf("%02x",key.key[k]);
+         std::puts("");
++        if(flags>1)continue;
+         VkPipeline pipe{};
+         OK(vkCreateGraphicsPipelines(d,VK_NULL_HANDLE,1,&pipeline,nullptr,&pipe));
+         auto pi=info<VkPipelineInfoKHR>(VK_STRUCTURE_TYPE_PIPELINE_INFO_KHR);
+@@ -127,7 +156,7 @@
+         OK(properties(d,&pi,&n,props.data()));
+         uint32_t found=0;
+         for(unsigned i=0;i<n;i++){
+-            if(props[i].stages!=(geom?VK_SHADER_STAGE_GEOMETRY_BIT:VK_SHADER_STAGE_VERTEX_BIT))continue;
++            if(props[i].stages!=tc.stage && props[i].stages!=te.stage)continue;
+             auto e=info<VkPipelineExecutableInfoKHR>(VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_INFO_KHR);
+             e.pipeline=pipe;e.executableIndex=i;
+             uint32_t m=0;
+@@ -146,13 +175,12 @@
+                 ++found;
+             }
+         }
+-        CHECK(found==2);
++        CHECK(found==4);
+         vkDestroyPipeline(d,pipe,nullptr);
+     }
+-    if(geom)vkDestroyShaderModule(d,gs.module,nullptr);
++    vkDestroyShaderModule(d,tc.module,nullptr);vkDestroyShaderModule(d,te.module,nullptr);
+     vkDestroyShaderModule(d,vs.module,nullptr);vkDestroyShaderModule(d,fs.module,nullptr);
+     vkDestroyPipelineLayout(d,layout,nullptr);vkDestroyDescriptorSetLayout(d,set,nullptr);
+     vkDestroyDevice(d,nullptr);vkDestroyInstance(instance,nullptr);
+     std::puts("CONTROL_PASS");
+ }
+-

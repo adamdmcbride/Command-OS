@@ -1,0 +1,43 @@
+--- a/inner.rs
++++ b/inner.rs
+@@ -3,7 +3,7 @@
+ //! Run in a fresh writable kernel output directory after checking input hashes.
+ use std::{env, fs, path::Path};
+ const OLD: &str = "usr/lib/modules/7.4.0-rc6-command-pi5-r28-boardup1";
+-const NEW: &str = "usr/lib/modules/7.4.0-rc6-command-pi5-r28-boardup2";
++const NEW: &str = "usr/lib/modules/7.4.0-rc6-command-pi5-r28-boardup3";
+ fn main() {
+     let src = fs::read(env::args_os().nth(1).unwrap()).unwrap();
+     let mut pos = 0;
+@@ -50,7 +50,7 @@
+                 .filter_map(|(i, s)| (s == key).then_some(i))
+                 .collect();
+             assert_eq!(offsets.len(), 1);
+-            bytes[offsets[0] + key.len() - 2] = b'2';
++            bytes[offsets[0] + key.len() - 2] = b'3';
+         }
+         assert!(files.insert(leaf, (bytes, field(2), field(3))).is_none());
+     }
+--- a/switch.cpp
++++ b/switch.cpp
+@@ -1,5 +1,5 @@
+ // SPDX-License-Identifier: GPL-2.0
+-// Test init only for the disposable virtio root in the boardup2 rehearsal.
++// Test init only for the disposable virtio root in the boardup3 rehearsal.
+ #include <sys/reboot.h>
+ #include <sys/utsname.h>
+ #include <sys/wait.h>
+@@ -40,11 +40,11 @@
+     utsname info{};
+     if (uname(&info) || !expected(info.release)) return 64;
+     const std::string release = info.release;
+-    const bool trial = release == base + "-boardup2";
++    const bool trial = release == base + "-boardup3";
+     if (!trial && release != base) return 65;
+     if (argc == 2 && std::string(argv[1]) == "early") {
+         if (access("/root/synthetic-root", F_OK) || chdir("/")) return 66;
+-        const auto indexes = "/usr/lib/modules/" + base + "-boardup2";
++        const auto indexes = "/usr/lib/modules/" + base + "-boardup3";
+         if ((access(indexes.c_str(), F_OK) == 0) != trial) return 67;
+         if (!run({"/usr/bin/sha256sum", "-c", "/root/stock.sha"})) return 68;
+         if (trial && !run({"/usr/bin/sha256sum", "-c", "/root/added.sha"})) return 69;

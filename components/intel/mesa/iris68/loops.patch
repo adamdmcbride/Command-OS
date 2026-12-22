@@ -1,0 +1,175 @@
+diff --git a/src/intel/compiler/elk/elk_eu_compact.c b/src/intel/compiler/elk/elk_eu_compact.c
+index 770bf99..b601ff3 100644
+--- a/src/intel/compiler/elk/elk_eu_compact.c
++++ b/src/intel/compiler/elk/elk_eu_compact.c
+@@ -1595,7 +1595,17 @@ elk_compact_instructions(struct elk_codegen *p, int start_offset,
+       elk_inst inst = precompact(p->isa, *src);
+       elk_inst saved = inst;
+ 
+-      if (try_compact_instruction(&c, dst, &inst)) {
++      /* Keep branches and loop landing pads full size for the HSW late
++       * fixup. Other instructions can still reduce the distance.
++       */
++      const enum elk_opcode op = elk_inst_opcode(p->isa, src);
++      const bool late = devinfo->platform == INTEL_PLATFORM_HSW &&
++         num_compacted_counts >= 15872 &&
++         (op == ELK_OPCODE_ENDIF || op == ELK_OPCODE_WHILE ||
++          op == ELK_OPCODE_ELSE || op == ELK_OPCODE_IF ||
++          op == ELK_OPCODE_HALT || op == ELK_OPCODE_BREAK ||
++          op == ELK_OPCODE_CONTINUE);
++      if (!late && try_compact_instruction(&c, dst, &inst)) {
+          compacted_count++;
+ 
+          if (INTEL_DEBUG(DEBUG_VS) ||
+diff --git a/src/intel/compiler/elk/elk_eu_emit.c b/src/intel/compiler/elk/elk_eu_emit.c
+index 14369e6..aca8932 100644
+--- a/src/intel/compiler/elk/elk_eu_emit.c
++++ b/src/intel/compiler/elk/elk_eu_emit.c
+@@ -2690,6 +2690,46 @@ elk_find_loop_end(struct elk_codegen *p, int start_offset)
+    UNREACHABLE("not reached");
+ }
+ 
++/* The synthetic ELSE changes the execution mask on Haswell. Use landing
++ * pads only to keep targets representable until layout is final. A pair
++ * of NOPs preserves all instruction offsets, including debug and reloc
++ * offsets. Decline a variant that would still need a relay.
++ */
++static bool
++elk_hsw_resolve_loops(struct elk_codegen *p, int start_offset)
++{
++   const struct intel_device_info *devinfo = p->devinfo;
++   void *store = p->store;
++   for (int off = start_offset; off < (int)p->next_insn_offset;
++        off = next_offset(p, store, off)) {
++      elk_inst *end = store + off;
++      if (elk_inst_cmpt_control(devinfo, end) ||
++          elk_inst_opcode(p->isa, end) != ELK_OPCODE_WHILE ||
++          elk_is_loop_pad_while(p, off))
++         continue;
++
++      int target = off + 8 * (int)elk_inst_jip(devinfo, end);
++      int limit = off;
++      while (target >= start_offset + (int)sizeof(elk_inst) &&
++             target < limit && elk_is_loop_pad_while(p, target)) {
++         elk_inst *pad = store + target;
++         limit = target;
++         target += 8 * (int)elk_inst_jip(devinfo, pad);
++         for (int i = -1; i <= 0; i++) {
++            memset(pad + i, 0, sizeof(elk_inst));
++            elk_inst_set_opcode(p->isa, pad + i, ELK_OPCODE_NOP);
++         }
++      }
++      if (limit == off)
++         continue;
++      if (target < start_offset || target >= limit ||
++          (target - off) / 8 < INT16_MIN)
++         return false;
++      elk_inst_set_jip(devinfo, end, (target - off) / 8);
++   }
++   return true;
++}
++
+ /* After program generation, go back and update the UIP and JIP of
+  * BREAK, CONT, and HALT instructions to their correct locations.
+  */
+@@ -2704,10 +2744,19 @@ elk_set_uip_jip(struct elk_codegen *p, int start_offset)
+ 
+    if (devinfo->ver < 6)
+       return;
++   if (devinfo->platform == INTEL_PLATFORM_HSW &&
++       (int)p->next_insn_offset - start_offset >= 15872 * 8 &&
++       !elk_hsw_resolve_loops(p, start_offset)) {
++      elk_note_jump_overflow();
++      return;
++   }
+ 
+-   for (offset = start_offset; offset < p->next_insn_offset; offset += 16) {
++   for (offset = start_offset; offset < p->next_insn_offset;
++        offset = next_offset(p, store, offset)) {
+       elk_inst *insn = store + offset;
+-      assert(elk_inst_cmpt_control(devinfo, insn) == 0);
++      /* Large HSW kernels compact the intervening ALU instructions first. */
++      if (elk_inst_cmpt_control(devinfo, insn))
++         continue;
+ 
+       switch (elk_inst_opcode(p->isa, insn)) {
+       case ELK_OPCODE_BREAK: {
+diff --git a/src/intel/compiler/elk/elk_fs_generator.cpp b/src/intel/compiler/elk/elk_fs_generator.cpp
+index 2b85b5f..bef3472 100644
+--- a/src/intel/compiler/elk/elk_fs_generator.cpp
++++ b/src/intel/compiler/elk/elk_fs_generator.cpp
+@@ -2203,6 +2203,15 @@ elk_fs_generator::generate_code(const elk_cfg_t *cfg, int dispatch_width,
+     */
+    const unsigned program_insns = (p->next_insn_offset - start_offset) / sizeof(elk_inst);
+    bool fits = elk_program_may_continue(p, start_offset) && !elk_take_jump_overflow();
++   const int before_size = p->next_insn_offset - start_offset;
++   /* Use final byte distances for forward branches in large HSW kernels.
++    * IF and WHILE are already encoded. Never compact a failed program.
++    * The late pass still rejects any jump that cannot be represented.
++    */
++   const bool early = devinfo->platform == INTEL_PLATFORM_HSW && program_insns >= 15872;
++   elk_disasm_new_inst_group(elk_disasm_info, p->next_insn_offset);
++   if (fits && early)
++      elk_compact_instructions(p, start_offset, elk_disasm_info);
+    if (fits) {
+       elk_set_uip_jip(p, start_offset);
+       fits = !elk_take_jump_overflow();
+@@ -2240,9 +2249,6 @@ elk_fs_generator::generate_code(const elk_cfg_t *cfg, int dispatch_width,
+       return -1;
+    }
+ 
+-   /* end of program sentinel */
+-   elk_disasm_new_inst_group(elk_disasm_info, p->next_insn_offset);
+-
+    /* `send_count` explicitly does not include spills or fills, as we'd
+     * like to use it as a metric for intentional memory access or other
+     * shared function use.  Otherwise, subtle changes to scheduling or
+@@ -2262,8 +2268,8 @@ elk_fs_generator::generate_code(const elk_cfg_t *cfg, int dispatch_width,
+                                 p->next_insn_offset,
+                                 elk_disasm_info);
+ 
+-   int before_size = p->next_insn_offset - start_offset;
+-   elk_compact_instructions(p, start_offset, elk_disasm_info);
++   if (!early)
++      elk_compact_instructions(p, start_offset, elk_disasm_info);
+    int after_size = p->next_insn_offset - start_offset;
+ 
+    bool dump_shader_bin = elk_should_dump_shader_bin();
+diff --git a/src/intel/compiler/elk/elk_vec4_generator.cpp b/src/intel/compiler/elk/elk_vec4_generator.cpp
+index 0c04014..9423622 100644
+--- a/src/intel/compiler/elk/elk_vec4_generator.cpp
++++ b/src/intel/compiler/elk/elk_vec4_generator.cpp
+@@ -2315,6 +2315,12 @@ generate_code(struct elk_codegen *p,
+     * those fit.
+     */
+    bool fits = elk_program_may_continue(p, 0) && !elk_take_jump_overflow();
++   const int before_size = p->next_insn_offset;
++   const bool early = p->devinfo->platform == INTEL_PLATFORM_HSW &&
++                      p->nr_insn >= 15872;
++   elk_disasm_new_inst_group(elk_disasm_info, p->next_insn_offset);
++   if (fits && early)
++      elk_compact_instructions(p, 0, elk_disasm_info);
+    if (fits) {
+       elk_set_uip_jip(p, 0);
+       fits = !elk_take_jump_overflow();
+@@ -2327,9 +2333,6 @@ generate_code(struct elk_codegen *p,
+       return false;
+    }
+ 
+-   /* end of program sentinel */
+-   elk_disasm_new_inst_group(elk_disasm_info, p->next_insn_offset);
+-
+ #ifndef NDEBUG
+    bool validated =
+ #else
+@@ -2339,8 +2342,8 @@ generate_code(struct elk_codegen *p,
+                                 0, p->next_insn_offset,
+                                 elk_disasm_info);
+ 
+-   int before_size = p->next_insn_offset;
+-   elk_compact_instructions(p, 0, elk_disasm_info);
++   if (!early)
++      elk_compact_instructions(p, 0, elk_disasm_info);
+    int after_size = p->next_insn_offset;
+ 
+    bool dump_shader_bin = elk_should_dump_shader_bin();

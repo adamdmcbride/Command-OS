@@ -1,0 +1,17 @@
+--- a/drivers/usb/host/xhci-ring.c
++++ b/drivers/usb/host/xhci-ring.c
+@@ -3589,6 +3589,14 @@
+ 		trb_buff_len = 0;
+ 
+ 	maxp = xhci_usb_endpoint_maxp(urb->dev, urb->ep);
++#ifdef CONFIG_COMMAND_PI_IO
++	/* All three consumers encode min(remainder, 31) in TRB_TD_SIZE.
++	 * At least 31 full packets left means that field is saturated,
++	 * even when the current TRB ends on a partial packet.
++	 */
++	if (td_total_len - ((u32)transferred + trb_buff_len) >= 31 * maxp)
++		return 31;
++#endif
+ 	total_packet_count = DIV_ROUND_UP(td_total_len, maxp);
+ 
+ 	/* Queueing functions don't count the current TRB into transferred */

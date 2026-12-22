@@ -1,0 +1,148 @@
+#!/usr/bin/env bash
+# Run a game. A full-screen game gets Gaming Mode: its own Gamescope on tty2,
+# just that game, and the desktop back when it exits. A windowed game, or one
+# started from inside Gaming Mode, runs here as usual.
+#
+#   command-play [--windowed|--fullscreen] [--name NAME] [--desktop FILE] [--profile FILE] -- GAME [ARGS...]
+#
+# Full screen is decided by, first to last (the first that answers wins):
+#   1. --windowed or --fullscreen
+#   2. COMMAND_PLAY=windowed|fullscreen in the environment (Steam launch options)
+#   3. ~/.config/command-play/apps: lines "windowed NAME" or "fullscreen NAME",
+#      where NAME is --name, the game's file name, or steam:APPID
+#   4. X-Command-Fullscreen=true|false in the --desktop entry
+#   5. otherwise full screen: games are full screen unless told otherwise.
+#
+# Exit status: the game's. 75 means Gaming Mode is busy with another game.
+set -euo pipefail
+uid=$(id -u)
+requests=${COMMAND_PLAY_DIR:-/run/user/$uid/command-play}
+apps=${COMMAND_PLAY_APPS:-$HOME/.config/command-play/apps}
+# Quiet mode lives beside this script: /usr/local/bin on the Pi, /run/command-os/bin on the Mac.
+quiet=${COMMAND_GAME_QUIET:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/command-game-quiet}
+poll=${COMMAND_PLAY_POLL:-0.5}
+switch=command-desktop-switch
+play_unit=command-gaming@play.service
+log() { echo "command-play: $*" >&2; }
+usage() {
+    echo "usage: command-play [--windowed|--fullscreen] [--name NAME] [--desktop FILE] [--profile FILE] -- GAME [ARGS...]" >&2
+    exit 64
+}
+
+choice= name= desktop= profile=
+while (($#)); do
+    case $1 in
+    --windowed) choice=windowed ;;
+    --fullscreen) choice=fullscreen ;;
+    --name) (($# > 1)) || usage; name=$2; shift ;;
+    --desktop) (($# > 1)) || usage; desktop=$2; shift ;;
+    --profile) (($# > 1)) && [[ $2 == /* ]] || usage; profile=$2; shift ;;
+    --) shift; break ;;
+    -*) usage ;;
+    *) break ;;
+    esac
+    shift
+done
+(($#)) || usage
+game=("$@")
+game_name=${game[0]##*/}
+if [[ -n $profile ]]; then
+    tool=$(dirname -- "${BASH_SOURCE[0]}")/command-game-profile
+    [[ -x $tool ]] || tool=$HOME/.local/bin/command-game-profile
+    [[ -x $tool && -r $profile ]] || { log "Game profile or command-game-profile missing"; exit 69; }
+    game=("$tool" "$profile" -- "${game[@]}")
+fi
+
+here() {
+    # Compose with quiet mode when it is installed: it pauses desktop
+    # background work while the game runs and resumes it afterwards.
+    if [[ -x $quiet ]]; then exec "$quiet" run -- "${game[@]}"; fi
+    exec "${game[@]}"
+}
+
+# Already inside Gaming Mode (a game from Steam Big Picture, or a launcher that
+# calls command-play again): never switch a second time.
+if [[ ${COMMAND_GAMING_SESSION:-} == 1 || -n ${GAMESCOPE_WAYLAND_DISPLAY:-} ]]; then
+    here
+fi
+
+decide() {
+    [[ -z $choice ]] || { echo "$choice"; return; }
+    case ${COMMAND_PLAY:-} in windowed | fullscreen) echo "$COMMAND_PLAY"; return ;; esac
+    local keys=("$game_name") verdict= word key line
+    [[ -z $name ]] || keys=("$name" "${keys[@]}")
+    [[ -z ${SteamAppId:-} ]] || keys+=("steam:$SteamAppId")
+    if [[ -r $apps ]]; then
+        while read -r word key line || [[ -n $word ]]; do
+            [[ $word == windowed || $word == fullscreen ]] || continue
+            for k in "${keys[@]}"; do [[ $key != "$k" ]] || verdict=$word; done
+        done <"$apps"
+        [[ -z $verdict ]] || { echo "$verdict"; return; }
+    fi
+    if [[ -n $desktop && -r $desktop ]]; then
+        case $(sed -n 's/^X-Command-Fullscreen=[[:space:]]*//p' "$desktop" | tail -n1) in
+        false | False | 0 | no) echo windowed; return ;;
+        true | True | 1 | yes) echo fullscreen; return ;;
+        esac
+    fi
+    echo fullscreen
+}
+
+[[ $(decide) == fullscreen ]] || here
+if ! systemctl show "$switch@play.service" -p LoadState --value 2>/dev/null | grep -qx loaded; then
+    log "Gaming Mode is not installed here; running the game on the desktop"
+    here
+fi
+if systemctl is-active --quiet command-gaming@steam.service; then
+    log "Gaming Mode is open with Steam. Start the game from Steam, or leave Gaming Mode first."
+    exit 75
+fi
+
+# One game owns the Gaming Mode screen at a time.
+mkdir -p -m 0700 "$requests"
+exec {slot}>"$requests/slot.lock"
+if ! flock -n "$slot"; then
+    log "another game is using Gaming Mode; close it first"
+    exit 75
+fi
+req=$requests/current
+rm -rf -- "$req"
+mkdir -m 0700 "$req"
+printf '%s\0' "${game[@]}" >"$req/argv"
+for v in $(compgen -e); do printf '%s=%s\0' "$v" "${!v}"; done >"$req/env"
+pwd >"$req/cwd"
+echo "${name:-$game_name}" >"$req/name"
+
+started=0
+finish() {
+    local rc=$?
+    trap - EXIT INT TERM HUP
+    # Interrupted (Steam stopped the game, or Ctrl+C): end the game and go back.
+    if ((started)) && systemctl is-active --quiet "$play_unit"; then
+        systemctl start --no-block "$switch@back.service" || true
+    fi
+    rm -rf -- "$req"
+    exit "$rc"
+}
+trap finish EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
+
+started=1
+if ! systemctl start "$switch@play.service" && [[ ! -e $req/status ]]; then
+    started=0
+    log "Gaming Mode did not start; running the game on the desktop instead"
+    rm -rf -- "$req"
+    trap - EXIT INT TERM HUP
+    exec {slot}>&-
+    here
+fi
+# The switch returns once the screen is confirmed (or, for a very short game,
+# once it has already ended and left its status). Wait for the game to end;
+# the unit's OnSuccess/OnFailure then puts the desktop back.
+while systemctl is-active --quiet "$play_unit"; do sleep "$poll"; done
+started=0
+rc=1
+[[ ! -r $req/status ]] || rc=$(<"$req/status")
+[[ $rc =~ ^[0-9]+$ ]] || rc=1
+exit "$rc"

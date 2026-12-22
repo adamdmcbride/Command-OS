@@ -1,0 +1,40 @@
+--- a/steam/launcher.cpp
++++ b/steam/launcher.cpp
+@@ -49,6 +49,9 @@
+     need(output({"/usr/bin/sha256sum",file})==sha+"  "+file,"hash mismatch "+file);
+ }
+ void payload() {
++    const S guard="command-fex-compat";
++    need(!fs::is_symlink(guard) && fs::is_regular_file(guard) && access(guard.c_str(),X_OK)==0,"missing FEX compatibility launcher");
++    digest(guard,"2884fea46828ccfe68dd296a30d96c5dcf62c983ade4e2aaa8c1c1d07bf698f3");
+     digest("payload.sha","c7b414078189bcdcbc142ea0a327e5542cd18a36b2ef0748aaaac02ca5a22bdc");
+     output({"/usr/bin/sha256sum","--strict","--quiet","-c","payload.sha"});
+     const S link="valve/bin/steam-runtime-launcher-service";
+@@ -110,6 +113,7 @@
+         S id=p.path().filename();
+         if(id.find_first_not_of("0123456789")!=S::npos) continue;
+         S s=first(p.path()/"comm");
++        need(s.rfind("FEX",0)!=0 && s!="PA","FEX or Planetary is already running");
+         need(s!="steam" && s!="steamwebhelper" && s!="gamescope" && s!="gamescopereaper" && s!="aarch64-linux-g" && s!="steam-runtime-l","Steam or Gamescope is already running");
+     }
+ }
+@@ -142,6 +146,8 @@
+     need(env("RUNTIME_DIRECTORY")==dir && pid==argv[2] && !env("INVOCATION_ID").empty(),"stale session");
+     if(!dry){lock(home+"/.bench-queue.lock");lock(run+"/command-game.lock");}
+     payload();seat();idle();
++    const S guard=base+"/command-fex-compat";
++    need(output({guard,"--self-test"})=="FEX_COMPAT_SELF_OK","r26 compatibility check failed");
+     for(S s: {"/runtime","/tmp","/tmp/.X11-unix"}) need(!mkdir((dir+s).c_str(),0700),"private directory");
+     need(!chmod((dir+"/tmp/.X11-unix").c_str(),01777),"X11 permissions");
+     S prefix=base+"/valve";
+@@ -151,7 +157,9 @@
+       "/usr/local/bin/command-os-graphics","--","bwrap","--die-with-parent","--dev-bind","/","/","--bind",dir+"/tmp","/tmp",
+       "--ro-bind",base,base,"--","dbus-run-session","--"};
+     if(!dry) a.insert(a.end(),{base+"/gamescope","--backend","wayland","-f","-W","1920","-H","1080","-w","1280","-h","720","-e","--"});
+-    a.insert(a.end(),{"/usr/bin/env","PATH="+prefix+"/bin:/usr/bin:/bin"});
++    // Launch inside this service, after Gamescope, so Steam and its runtime
++    // helpers inherit the same r26 opt-out without altering the desktop.
++    a.insert(a.end(),{guard,"--","/usr/bin/env","PATH="+prefix+"/bin:/usr/bin:/bin"});
+     if(dry) a.insert(a.end(),{"steam-runtime-launcher-service","--alongside-steam","--","steam-runtime-launch-client","--alongside-steam","--","/usr/bin/echo","GAMING_DRY_OK"});
+     else a.insert(a.end(),{"/usr/bin/steam","-gamepadui"});
+     need(kwin()==pid,"KWin changed");

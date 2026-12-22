@@ -1,0 +1,53 @@
+--- a/points.cpp
++++ b/points.cpp
+@@ -183,2 +183,5 @@
++#ifdef DEVICE
++#error The Zink comparison is software only
++#endif
+ int main(int argc,char **argv) {
+     std::setvbuf(stdout,nullptr,_IONBF,0);
+@@ -200,9 +203,9 @@
+     TEST(argc==3 && access("/dev/dri",F_OK)!=0 && errno==ENOENT);
+     const bool ref=!std::strcmp(argv[1],"ref");
+-    TEST(ref || !std::strcmp(argv[1],"compile"));
++    TEST(ref);
+     const bool readback=ref;
+-    const auto mode=ref?"reference":"compile";
++    const auto mode="zink";
+     auto shim=std::getenv("LD_PRELOAD");
+-    TEST(ref?!shim:shim && std::strstr(shim,"libv3d_noop_drm_shim.so"));
++    TEST(!shim);
+     const bool es=!std::strcmp(argv[2],"es");
+     TEST(es || !std::strcmp(argv[2],"gl"));
+@@ -215,5 +218,5 @@
+     EGLConfig config;EGLint n=0;
+     TEST(eglChooseConfig(display,cfg,&config,1,&n) && n==1);
+-    EGLint ctx[]={EGL_CONTEXT_MAJOR_VERSION,es?3:4,EGL_CONTEXT_MINOR_VERSION,es?2:ref?5:6,
++    EGLint ctx[]={EGL_CONTEXT_MAJOR_VERSION,es?3:4,EGL_CONTEXT_MINOR_VERSION,es?2:6,
+         EGL_CONTEXT_OPENGL_PROFILE_MASK,EGL_CONTEXT_OPENGL_CORE_PROFILE_BIT,EGL_NONE};
+     if(es) ctx[4]=EGL_NONE;
+@@ -221,14 +224,12 @@
+     TEST(c && eglMakeCurrent(display,EGL_NO_SURFACE,EGL_NO_SURFACE,c));
+     auto r=reinterpret_cast<const char*>(glGetString(GL_RENDERER));
+-    TEST(r && (ref?std::strstr(r,"llvmpipe")!=nullptr:std::strcmp(r,"V3D 7.1.10.2")==0));
++    TEST(r && !std::strcmp(r,"zink Vulkan 1.4(llvmpipe (LLVM 19.1.7, 128 bits) (MESA_LLVMPIPE))"));
+     auto version=reinterpret_cast<const char*>(glGetString(GL_VERSION));
+     auto lang=reinterpret_cast<const char*>(glGetString(GL_SHADING_LANGUAGE_VERSION));
+-    auto profile=es?"es32":ref?"gl45-control":"gl46";
++    auto profile=es?"es32":"gl46";
+     TEST(version && lang);
+-    if(!ref) {
+-        TEST(!std::strcmp(version,es?"OpenGL ES 3.2 Mesa 27.0.0-devel (git-5040b58efe)":
+-            "4.6 (Core Profile) Mesa 27.0.0-devel (git-5040b58efe)"));
+-        TEST(!std::strcmp(lang,es?"OpenGL ES GLSL ES 3.20":"4.60"));
+-    }
++    TEST(!std::strcmp(version,es?"OpenGL ES 3.2 Mesa 25.0.7-2+deb13u1":
++        "4.6 (Core Profile) Mesa 25.0.7-2+deb13u1"));
++    TEST(!std::strcmp(lang,es?"OpenGL ES GLSL ES 3.20":"4.60"));
+     TEST(std::printf("CONTEXT %s %s renderer=%s version=%s glsl=%s\n",mode,profile,r,version,lang)>0);
+     GLuint fbo,rb,vao;
+@@ -241,3 +242,3 @@
+     glViewport(0,0,32,32);
+     std::string ver=es?"#version 320 es\nprecision highp float;precision highp int;\n":
+-        ref?"#version 450 core\n":"#version 460 core\n";
++        "#version 460 core\n";

@@ -1,0 +1,715 @@
+diff --git a/src/intel/vulkan_hasvk/anv_cmd_buffer.c b/src/intel/vulkan_hasvk/anv_cmd_buffer.c
+index a55e9fa..48f0103 100644
+--- a/src/intel/vulkan_hasvk/anv_cmd_buffer.c
++++ b/src/intel/vulkan_hasvk/anv_cmd_buffer.c
+@@ -138,6 +138,7 @@ anv_create_cmd_buffer(struct vk_command_pool *pool,
+                          &device->general_state_pool, 16384);
+ 
+    cmd_buffer->self_mod_locations = NULL;
++   memset(&cmd_buffer->hsw_heap, 0, sizeof(cmd_buffer->hsw_heap));
+    util_dynarray_init(&cmd_buffer->command_tmp_mem, NULL);
+ 
+    anv_cmd_state_init(cmd_buffer);
+@@ -165,6 +166,7 @@ anv_command_free_tmp_mem(struct anv_cmd_buffer *cmd_buffer)
+    util_dynarray_foreach(&cmd_buffer->command_tmp_mem, VkDeviceMemory, mem)
+       anv_FreeMemory(dev, *mem, NULL);
+    util_dynarray_clear(&cmd_buffer->command_tmp_mem);
++   hsw_heap_release_sets(&cmd_buffer->device->vk, &cmd_buffer->hsw_heap);
+ }
+ 
+ static void
+@@ -1462,3 +1464,52 @@ anv_hsw_arena_view(struct vk_device *device)
+    struct anv_device *dev = (struct anv_device *)device;
+    return dev->command_view ? &dev->command_view->vk : NULL;
+ }
++
++/* The host snapshot profile reads only bounded, coherent slices of the
++ * arena. Descriptors carry indices, never pointers to host objects. */
++struct hsw_heap_device *
++hsw_heap_get(struct vk_device *device)
++{
++   return container_of(device, struct anv_device, vk)->hsw_heap;
++}
++
++struct hsw_heap_cmd *
++hsw_heap_current(VkCommandBuffer cb)
++{
++   ANV_FROM_HANDLE(anv_cmd_buffer, cmd, cb);
++   return &cmd->hsw_heap;
++}
++
++VkResult
++hsw_heap_read(struct vk_device *device, VkDeviceAddress address, void *out, size_t len)
++{
++   struct anv_device *dev = container_of(device, struct anv_device, vk);
++   const uint64_t start = (uint32_t)address;
++   if ((address >> 32) != 1 || start < 65536 || !dev->command_arena ||
++       !dev->info->has_llc || start > dev->command_arena->size ||
++       len > dev->command_arena->size - start)
++      return VK_ERROR_MEMORY_MAP_FAILED;
++   const uint64_t page = start & ~4095ull;
++   uint64_t length = align64(start - page + len, 4096);
++   void *data;
++   VkResult r = anv_device_map_bo(dev, dev->command_arena, page, length, 0, &data);
++   if (r == VK_SUCCESS) {
++      memcpy(out, (char *)data + (start - page), len);
++      anv_device_unmap_bo(dev, dev->command_arena, data, length);
++   }
++   return r;
++}
++
++void
++anv_CmdPushDataEXT(VkCommandBuffer cb, const VkPushDataInfoEXT *info)
++{
++   ANV_FROM_HANDLE(anv_cmd_buffer, cmd, cb);
++   struct anv_push_constants *push = &cmd->state.compute.base.push_constants;
++   if (info->offset > sizeof(push->client_data) ||
++       info->data.size > sizeof(push->client_data) - info->offset) {
++      vk_command_buffer_set_error(&cmd->vk, VK_ERROR_FEATURE_NOT_PRESENT);
++      return;
++   }
++   memcpy(push->client_data + info->offset, info->data.address, info->data.size);
++   cmd->state.push_constants_dirty |= VK_SHADER_STAGE_COMPUTE_BIT;
++}
+diff --git a/src/intel/vulkan_hasvk/anv_device.c b/src/intel/vulkan_hasvk/anv_device.c
+index 07da1e8..6008cea 100644
+--- a/src/intel/vulkan_hasvk/anv_device.c
++++ b/src/intel/vulkan_hasvk/anv_device.c
+@@ -243,6 +243,8 @@ get_device_extensions(const struct anv_physical_device *device,
+       .KHR_ray_tracing_pipeline              = hsw_rt_pipeline,
+       .EXT_opacity_micromap = hsw_rt_pipeline && debug_get_bool_option("HASVK_OPACITY_MAPS", false),
+       .KHR_device_address_commands = hsw_rt_pipeline && debug_get_bool_option("HASVK_ADDRESS_COMMANDS", false),
++      .EXT_descriptor_heap = hsw_rt_pipeline && debug_get_bool_option("HASVK_ADDRESS_COMMANDS", false) &&
++                             debug_get_bool_option("HASVK_HOST_HEAPS", false),
+       .KHR_opacity_micromap = hsw_rt_pipeline && debug_get_bool_option("HASVK_ADDRESS_COMMANDS", false) &&
+                               debug_get_bool_option("HASVK_OPACITY_MAPS", false),
+       /* Library groups keep their handles when linked (anv_pipeline.c). */
+@@ -590,6 +592,7 @@ get_features(const struct anv_physical_device *pdevice,
+       .accelerationStructureCaptureReplay = false,
+       .micromapEXT = pdevice->vk.supported_extensions.EXT_opacity_micromap,
+       .deviceAddressCommands = pdevice->vk.supported_extensions.KHR_device_address_commands,
++      .descriptorHeap = pdevice->vk.supported_extensions.EXT_descriptor_heap,
+       .micromap = pdevice->vk.supported_extensions.KHR_opacity_micromap,
+       .accelerationStructureIndirectBuild = false,
+       .accelerationStructureHostCommands = pdevice->info.platform == INTEL_PLATFORM_HSW &&
+@@ -1650,6 +1653,17 @@ get_properties(const struct anv_physical_device *pdevice,
+ 
+    /* VK_EXT_custom_border_color */
+    {
++      if (pdevice->vk.supported_extensions.EXT_descriptor_heap) {
++         props->samplerHeapAlignment = props->resourceHeapAlignment = 64;
++         props->maxResourceHeapSize = props->maxSamplerHeapSize = 1ull << 28;
++         props->samplerDescriptorSize = props->imageDescriptorSize = props->bufferDescriptorSize = 32;
++         props->samplerDescriptorAlignment = props->imageDescriptorAlignment = props->bufferDescriptorAlignment = 32;
++         props->minSamplerHeapReservedRange = props->minSamplerHeapReservedRangeWithEmbedded = 64;
++         props->minResourceHeapReservedRange = 64;
++         props->maxPushDataSize = 128;
++         props->maxDescriptorHeapEmbeddedSamplers = 8;
++         props->samplerYcbcrConversionCount = 1;
++      }
+       props->maxCustomBorderColorSamplers =
+          pdevice->info.platform == INTEL_PLATFORM_HSW ?
+          ANV_HSW_MAX_CUSTOM_BORDER_COLORS : MAX_CUSTOM_BORDER_COLORS;
+@@ -3243,6 +3257,7 @@ VkResult anv_CreateDevice(
+ 
+    device->command_arena = NULL;
+    device->command_view = NULL;
++   device->hsw_heap = NULL;
+    device->command_host = NULL;
+    /* Command HasVK: the arena backs buffer device addresses and the
+     * descriptor arrays past the binding table, so it exists when either is
+@@ -3251,7 +3266,7 @@ VkResult anv_CreateDevice(
+     */
+    const struct vk_features *ef = &device->vk.enabled_features;
+    if (physical_device->info.platform == INTEL_PLATFORM_HSW &&
+-       (ef->bufferDeviceAddress || ef->runtimeDescriptorArray || ef->deviceAddressCommands ||
++       (ef->bufferDeviceAddress || ef->runtimeDescriptorArray || ef->deviceAddressCommands || ef->descriptorHeap ||
+         ef->descriptorBindingUniformBufferUpdateAfterBind ||
+         ef->descriptorBindingSampledImageUpdateAfterBind ||
+         ef->descriptorBindingStorageImageUpdateAfterBind ||
+@@ -3284,7 +3299,14 @@ VkResult anv_CreateDevice(
+        */
+       util_vma_heap_init(&device->command_heap, 2 * 65536, heap_size - 65536);
+       device->command_heap.alloc_high = false;
+-      if (ef->deviceAddressCommands) {
++      if (ef->descriptorHeap) {
++         device->hsw_heap = hsw_heap_create();
++         if (!device->hsw_heap) {
++            result = VK_ERROR_OUT_OF_HOST_MEMORY;
++            goto fail_binding_table_pool;
++         }
++      }
++      if (ef->deviceAddressCommands || ef->descriptorHeap) {
+          const VkBufferCreateInfo info = {
+             .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+             .size = heap_size,
+@@ -3424,6 +3446,8 @@ VkResult anv_CreateDevice(
+       if (device->command_host)
+          anv_device_unmap_bo(device, device->command_arena, device->command_host,
+                              device->command_arena->size);
++      if (device->hsw_heap)
++         hsw_heap_destroy(&device->vk);
+       if (device->command_view)
+          vk_buffer_destroy(&device->vk, NULL, &device->command_view->vk);
+       util_vma_heap_finish(&device->command_heap);
+@@ -3506,6 +3530,8 @@ void anv_DestroyDevice(
+       if (device->command_host)
+          anv_device_unmap_bo(device, device->command_arena, device->command_host,
+                              device->command_arena->size);
++      if (device->hsw_heap)
++         hsw_heap_destroy(&device->vk);
+       if (device->command_view)
+          vk_buffer_destroy(&device->vk, NULL, &device->command_view->vk);
+       util_vma_heap_finish(&device->command_heap);
+diff --git a/src/intel/vulkan_hasvk/anv_hsw_heap.h b/src/intel/vulkan_hasvk/anv_hsw_heap.h
+new file mode 100644
+index 0000000..304a001
+--- /dev/null
++++ b/src/intel/vulkan_hasvk/anv_hsw_heap.h
+@@ -0,0 +1,30 @@
++/* SPDX-License-Identifier: MIT */
++#pragma once
++#include <vulkan/vulkan_core.h>
++#ifdef __cplusplus
++extern "C" {
++#endif
++struct vk_device;
++struct hsw_heap_device;
++struct hsw_heap_pipeline;
++struct hsw_heap_sets;
++struct hsw_heap_cmd {
++   VkDeviceAddressRangeEXT resources;
++   VkDeviceAddressRangeEXT samplers;
++   struct hsw_heap_sets *pools;
++};
++
++struct hsw_heap_device *hsw_heap_create(void);
++void hsw_heap_destroy(struct vk_device *);
++void hsw_heap_forget_image(struct vk_device *, VkImage);
++struct hsw_heap_device *hsw_heap_get(struct vk_device *);
++struct hsw_heap_cmd *hsw_heap_current(VkCommandBuffer);
++VkResult hsw_heap_read(struct vk_device *, VkDeviceAddress, void *, size_t);
++VkResult hsw_heap_translate(struct vk_device *, struct hsw_heap_pipeline **,
++                            VkComputePipelineCreateInfo *);
++void hsw_heap_free_pipeline(struct vk_device *, struct hsw_heap_pipeline *);
++void hsw_heap_release_sets(struct vk_device *, struct hsw_heap_cmd *);
++VkResult hsw_heap_dispatch(VkCommandBuffer, struct hsw_heap_pipeline *);
++#ifdef __cplusplus
++}
++#endif
+diff --git a/src/intel/vulkan_hasvk/anv_hsw_heap.hpp b/src/intel/vulkan_hasvk/anv_hsw_heap.hpp
+new file mode 100644
+index 0000000..e4d356c
+--- /dev/null
++++ b/src/intel/vulkan_hasvk/anv_hsw_heap.hpp
+@@ -0,0 +1,404 @@
++/* SPDX-License-Identifier: MIT */
++/* Experimental coherent-host descriptor heap for constant compute bindings.
++ * The recording-time snapshot intentionally excludes GPU-updated heaps,
++ * unbounded indexing, mixed layouts and descriptor capture/replay. */
++#include "anv_hsw_heap.h"
++#include "vk_shader_module.h"
++#include "compiler/spirv/spirv.h"
++#include <mutex>
++#include <new>
++
++struct hsw_heap_device {
++   std::mutex mutex;
++   struct {
++      bool used;
++      VkClearColorValue value;
++      VkFormat format;
++   } colors[1024] = {};
++   struct {
++      VkImage image;
++      VkImageView view;
++      VkImageLayout layout;
++      uint64_t serial;
++   } images[4096] = {};
++   uint64_t next_serial = 1;
++};
++
++struct hsw_heap_record {
++   uint32_t type, slot;
++   uint64_t serial, address, size;
++};
++static_assert(sizeof(hsw_heap_record) == 32);
++
++struct hsw_heap_pipeline {
++   VkPipelineLayout layout = VK_NULL_HANDLE;
++   VkDescriptorSetLayout sets[8] = {};
++   uint32_t set_count = 0;
++   uint32_t count = 0;
++   struct binding {
++      uint32_t set, binding;
++      VkDescriptorType type;
++      VkDeviceSize offset;
++      VkSampler sampler;
++   } data[16] = {};
++};
++
++struct hsw_heap_sets {
++   VkDescriptorPool pool;
++   hsw_heap_sets *next;
++};
++
++hsw_heap_device *
++hsw_heap_create()
++{
++   return new(std::nothrow) hsw_heap_device();
++}
++
++void
++hsw_heap_forget_image(vk_device *dev, VkImage image)
++{
++   auto *h = hsw_heap_get(dev);
++   std::lock_guard<std::mutex> lock(h->mutex);
++   for (auto &entry : h->images) {
++      if (entry.view && (!image || entry.image == image)) {
++         dev->dispatch_table.DestroyImageView(vk_device_to_handle(dev), entry.view, nullptr);
++         entry = {};
++      }
++   }
++}
++
++void
++hsw_heap_destroy(vk_device *dev)
++{
++   hsw_heap_forget_image(dev, VK_NULL_HANDLE);
++   delete hsw_heap_get(dev);
++}
++
++extern "C" VKAPI_ATTR VkResult VKAPI_CALL
++anv_RegisterCustomBorderColorEXT(VkDevice device, const VkSamplerCustomBorderColorCreateInfoEXT *color,
++                                  VkBool32 replay, uint32_t *out)
++{
++   VK_FROM_HANDLE(vk_device, dev, device);
++   auto *h = hsw_heap_get(dev);
++   if (!h || (replay && *out >= ARRAY_SIZE(h->colors)))
++      return VK_ERROR_FEATURE_NOT_PRESENT;
++   std::lock_guard<std::mutex> lock(h->mutex);
++   for (unsigned i = 0; i < ARRAY_SIZE(h->colors); i++) {
++      if (h->colors[i].used || (replay && *out != i))
++         continue;
++      h->colors[i] = {true, color->customBorderColor, color->format};
++      *out = i;
++      return VK_SUCCESS;
++   }
++   return VK_ERROR_TOO_MANY_OBJECTS;
++}
++
++extern "C" VKAPI_ATTR void VKAPI_CALL
++anv_UnregisterCustomBorderColorEXT(VkDevice device, uint32_t i)
++{
++   VK_FROM_HANDLE(vk_device, dev, device);
++   auto *h = hsw_heap_get(dev);
++   if (!h || i >= ARRAY_SIZE(h->colors))
++      return;
++   std::lock_guard<std::mutex> lock(h->mutex);
++   h->colors[i] = {};
++}
++
++extern "C" VKAPI_ATTR VkDeviceSize VKAPI_CALL
++anv_GetPhysicalDeviceDescriptorSizeEXT(VkPhysicalDevice, VkDescriptorType)
++{
++   return sizeof(hsw_heap_record);
++}
++
++extern "C" VKAPI_ATTR VkResult VKAPI_CALL
++anv_WriteResourceDescriptorsEXT(VkDevice device, uint32_t n, const VkResourceDescriptorInfoEXT *infos,
++                                const VkHostAddressRangeEXT *dest)
++{
++   VK_FROM_HANDLE(vk_device, dev, device);
++   auto *h = hsw_heap_get(dev);
++   if (!h)
++      return VK_ERROR_FEATURE_NOT_PRESENT;
++   for (uint32_t i = 0; i < n; i++) {
++      const auto &info = infos[i];
++      hsw_heap_record record = {};
++      if (!dest[i].address || dest[i].size < sizeof(record))
++         return VK_ERROR_FEATURE_NOT_PRESENT;
++      record.type = info.type;
++      switch (info.type) {
++      case VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE: {
++         auto *desc = info.data.pImage;
++         if (!desc || !desc->pView)
++            return VK_ERROR_FEATURE_NOT_PRESENT;
++         std::lock_guard<std::mutex> lock(h->mutex);
++         uint32_t slot = 0;
++         while (slot < ARRAY_SIZE(h->images) && h->images[slot].view)
++            slot++;
++         if (slot == ARRAY_SIZE(h->images))
++            return VK_ERROR_TOO_MANY_OBJECTS;
++         VkImageView view = VK_NULL_HANDLE;
++         VkResult r = dev->dispatch_table.CreateImageView(device, desc->pView, nullptr, &view);
++         if (r != VK_SUCCESS)
++            return r;
++         record.slot = slot;
++         record.serial = h->next_serial++;
++         h->images[slot] = {desc->pView->image, view, desc->layout, record.serial};
++         break;
++      }
++      case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER:
++      case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER:
++         if (!info.data.pAddressRange)
++            return VK_ERROR_FEATURE_NOT_PRESENT;
++         record.address = info.data.pAddressRange->address;
++         record.size = info.data.pAddressRange->size;
++         break;
++      default:
++         return VK_ERROR_FEATURE_NOT_PRESENT;
++      }
++      memcpy(dest[i].address, &record, sizeof(record));
++   }
++   return VK_SUCCESS;
++}
++
++extern "C" VKAPI_ATTR void VKAPI_CALL
++anv_CmdBindResourceHeapEXT(VkCommandBuffer cb, const VkBindHeapInfoEXT *p)
++{
++   hsw_heap_current(cb)->resources = p ? p->heapRange : VkDeviceAddressRangeEXT{};
++}
++
++extern "C" VKAPI_ATTR void VKAPI_CALL
++anv_CmdBindSamplerHeapEXT(VkCommandBuffer cb, const VkBindHeapInfoEXT *p)
++{
++   hsw_heap_current(cb)->samplers = p ? p->heapRange : VkDeviceAddressRangeEXT{};
++}
++
++void
++hsw_heap_free_pipeline(vk_device *dev, hsw_heap_pipeline *p)
++{
++   if (!p)
++      return;
++   VkDevice d = vk_device_to_handle(dev);
++   auto &table = dev->dispatch_table;
++   if (p->layout)
++      table.DestroyPipelineLayout(d, p->layout, nullptr);
++   for (auto set : p->sets)
++      if (set)
++         table.DestroyDescriptorSetLayout(d, set, nullptr);
++   for (auto &binding : p->data)
++      if (binding.sampler)
++         table.DestroySampler(d, binding.sampler, nullptr);
++   delete p;
++}
++
++static VkResult
++heap_sampler(vk_device *dev, const VkSamplerCreateInfo *info, VkSampler *out)
++{
++   auto *h = hsw_heap_get(dev);
++   VkSamplerCreateInfo sampler = *info;
++   auto *index = vk_find_struct_const(info->pNext, SAMPLER_CUSTOM_BORDER_COLOR_INDEX_CREATE_INFO_EXT);
++   VkSamplerCustomBorderColorCreateInfoEXT color = {};
++   if (index) {
++      std::lock_guard<std::mutex> lock(h->mutex);
++      uint32_t i = index->index;
++      if (i >= ARRAY_SIZE(h->colors) || !h->colors[i].used)
++         return VK_ERROR_FEATURE_NOT_PRESENT;
++      color.sType = VK_STRUCTURE_TYPE_SAMPLER_CUSTOM_BORDER_COLOR_CREATE_INFO_EXT;
++      color.format = h->colors[i].format;
++      color.customBorderColor = h->colors[i].value;
++      sampler.pNext = &color;
++   }
++   return dev->dispatch_table.CreateSampler(vk_device_to_handle(dev), &sampler, nullptr, out);
++}
++/* Reflect only single, directly decorated variables. Refuse unknown types
++ * instead of inferring a descriptor type from the mapping's resource mask. */
++static VkDescriptorType
++heap_type(const vk_shader_module *mod, uint32_t set, uint32_t binding)
++{
++   if (!mod || mod->nir || mod->size < 20 || mod->size % 4)
++      return VK_DESCRIPTOR_TYPE_MAX_ENUM;
++   const uint32_t *words = reinterpret_cast<const uint32_t *>(mod->data);
++   const unsigned length = mod->size / 4;
++   uint32_t variable = 0, pointer = 0, type = 0, storage = ~0u;
++   for (unsigned pass = 0; pass < 5; ++pass) {
++      for (unsigned pos = 5; pos < length;) {
++         const uint32_t *w = words + pos;
++         unsigned size = w[0] >> 16;
++         unsigned op = w[0] & 0xffff;
++         if (!size || size > length - pos)
++            return VK_DESCRIPTOR_TYPE_MAX_ENUM;
++         if (pass == 0 && op == SpvOpDecorate && size == 4 &&
++             w[2] == SpvDecorationDescriptorSet && w[3] == set) {
++            for (unsigned j = 5; j < length;) {
++               unsigned n = words[j] >> 16;
++               if (!n || n > length - j)
++                  return VK_DESCRIPTOR_TYPE_MAX_ENUM;
++               if (n == 4 && (words[j] & 0xffff) == SpvOpDecorate && words[j+1] == w[1] &&
++                   words[j+2] == SpvDecorationBinding && words[j+3] == binding)
++                  variable = w[1];
++               j += n;
++            }
++         }
++         if (pass == 1 && variable && op == SpvOpVariable && size >= 4 && w[2] == variable) {
++            pointer = w[1];
++            storage = w[3];
++         }
++         if (pass == 2 && pointer && op == SpvOpTypePointer && size == 4 && w[1] == pointer)
++            type = w[3];
++         if (pass == 3 && type && size >= 2 && w[1] == type) {
++            if (op == SpvOpTypeSampledImage && storage == SpvStorageClassUniformConstant)
++               return VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
++            if (op == SpvOpTypeStruct && storage == SpvStorageClassStorageBuffer)
++               return VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
++         }
++         if (pass == 4 && type && storage == SpvStorageClassUniform &&
++             op == SpvOpDecorate && size == 3 && w[1] == type) {
++            if (w[2] == SpvDecorationBufferBlock)
++               return VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
++            if (w[2] == SpvDecorationBlock)
++               return VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
++         }
++         pos += size;
++      }
++   }
++   return VK_DESCRIPTOR_TYPE_MAX_ENUM;
++}
++
++VkResult
++hsw_heap_translate(vk_device *dev, hsw_heap_pipeline **out, VkComputePipelineCreateInfo *info)
++{
++   auto *flags = vk_find_struct_const(info->pNext, PIPELINE_CREATE_FLAGS_2_CREATE_INFO);
++   if (!flags || !(flags->flags & VK_PIPELINE_CREATE_2_DESCRIPTOR_HEAP_BIT_EXT))
++      return VK_SUCCESS;
++   auto *map = vk_find_struct_const(info->stage.pNext, SHADER_DESCRIPTOR_SET_AND_BINDING_MAPPING_INFO_EXT);
++   if (!hsw_heap_get(dev) || !map || map->mappingCount > 16 || !map->mappingCount)
++      return VK_ERROR_FEATURE_NOT_PRESENT;
++   auto *p = new(std::nothrow) hsw_heap_pipeline();
++   if (!p)
++      return VK_ERROR_OUT_OF_HOST_MEMORY;
++   *out = p;
++   VK_FROM_HANDLE(vk_shader_module, mod, info->stage.module);
++   VkDevice d = vk_device_to_handle(dev);
++   auto &table = dev->dispatch_table;
++   for (unsigned i = 0; i < map->mappingCount; ++i) {
++      const auto &m = map->pMappings[i];
++      if (m.bindingCount != 1 || m.descriptorSet >= ARRAY_SIZE(p->sets) ||
++          m.firstBinding >= 256 || m.source != VK_DESCRIPTOR_MAPPING_SOURCE_HEAP_WITH_CONSTANT_OFFSET_EXT)
++         return VK_ERROR_FEATURE_NOT_PRESENT;
++      const auto &src = m.sourceData.constantOffset;
++      auto &b = p->data[p->count++];
++      b.set = m.descriptorSet;
++      b.binding = m.firstBinding;
++      b.offset = src.heapOffset;
++      b.type = heap_type(mod, b.set, b.binding);
++      if (b.type == VK_DESCRIPTOR_TYPE_MAX_ENUM ||
++          (b.type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER) != bool(src.pEmbeddedSampler))
++         return VK_ERROR_FEATURE_NOT_PRESENT;
++      if (src.pEmbeddedSampler) {
++         VkResult r = heap_sampler(dev, src.pEmbeddedSampler, &b.sampler);
++         if (r != VK_SUCCESS)
++            return r;
++      }
++      p->set_count = MAX2(p->set_count, b.set + 1);
++   }
++   for (unsigned s = 0; s < p->set_count; ++s) {
++      VkDescriptorSetLayoutBinding bindings[16] = {};
++      uint32_t n = 0;
++      for (unsigned i = 0; i < p->count; ++i) {
++         auto &b = p->data[i];
++         if (b.set == s)
++            bindings[n++] = {b.binding, b.type, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
++      }
++      const VkDescriptorSetLayoutCreateInfo set = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
++         nullptr, 0, n, bindings};
++      VkResult r = table.CreateDescriptorSetLayout(d, &set, nullptr, &p->sets[s]);
++      if (r != VK_SUCCESS)
++         return r;
++   }
++   const VkPushConstantRange range = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 128};
++   const VkPipelineLayoutCreateInfo layout = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
++      nullptr, 0, p->set_count, p->sets, 1, &range};
++   VkResult r = table.CreatePipelineLayout(d, &layout, nullptr, &p->layout);
++   info->layout = p->layout;
++   return r;
++}
++
++void
++hsw_heap_release_sets(vk_device *dev, hsw_heap_cmd *cmd)
++{
++   while (cmd->pools) {
++      auto *p = cmd->pools;
++      cmd->pools = p->next;
++      dev->dispatch_table.DestroyDescriptorPool(vk_device_to_handle(dev), p->pool, nullptr);
++      delete p;
++   }
++   *cmd = {};
++}
++
++VkResult
++hsw_heap_dispatch(VkCommandBuffer cb, hsw_heap_pipeline *p)
++{
++   auto *cmd = hsw_heap_current(cb);
++   auto *dev = cmd_device(cb);
++   auto *h = hsw_heap_get(dev);
++   if (!h)
++      return VK_ERROR_FEATURE_NOT_PRESENT;
++   auto &table = dev->dispatch_table;
++   VkDevice d = vk_device_to_handle(dev);
++   const VkDescriptorPoolSize sizes[] = {
++      {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, p->count},
++      {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, p->count},
++      {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, p->count},
++   };
++   const VkDescriptorPoolCreateInfo ci = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, nullptr,
++      0, p->set_count, ARRAY_SIZE(sizes), sizes};
++   auto *pool = new(std::nothrow) hsw_heap_sets();
++   if (!pool)
++      return VK_ERROR_OUT_OF_HOST_MEMORY;
++   VkResult r = table.CreateDescriptorPool(d, &ci, nullptr, &pool->pool);
++   if (r != VK_SUCCESS) {
++      delete pool;
++      return r;
++   }
++   pool->next = cmd->pools;
++   cmd->pools = pool;
++   VkDescriptorSet sets[8] = {};
++   const VkDescriptorSetAllocateInfo sets_info = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
++      nullptr, pool->pool, p->set_count, p->sets};
++   r = table.AllocateDescriptorSets(d, &sets_info, sets);
++   if (r != VK_SUCCESS)
++      return r;
++   const auto &heap = cmd->resources;
++   for (unsigned i = 0; i < p->count; ++i) {
++      auto &b = p->data[i];
++      hsw_heap_record record = {};
++      if (b.offset > heap.size || sizeof(record) > heap.size - b.offset ||
++          heap.address > UINT64_MAX - b.offset)
++         return VK_ERROR_MEMORY_MAP_FAILED;
++      r = hsw_heap_read(dev, heap.address + b.offset, &record, sizeof(record));
++      if (r != VK_SUCCESS)
++         return r;
++      VkDescriptorBufferInfo buffer = {};
++      VkDescriptorImageInfo image = {};
++      if (b.type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER) {
++         std::lock_guard<std::mutex> lock(h->mutex);
++         if (record.type != VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE || record.slot >= ARRAY_SIZE(h->images))
++            return VK_ERROR_FEATURE_NOT_PRESENT;
++         auto &src = h->images[record.slot];
++         if (!src.view || src.serial != record.serial)
++            return VK_ERROR_FEATURE_NOT_PRESENT;
++         image = {b.sampler, src.view, src.layout};
++      } else {
++         if (record.type != b.type)
++            return VK_ERROR_FEATURE_NOT_PRESENT;
++         const hsw_arena_range v(cb, record);
++         if (!v.valid)
++            return VK_ERROR_MEMORY_MAP_FAILED;
++         buffer = {v.buffer, v.offset, v.size};
++      }
++      const VkWriteDescriptorSet write = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr,
++         sets[b.set], b.binding, 0, 1, b.type, &image, &buffer, nullptr};
++      table.UpdateDescriptorSets(d, 1, &write, 0, nullptr);
++   }
++   table.CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p->layout, 0,
++                               p->set_count, sets, 0, nullptr);
++   return VK_SUCCESS;
++}
+diff --git a/src/intel/vulkan_hasvk/anv_hsw_rt_as.cpp b/src/intel/vulkan_hasvk/anv_hsw_rt_as.cpp
+index b201862..0c97057 100644
+--- a/src/intel/vulkan_hasvk/anv_hsw_rt_as.cpp
++++ b/src/intel/vulkan_hasvk/anv_hsw_rt_as.cpp
+@@ -364,6 +364,7 @@ build_args(void)
+ }
+ 
+ #include "anv_hsw_address.hpp"
++#include "anv_hsw_heap.hpp"
+ #include "anv_hsw_micromap.hpp"
+ 
+ extern "C" VKAPI_ATTR void VKAPI_CALL
+diff --git a/src/intel/vulkan_hasvk/anv_image.c b/src/intel/vulkan_hasvk/anv_image.c
+index c25a6c2..d04eaf0 100644
+--- a/src/intel/vulkan_hasvk/anv_image.c
++++ b/src/intel/vulkan_hasvk/anv_image.c
+@@ -1486,6 +1486,8 @@ anv_DestroyImage(VkDevice _device, VkImage _image,
+       return;
+ 
+    assert(&device->vk == image->vk.base.device);
++   if (device->hsw_heap)
++      hsw_heap_forget_image(&device->vk, _image);
+    anv_image_finish(image);
+ 
+    vk_free2(&device->vk.alloc, pAllocator, image);
+diff --git a/src/intel/vulkan_hasvk/anv_pipeline.c b/src/intel/vulkan_hasvk/anv_pipeline.c
+index 3889ba5..c68b010 100644
+--- a/src/intel/vulkan_hasvk/anv_pipeline.c
++++ b/src/intel/vulkan_hasvk/anv_pipeline.c
+@@ -412,6 +412,7 @@ void anv_DestroyPipeline(
+ 
+       if (compute_pipeline->cs)
+          anv_shader_bin_unref(device, compute_pipeline->cs);
++      hsw_heap_free_pipeline(&device->vk, compute_pipeline->hsw_heap);
+       if (compute_pipeline->rt)
+          ralloc_free(compute_pipeline->rt->mem_ctx);
+ 
+@@ -2294,7 +2295,12 @@ anv_compute_pipeline_create(struct anv_device *device,
+    anv_batch_set_storage(&pipeline->base.batch, ANV_NULL_ADDRESS,
+                          pipeline->batch_data, sizeof(pipeline->batch_data));
+ 
+-   result = anv_pipeline_compile_cs(pipeline, cache, pCreateInfo, NULL);
++   VkComputePipelineCreateInfo lowered = *pCreateInfo;
++   result = hsw_heap_translate(&device->vk, &pipeline->hsw_heap, &lowered);
++   if (result == VK_SUCCESS)
++      result = anv_pipeline_compile_cs(pipeline, cache, &lowered, NULL);
++   if (result != VK_SUCCESS)
++      hsw_heap_free_pipeline(&device->vk, pipeline->hsw_heap);
+    if (result != VK_SUCCESS) {
+       anv_pipeline_finish(&pipeline->base, device, pAllocator);
+       vk_free2(&device->vk.alloc, pAllocator, pipeline);
+diff --git a/src/intel/vulkan_hasvk/anv_private.h b/src/intel/vulkan_hasvk/anv_private.h
+index 6d27ed7..b7654fc 100644
+--- a/src/intel/vulkan_hasvk/anv_private.h
++++ b/src/intel/vulkan_hasvk/anv_private.h
+@@ -1017,6 +1017,7 @@ struct anv_device {
+     struct list_head                            memory_objects;
+     struct anv_bo                              *command_arena;
+     struct anv_buffer                          *command_view;
++    struct hsw_heap_device                     *hsw_heap;
+     /* Command HasVK ray tracing (anv_hsw_rt_as.cpp), NULL when off. */
+     struct anv_hsw_rt_device                   *hsw_rt;
+     uint32_t                                    rt_group_handle_counter;
+@@ -2615,6 +2616,7 @@ enum anv_cmd_buffer_exec_mode {
+ 
+ struct anv_measure_batch;
+ 
++#include "anv_hsw_heap.h"
+ struct anv_cmd_buffer {
+    struct vk_command_buffer                     vk;
+ 
+@@ -2691,6 +2693,7 @@ struct anv_cmd_buffer {
+    /* Command HasVK: VkDeviceMemory for internal staging (indirect copies to
+     * images), freed when the command buffer is reset or destroyed. */
+    struct util_dynarray                      command_tmp_mem;
++   struct hsw_heap_cmd hsw_heap;
+ 
+    /**
+     * Index tracking which of the self_mod_locations items have already been
+@@ -2996,6 +2999,7 @@ struct anv_compute_pipeline {
+ 
+    /** Command HasVK: set for ray tracing pipelines (anv_hsw_rt.h) */
+    struct anv_hsw_rt_pipeline_data *            rt;
++   struct hsw_heap_pipeline *hsw_heap;
+ };
+ 
+ #define ANV_DECL_PIPELINE_DOWNCAST(pipe_type, pipe_enum)             \
+diff --git a/src/intel/vulkan_hasvk/genX_cmd_buffer.c b/src/intel/vulkan_hasvk/genX_cmd_buffer.c
+index 0cfa3ec..fb589cc 100644
+--- a/src/intel/vulkan_hasvk/genX_cmd_buffer.c
++++ b/src/intel/vulkan_hasvk/genX_cmd_buffer.c
+@@ -4804,6 +4804,14 @@ void genX(CmdEndTransformFeedbackEXT)(
+ static void
+ genX(cmd_buffer_flush_compute_state)(struct anv_cmd_buffer *cmd_buffer)
+ {
++   struct hsw_heap_pipeline *heap = cmd_buffer->state.compute.pipeline->hsw_heap;
++   if (heap) {
++      VkResult r = hsw_heap_dispatch(anv_cmd_buffer_to_handle(cmd_buffer), heap);
++      if (r != VK_SUCCESS) {
++         anv_batch_set_error(&cmd_buffer->batch, r);
++         return;
++      }
++   }
+    struct anv_cmd_compute_state *comp_state = &cmd_buffer->state.compute;
+    struct anv_compute_pipeline *pipeline = comp_state->pipeline;
+ 

@@ -1,0 +1,10 @@
+/home/deck/claude-khronos/logs/slang-crash/tests_autodiff_diff-ptr-type-custom.slang.spv 0:0:ubo:1,0:1:ssbo:1,1:2:ssbo:1000vu
+/home/deck/claude-khronos/logs/slang-crash/tests_autodiff_diff-ptr-type-custom.slang.spv 0:0:ubo:1,0:1:ssbo:1,1:2:ssbo:16
+/home/deck/claude-khronos/logs/slang-crash/tests_autodiff_diff-ptr-type-custom.slang.spv 0:0:ubo:1,0:1:ssbo:1
+/home/deck/claude-khronos/logs/slang-crash/tests_spirv_byte-address-buffer-with-branch-as-bindless.slang.spv 0:0:ubo:1,0:1:ssbo:1,1:2:ssbo:1000vu
+/home/deck/claude-khronos/logs/slang-crash/tests_spirv_byte-address-buffer-with-branch-as-bindless.slang.spv 0:0:ubo:1,0:1:ssbo:1
+/home/deck/claude-khronos/logs/slang-crash/tests_cooperative-matrix_add.slang.spv 0:0:ssbo:1,0:1:ssbo:1,0:2:ssbo:1
+/home/deck/claude-khronos/logs/slang-crash/tests_neural_basic-coopmat-vector-test.slang.spv -
+/home/deck/claude-khronos/logs/slang-crash/tests_neural_mma-helper-test-single-warp.slang.spv -
+/home/deck/claude-khronos/logs/slang-crash/tests_glsl-intrinsic_atomic_atomicStorageBuffer.slang.spv 0:0:ssbo:1,0:1:ssbo:1,0:2:ssbo:1,0:3:ssbo:1,0:4:ssbo:1,0:6:ssbo:1,0:7:ssbo:1
+/home/deck/claude-khronos/logs/slang-crash/tests_compute_rw-texture-simple.slang.spv 0:0:img:1,0:1:img:1,0:2:img:1,0:3:img:1,0:4:img:1,0:5:img:1,0:6:img:1,0:7:img:1,0:8:img:1,0:9:ssbo:1

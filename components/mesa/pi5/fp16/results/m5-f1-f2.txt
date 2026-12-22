@@ -1,0 +1,70 @@
+== f1 (0039 first version: pairs only)
+SHADER easu_f16 pairs=1 Compile Strategy=2 Instruction Count=427 Thread Count=2 Spill Size=0 TMU Spills=0 TMU Fills=0 QPU Read Stalls=0
+SHADER easu_f16 pairs=0 Compile Strategy=2 Instruction Count=588 Thread Count=2 Spill Size=960 TMU Spills=15 TMU Fills=33 QPU Read Stalls=0
+SHADER easu_f32 pairs=1 Compile Strategy=2 Instruction Count=496 Thread Count=2 Spill Size=832 TMU Spills=13 TMU Fills=20 QPU Read Stalls=0
+SHADER easu_f32 pairs=0 Compile Strategy=2 Instruction Count=496 Thread Count=2 Spill Size=832 TMU Spills=13 TMU Fills=20 QPU Read Stalls=0
+SHADER easu_mp pairs=1 Compile Strategy=2 Instruction Count=496 Thread Count=2 Spill Size=832 TMU Spills=13 TMU Fills=20 QPU Read Stalls=0
+SHADER easu_mp pairs=0 Compile Strategy=2 Instruction Count=496 Thread Count=2 Spill Size=832 TMU Spills=13 TMU Fills=20 QPU Read Stalls=0
+SHADER fsr1_f16 pairs=1 Compile Strategy=5 Instruction Count=2888 Thread Count=2 Spill Size=6976 TMU Spills=109 TMU Fills=204 QPU Read Stalls=7
+SHADER fsr1_f16 pairs=0 Compile Strategy=5 Instruction Count=3540 Thread Count=2 Spill Size=7808 TMU Spills=122 TMU Fills=347 QPU Read Stalls=6
+SHADER fsr1_f32 pairs=1 Compile Strategy=4 Instruction Count=2584 Thread Count=2 Spill Size=7296 TMU Spills=114 TMU Fills=254 QPU Read Stalls=3
+SHADER fsr1_f32 pairs=0 Compile Strategy=4 Instruction Count=2584 Thread Count=2 Spill Size=7296 TMU Spills=114 TMU Fills=254 QPU Read Stalls=3
+SHADER rcas_f16 pairs=1 Compile Strategy=0 Instruction Count=146 Thread Count=4 Spill Size=0 TMU Spills=0 TMU Fills=0 QPU Read Stalls=0
+SHADER rcas_f16 pairs=0 Compile Strategy=0 Instruction Count=158 Thread Count=4 Spill Size=0 TMU Spills=0 TMU Fills=0 QPU Read Stalls=0
+SHADER rcas_f32 pairs=1 Compile Strategy=0 Instruction Count=152 Thread Count=4 Spill Size=0 TMU Spills=0 TMU Fills=0 QPU Read Stalls=0
+SHADER rcas_f32 pairs=0 Compile Strategy=0 Instruction Count=152 Thread Count=4 Spill Size=0 TMU Spills=0 TMU Fills=0 QPU Read Stalls=0
+SHADER rcas_mp pairs=1 Compile Strategy=0 Instruction Count=152 Thread Count=4 Spill Size=0 TMU Spills=0 TMU Fills=0 QPU Read Stalls=0
+SHADER rcas_mp pairs=0 Compile Strategy=0 Instruction Count=152 Thread Count=4 Spill Size=0 TMU Spills=0 TMU Fills=0 QPU Read Stalls=0
+SHADER sgsr1_f16 pairs=1 Compile Strategy=2 Instruction Count=274 Thread Count=2 Spill Size=0 TMU Spills=0 TMU Fills=0 QPU Read Stalls=0
+SHADER sgsr1_f16 pairs=0 Compile Strategy=2 Instruction Count=278 Thread Count=2 Spill Size=0 TMU Spills=0 TMU Fills=0 QPU Read Stalls=0
+SHADER sgsr1_f32 pairs=1 Compile Strategy=2 Instruction Count=271 Thread Count=2 Spill Size=0 TMU Spills=0 TMU Fills=0 QPU Read Stalls=0
+SHADER sgsr1_f32 pairs=0 Compile Strategy=2 Instruction Count=271 Thread Count=2 Spill Size=0 TMU Spills=0 TMU Fills=0 QPU Read Stalls=0
+SHADER sgsr1_mp pairs=1 Compile Strategy=2 Instruction Count=271 Thread Count=2 Spill Size=0 TMU Spills=0 TMU Fills=0 QPU Read Stalls=0
+SHADER sgsr1_mp pairs=0 Compile Strategy=2 Instruction Count=271 Thread Count=2 Spill Size=0 TMU Spills=0 TMU Fills=0 QPU Read Stalls=0
+== f2 (0039 as committed: + .y read through the pair's high half)
+SHADER easu_f16 pairs=0 Compile Strategy=2 Instruction Count=588 Thread Count=2 Spill Size=960 TMU Spills=15 TMU Fills=33 QPU Read Stalls=0
+SHADER easu_f16 pairs=1 Compile Strategy=2 Instruction Count=424 Thread Count=2 Spill Size=0 TMU Spills=0 TMU Fills=0 QPU Read Stalls=0
+SHADER easu_f32 pairs=0 Compile Strategy=2 Instruction Count=496 Thread Count=2 Spill Size=832 TMU Spills=13 TMU Fills=20 QPU Read Stalls=0
+SHADER easu_f32 pairs=1 Compile Strategy=2 Instruction Count=496 Thread Count=2 Spill Size=832 TMU Spills=13 TMU Fills=20 QPU Read Stalls=0
+SHADER easu_mp pairs=0 Compile Strategy=2 Instruction Count=496 Thread Count=2 Spill Size=832 TMU Spills=13 TMU Fills=20 QPU Read Stalls=0
+SHADER easu_mp pairs=1 Compile Strategy=2 Instruction Count=496 Thread Count=2 Spill Size=832 TMU Spills=13 TMU Fills=20 QPU Read Stalls=0
+SHADER fsr1_f16 pairs=0 Compile Strategy=5 Instruction Count=3540 Thread Count=2 Spill Size=7808 TMU Spills=122 TMU Fills=347 QPU Read Stalls=6
+SHADER fsr1_f16 pairs=1 Compile Strategy=4 Instruction Count=2160 Thread Count=2 Spill Size=2496 TMU Spills=39 TMU Fills=116 QPU Read Stalls=0
+SHADER fsr1_f32 pairs=0 Compile Strategy=4 Instruction Count=2584 Thread Count=2 Spill Size=7296 TMU Spills=114 TMU Fills=254 QPU Read Stalls=3
+SHADER fsr1_f32 pairs=1 Compile Strategy=4 Instruction Count=2584 Thread Count=2 Spill Size=7296 TMU Spills=114 TMU Fills=254 QPU Read Stalls=3
+SHADER rcas_f16 pairs=0 Compile Strategy=0 Instruction Count=158 Thread Count=4 Spill Size=0 TMU Spills=0 TMU Fills=0 QPU Read Stalls=0
+SHADER rcas_f16 pairs=1 Compile Strategy=0 Instruction Count=146 Thread Count=4 Spill Size=0 TMU Spills=0 TMU Fills=0 QPU Read Stalls=0
+SHADER rcas_f32 pairs=0 Compile Strategy=0 Instruction Count=152 Thread Count=4 Spill Size=0 TMU Spills=0 TMU Fills=0 QPU Read Stalls=0
+SHADER rcas_f32 pairs=1 Compile Strategy=0 Instruction Count=152 Thread Count=4 Spill Size=0 TMU Spills=0 TMU Fills=0 QPU Read Stalls=0
+SHADER rcas_mp pairs=0 Compile Strategy=0 Instruction Count=152 Thread Count=4 Spill Size=0 TMU Spills=0 TMU Fills=0 QPU Read Stalls=0
+SHADER rcas_mp pairs=1 Compile Strategy=0 Instruction Count=152 Thread Count=4 Spill Size=0 TMU Spills=0 TMU Fills=0 QPU Read Stalls=0
+SHADER sgsr1_f16 pairs=0 Compile Strategy=2 Instruction Count=278 Thread Count=2 Spill Size=0 TMU Spills=0 TMU Fills=0 QPU Read Stalls=0
+SHADER sgsr1_f16 pairs=1 Compile Strategy=2 Instruction Count=271 Thread Count=2 Spill Size=0 TMU Spills=0 TMU Fills=0 QPU Read Stalls=0
+SHADER sgsr1_f32 pairs=0 Compile Strategy=2 Instruction Count=271 Thread Count=2 Spill Size=0 TMU Spills=0 TMU Fills=0 QPU Read Stalls=0
+SHADER sgsr1_f32 pairs=1 Compile Strategy=2 Instruction Count=271 Thread Count=2 Spill Size=0 TMU Spills=0 TMU Fills=0 QPU Read Stalls=0
+SHADER sgsr1_mp pairs=0 Compile Strategy=2 Instruction Count=271 Thread Count=2 Spill Size=0 TMU Spills=0 TMU Fills=0 QPU Read Stalls=0
+SHADER sgsr1_mp pairs=1 Compile Strategy=2 Instruction Count=271 Thread Count=2 Spill Size=0 TMU Spills=0 TMU Fills=0 QPU Read Stalls=0
+T1 PASS vulkan recording ranges match port17 (mode=3 wrong=0 total=6240)
+T2 PASS vulkan barrier recordings match native18 gated (RECORD cases=72 mismatches=0 device=0)
+T3a PASS GL link trace matches forward build (END tests=576 unexpected=0 hardware=0)
+T3b PASS GL four-stage tessellation program, matches forward build: END draws=252 pixels=0 wrong=0 refused=0 failed=0 hardware=0
+T3c PASS separate-stage program and clip pipelines: same 252-draw sequence as Codex's llvmpipe reference (END draws=252 pixels=0 wrong=0 refused=0 failed=0 hardware=0)
+T4 PASS derivative fixture: DERIV_PASS cases=63 derivatives=228 vector_refusals=18 mismatch_refusals=126
+TESTS fail=0
+UNIT Ok: 10  Expected Fail: 0  Fail: 4  Unexpected Pass: 0  Skipped: 0  Timeout: 0  
+UNIT build-tests was:  build-tests false [true, false] Build unit tests. Currently this will build *all* unit tests 
+== Mesa unit tests (meson test --suite broadcom --suite compiler --suite nir), f2
+ 1/14 mesa:compiler+spirv / spirv_tests              OK               0.02s
+ 2/14 mesa:compiler+glcpp / glcpp test (windows)     FAIL             0.03s   exit status 1
+ 3/14 mesa:compiler+glcpp / glcpp test (unix)        FAIL             0.03s   exit status 1
+ 4/14 mesa:compiler+glcpp / glcpp test (oldmac)      FAIL             0.03s   exit status 1
+ 5/14 mesa:compiler+glsl / sampler_types_test        OK               0.01s
+ 6/14 mesa:compiler+glsl / general_ir_test           OK               0.03s
+ 7/14 mesa:compiler+glcpp / glcpp test (bizarro)     FAIL             0.03s   exit status 1
+ 8/14 mesa:compiler+glsl / list_iterators            OK               0.02s
+ 9/14 mesa:broadcom / qpu_disasm                     OK               0.01s
+10/14 mesa:broadcom / v3dv symbols check             OK               0.02s
+11/14 mesa:compiler+nir / nir_algebraic_parser       OK               0.14s
+12/14 mesa:compiler+glsl / glsl compiler warnings    OK               0.12s
+13/14 mesa:compiler+glsl / glsl lower-precision test OK               0.33s
+14/14 mesa:compiler+nir / nir_tests                  OK               1.29s

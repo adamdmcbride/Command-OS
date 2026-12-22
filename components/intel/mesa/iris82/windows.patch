@@ -1,0 +1,52 @@
+diff --git a/src/intel/vulkan_hasvk/anv_hsw_windows.hpp b/src/intel/vulkan_hasvk/anv_hsw_windows.hpp
+new file mode 100644
+index 0000000..9d148f2
+--- /dev/null
++++ b/src/intel/vulkan_hasvk/anv_hsw_windows.hpp
+@@ -0,0 +1,46 @@
++// SPDX-License-Identifier: MIT
++#pragma once
++#include "anv_hsw_logical.hpp"
++#include <algorithm>
++namespace hsw {
++struct Window {
++   uint64_t first, source, dest;
++   uint32_t count;
++   size_t read, write;
++};
++struct Windows {
++   uint64_t origin=0, result=0, total=0;
++   uint32_t width=0, step=0, strideIn=0, strideOut=0;
++   size_t inBytes=0,outBytes=0;
++   bool plan(Logical src, Logical dst, uint64_t a, uint64_t b, uint64_t n,
++             uint32_t lanes, uint32_t in, uint32_t out, uint64_t limit,
++             size_t budget, size_t align) {
++      *this={};
++      if (!src.owner || !dst.owner || src.owner==dst.owner || !src.read || !dst.write ||
++          !lanes || !in || !out || !align || (align&(align-1)) ||
++          !n || n>UINT32_MAX || a%in || b%out ||
++          !src.contains(a,n*in) || !dst.contains(b,n*out)) return false;
++      uint64_t capacity=std::min({budget/(uint64_t(in)+out),limit/in,limit/out,
++                                  uint64_t(UINT32_MAX)-lanes});
++      // A complete grid of lanes is the minimum slice. Only the final
++      // descriptor may end mid-grid. Imports are padded, descriptors exact.
++      uint64_t block=lanes;
++      while ((block*in)%align || (block*out)%align) {
++         if (block>capacity/2) return false;
++         block*=2;
++      }
++      if (capacity<block) return false;
++      width=uint32_t(std::min(capacity/block,(n+block-1)/block)*block);
++      inBytes=size_t(width)*in;
++      outBytes=size_t(width)*out;
++      origin=a; result=b; total=n; step=lanes; strideIn=in; strideOut=out;
++      return true;
++   }
++   bool slice(uint64_t i, Window &s) const {
++      if (!width || i>=total || i%width) return false;
++      const uint32_t n=uint32_t(std::min<uint64_t>(width,total-i));
++      s={i,origin+i*strideIn,result+i*strideOut,n,size_t(n)*strideIn,size_t(n)*strideOut};
++      return true;
++   }
++};
++} // namespace hsw

@@ -1,0 +1,16 @@
+--- a/drivers/usb/host/xhci-ring.c
++++ b/drivers/usb/host/xhci-ring.c
+@@ -3591,2 +3591,11 @@
+-	maxp = xhci_usb_endpoint_maxp(urb->dev, urb->ep);
+-	total_packet_count = DIV_ROUND_UP(td_total_len, maxp);
++	maxp = xhci_usb_endpoint_maxp(urb->dev, urb->ep);
++	/* Bulk endpoint packet sizes are normally powers of two. Keep the
++	 * exact quotient for interrupt endpoints with other packet sizes.
++	 */
++	if (is_power_of_2(maxp)) {
++		unsigned int shift = __ffs(maxp);
++
++		return ((td_total_len + maxp - 1) >> shift) -
++		       (((u32)transferred + trb_buff_len) >> shift);
++	}
++	total_packet_count = DIV_ROUND_UP(td_total_len, maxp);

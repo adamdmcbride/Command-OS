@@ -1,0 +1,3 @@
+44757b04e4b4e88ff4e3bbfbf799718f2d0dd9298289fac031e0074134fc3856  src/broadcom/compiler/v3d_compiler.h
+5c3c8394fd469e05910d6562547bf664bcbdb68d3b26547505693e47b2224bcb  src/broadcom/compiler/vir.c
+1ccfa2827ca6cc59a289ba807310f8229297a681aac38dbe0062feef949ad917  src/gallium/drivers/v3d/v3d_program.c

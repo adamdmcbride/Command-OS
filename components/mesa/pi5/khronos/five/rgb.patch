@@ -1,0 +1,65 @@
+--- a/work.hpp
++++ b/work.hpp
+@@ -18,4 +18,10 @@
+     if(!supported.shaderUniformTexelBufferArrayDynamicIndexing ||
+        !(fmt.bufferFeatures&VK_FORMAT_FEATURE_UNIFORM_TEXEL_BUFFER_BIT))return false;
++    vkGetPhysicalDeviceFormatProperties(pd,VK_FORMAT_R32G32B32_UINT,&fmt);
++    VkPhysicalDeviceProperties props{};
++    vkGetPhysicalDeviceProperties(pd,&props);
++    if(!(fmt.bufferFeatures&VK_FORMAT_FEATURE_UNIFORM_TEXEL_BUFFER_BIT) ||
++       !props.limits.minTexelBufferOffsetAlignment ||
++       192%props.limits.minTexelBufferOffsetAlignment)return false;
+     enabled=info<VkPhysicalDeviceDescriptorIndexingFeatures>(tag);
+     enabled.shaderUniformTexelBufferArrayDynamicIndexing=VK_TRUE;
+@@ -30,4 +36,9 @@
+     constexpr uint32_t sentinel=0x7f1234fe;
+     constexpr uint32_t seed[2][4]={{0x23456781,17,0x45678abc,197},{0xfedcba98,103,0x01234567,271}};
++    // Offset is a multiple of 12 and 64. RGB ends one word before the buffer end.
++    constexpr uint32_t base=48;
++    uint32_t source[2][64]{};
++    for(unsigned b=0;b<2;++b)for(unsigned j=0;j<64;++j)
++        source[b][j]=seed[b][j%4]^(0x9e3779b9u*j);
+     constexpr auto stage=VK_SHADER_STAGE_COMPUTE_BIT;
+     constexpr auto point=VK_PIPELINE_BIND_POINT_COMPUTE;
+@@ -42,5 +53,5 @@
+         Buffer &b=buffers[i];
+         auto bi=info<VkBufferCreateInfo>(VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO);
+-        bi.size=i==2?words*4:16;
++        bi.size=i==2?words*4:sizeof(source[0]);
+         bi.usage=i==2?VK_BUFFER_USAGE_STORAGE_BUFFER_BIT:VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT;
+         OK(vkCreateBuffer(device,&bi,nullptr,&b.handle));
+@@ -59,5 +70,5 @@
+         OK(vkBindBufferMemory(device,b.handle,b.mem,0));
+         OK(vkMapMemory(device,b.mem,0,VK_WHOLE_SIZE,0,&b.map));
+-        if(i<2)std::memcpy(b.map,seed[i],16);
++        if(i<2)std::memcpy(b.map,source[i],sizeof(source[i]));
+     }
+     VkBufferView views[2]{};
+@@ -65,6 +76,7 @@
+         auto view=info<VkBufferViewCreateInfo>(VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO);
+         view.buffer=buffers[i].handle;
+-        view.format=VK_FORMAT_R32_UINT;
+-        view.range=sizeof(seed[i]);
++        view.format=i?VK_FORMAT_R32G32B32_UINT:VK_FORMAT_R32_UINT;
++        view.offset=base*sizeof(uint32_t);
++        view.range=i?60:16;
+         OK(vkCreateBufferView(device,&view,nullptr,&views[i]));
+     }
+@@ -158,10 +170,15 @@
+         MUST(write(fd,result.data(),sizeof(result))==ssize_t(sizeof(result)));
+         MUST(witness.observe(run+1,2));
+-        const auto *s=seed[id];
++        for(unsigned b=0;b<2;++b)
++            MUST(!std::memcmp(buffers[b].map,source[b],sizeof(source[b])));
+         for(unsigned j=0;j<words;++j){
+             uint32_t expected=sentinel;
+             if(j>=16 && j<272){
+                 const uint32_t i=j-16;
+-                expected=(s[0]+i*s[1])^(s[2]+(i/16)*s[3]);
++                const uint32_t channel=i%4, channels=id?3:1;
++                const uint32_t element=(i/4)%(4+id);
++                const uint32_t value=channel<channels ?
++                    source[id][base+element*channels+channel] : uint32_t(channel==3);
++                expected=value^((4+id)<<24)^i;
+             }
+             if(result[j]!=expected){

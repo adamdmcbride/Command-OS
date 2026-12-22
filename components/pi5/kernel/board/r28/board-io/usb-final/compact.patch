@@ -1,0 +1,51 @@
+--- a/drivers/usb/host/xhci-ring.c
++++ b/drivers/usb/host/xhci-ring.c
+@@ -3572,3 +3572,2 @@
+-static u32 xhci_td_remainder(struct xhci_hcd *xhci, int transferred,
+-			      int trb_buff_len, unsigned int td_total_len,
+-			      struct urb *urb, bool more_trbs_coming)
++static u32 xhci_bulk_remainder(struct xhci_hcd *xhci, u32 queued, u32 bytes,
++			       u32 total, struct urb *urb, bool more)
+@@ -3576,5 +3575,2 @@
+-	u32 maxp, total_packet_count;
+-
+-	/* MTK xHCI 0.96 contains some features from 1.0 */
+-	if (xhci->hci_version < 0x100 && !(xhci->quirks & XHCI_MTK_HOST))
+-		return ((td_total_len - transferred) >> 10);
++	u32 maxp;
++	bool empty = !(queued | bytes);
+@@ -3582,8 +3578,8 @@
+-	/* One TRB with a zero-length data packet. */
+-	if (!more_trbs_coming || (transferred == 0 && trb_buff_len == 0) ||
+-	    trb_buff_len == td_total_len)
+-		return 0;
+-
+-	/* for MTK xHCI 0.96, TD size include this TRB, but not in 1.x */
+-	if ((xhci->quirks & XHCI_MTK_HOST) && (xhci->hci_version < 0x100))
+-		trb_buff_len = 0;
++	if (unlikely(xhci->hci_version < 0x100)) {
++		if (!(xhci->quirks & XHCI_MTK_HOST))
++			return (total - queued) >> 10;
++		/* MTK includes this TRB. Keep the original empty check. */
++		bytes = 0;
++	}
++	if (!more || empty)
++		return 0;
+@@ -3592 +3588,2 @@
+-	total_packet_count = DIV_ROUND_UP(td_total_len, maxp);
++	return DIV_ROUND_UP(total, maxp) - (queued + bytes) / maxp;
++}
+@@ -3594,2 +3591,6 @@
+-	/* Queueing functions don't count the current TRB into transferred */
+-	return (total_packet_count - ((transferred + trb_buff_len) / maxp));
++static u32 xhci_td_remainder(struct xhci_hcd *xhci, int transferred,
++			      int trb_buff_len, unsigned int td_total_len,
++			      struct urb *urb, bool more_trbs_coming)
++{
++	return xhci_bulk_remainder(xhci, transferred, trb_buff_len, td_total_len,
++				   urb, more_trbs_coming && trb_buff_len != td_total_len);
+@@ -3778,2 +3779,2 @@
+-		remainder = xhci_td_remainder(xhci, enqd_len, trb_buff_len,
+-					      full_len, urb, more_trbs_coming);
++		remainder = xhci_bulk_remainder(xhci, enqd_len, trb_buff_len,
++					       full_len, urb, more_trbs_coming);

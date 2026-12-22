@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Command OS Omarchy
+Comment=Omarchy Wayland desktop
+Exec=/usr/local/bin/command-os-session run desktop
+TryExec=/usr/bin/command-omarchy-session
+DesktopNames=Hyprland;Omarchy;

@@ -1,0 +1,15 @@
+#!/bin/sh
+# Use Frame's application and C library, with V3D's Mesa providers and private dependencies.
+set -eu
+if [ -x /usr/local/bin/command-os-graphics ] && [ -r /opt/command-os/graphics/env.sh ]; then
+    exec /usr/local/bin/command-os-graphics -- "$@"
+fi
+private=/usr/local/lib/command-os/pi-client-libs
+runtime=/opt/command-os/pi-gpu/usr/lib/aarch64-linux-gnu
+export LD_LIBRARY_PATH="$private${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export LIBGL_DRIVERS_PATH="$runtime/dri"
+export GBM_BACKENDS_PATH="$runtime/gbm"
+export __EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/10_command_os_broadcom.json
+export __GLX_VENDOR_LIBRARY_NAME=mesa
+export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/command-os-broadcom.aarch64.json
+exec "$@"

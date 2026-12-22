@@ -1,0 +1,240 @@
+--- a/raygrid.cpp
++++ b/raygrid.cpp
+@@ -6,9 +6,10 @@
+ // Map generator adapted from deRandom.c, Copyright 2014 The Android Open
+ // Source Project. Both under Apache 2.0, see ../iris70/LICENSE-2.0.txt.
+ // Changes: fixed depth, raw float storage, bounded passes and a miss control.
+-#include "anv_hsw_residency.hpp"
+-// Compile the captured large-grid shader directly, bound by runtime descriptors.
+-#include "anv_hsw_grid.hpp"
++#include "anv_hsw_dispatch.hpp"
++#include "anv_hsw_paged.hpp"
++#include <dlfcn.h>
++static void *handle82;
+ #include <algorithm>
+ #include <cmath>
+ #include <cstring>
+@@ -345,10 +346,7 @@
+ }
+ 
+ void Lab::run(bool full) {
+-  // Each invocation processes its lane in the current descriptor pair.
+-  constexpr U level = 15, total = 1u << 30, count = 1u << 23;
+-  constexpr U parts = total / count;
+-  constexpr size_t inBytes = count * sizeof(Origin), outBytes = count * sizeof(U);
++  constexpr U level=15,total=1u<<30;
+   require(maxLevel >= level, "unsupported depth");
+   VkMicromapUsageEXT usage{1, level, VK_OPACITY_MICROMAP_FORMAT_4_STATE_EXT};
+   VkMicromapBuildInfoEXT info{VK_STRUCTURE_TYPE_MICROMAP_BUILD_INFO_EXT};
+@@ -442,129 +440,93 @@
+   ig.geometry.instances.data.deviceAddress =
+       buffer(sizeof(inst), buildInput, true, &inst).address;
+   auto top = build(ig, 1);
+-  VkDescriptorSetLayoutBinding bindings[] = {
+-      {0, VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 1,
+-       VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+-      {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT,
+-       nullptr},
+-      {2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT,
+-       nullptr}};
+-  VkDescriptorSetLayoutCreateInfo dsci{
+-      VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, nullptr, 0, 3,
+-      bindings};
+-  VkDescriptorSetLayout setLayout;
+-  VK(vkCreateDescriptorSetLayout(device, &dsci, nullptr, &setLayout));
+-  VkDescriptorPoolSize counts[] = {{bindings[0].descriptorType, 1},
+-                                   {bindings[1].descriptorType, 2}};
+-  VkDescriptorPoolCreateInfo dpci{
+-      VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, nullptr, 0, 1, 2, counts};
+-  VkDescriptorPool descriptors;
+-  VK(vkCreateDescriptorPool(device, &dpci, nullptr, &descriptors));
+-  VkDescriptorSetAllocateInfo alloc{
+-      VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, nullptr, descriptors, 1,
+-      &setLayout};
+-  VkDescriptorSet set;
+-  VK(vkAllocateDescriptorSets(device, &alloc, &set));
+-  VkWriteDescriptorSetAccelerationStructureKHR acc{
+-      VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR,
+-      nullptr, 1, &top};
+-  VkPipelineLayoutCreateInfo lci{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+-                                 nullptr, 0, 1, &setLayout};
+-  VkPipelineLayout layout;
+-  VK(vkCreatePipelineLayout(device, &lci, nullptr, &layout));
+-  VkComputePipelineCreateInfo ci{
+-      VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+-  ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+-              nullptr,
+-              0,
+-              VK_SHADER_STAGE_COMPUTE_BIT,
+-              shader("15.spv"),
+-              "main"};
+-  ci.layout = layout;
+-  VkPipeline pipe;
+-  VK(vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &ci, nullptr, &pipe));
+-  hsw::ResidentSet<2> pages(gpu, device, inBytes + outBytes);
+-  require(!pages.open(0, uint64_t(total) * 16, inBytes) &&
+-          !pages.open(1, uint64_t(total) * 4, outBytes), "open stores");
+-  VkPhysicalDeviceProperties limits;
+-  vkGetPhysicalDeviceProperties(gpu, &limits);
+-  const hsw::Grid grid{total, 8u * 128, count, sizeof(Origin), sizeof(U)};
+-  auto run = [&](U first, U last, U control) {
+-    require(hsw::run_grid(pages, grid, inBytes + outBytes,
+-                          limits.limits.maxStorageBufferRange, sysconf(_SC_PAGESIZE),
+-                          first, last, [&](const hsw::Grid::Slice &slice) {
+-    const U part = U(slice.first / count);
+-    auto *src = static_cast<Origin *>(pages.host(0));
+-    for (U k = 0; k < count; ++k) {
+-      src[k] = origin(part * count + k);
+-      if (control && ((k + part) & 1)) src[k].x += 2.f;
+-    }
+-    std::memset(pages.host(1), 0xff, outBytes);
+-    const U reads = control == 1 ? count - 73 : count;
+-    const U stores = control == 2 ? count - 309 : count;
+-    const U end = std::min(reads, stores);
+-    VkDescriptorBufferInfo in{pages.buffer(0), 0, reads * sizeof(Origin)};
+-    VkDescriptorBufferInfo out{pages.buffer(1), 0, stores * sizeof(U)};
+-    VkWriteDescriptorSet writes[] = {
+-        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, &acc, set, 0, 0, 1,
+-         bindings[0].descriptorType},
+-        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 1, 0, 1,
+-         bindings[1].descriptorType, nullptr, &in},
+-        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 2, 0, 1,
+-         bindings[2].descriptorType, nullptr, &out}};
+-    vkUpdateDescriptorSets(device, 3, writes, 0, nullptr);
+-    begin();
+-    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipe);
+-    vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1,
+-                            &set, 0, nullptr);
+-    vkCmdDispatch(cb, 8, 1, 1);
+-    VkMemoryBarrier visible{VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr,
+-                            VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT};
+-    vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+-                         VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &visible, 0, nullptr,
+-                         0, nullptr);
+-    VK(vkEndCommandBuffer(cb));
+-    VK(pages.submit(queue, cb));
+-    VK(pages.wait(15000000000ULL));
+-    const auto *dst = static_cast<const U *>(pages.host(1));
+-    U hits = 0;
+-    for (U k=0; k<count; ++k) {
+-      if (dst[k] != (k >= end ? ~0u : (control && ((k + part) & 1)) ? 0u : 2u))
+-        throw std::runtime_error("part " + std::to_string(part) + " index " +
+-                                 std::to_string(k) + " observed " + std::to_string(dst[k]));
+-      hits += (dst[k] == 2);
++  auto module=shader("15.spv");
++  hsw::Report report;
++  constexpr uint64_t G=1ull<<30;
++  auto dispatch=reinterpret_cast<hsw::Run>(dlsym(handle82,"hasvkDispatch82"));
++  require(dispatch,"private dispatcher");
++  if (!full) {
++    // A caller writes one contiguous logical span, with both endpoints
++    // above 32-bit addressing after the first part. No window callbacks.
++    hsw::Paged a,b;
++    require(!a.open(32*G,2,8<<20) && !b.open(16*G,2,2<<20),"logical stores");
++    constexpr U n=131072+37;
++    constexpr uint64_t start=16*G-65536, finish=4*G-65536;
++    std::vector<Origin> inputs(n);
++    std::vector<U> outputs(n+2,0xdeadbeef);
++    auto miss=[](U i){return ((i^(i>>11)^(i>>16))&1)!=0;};
++    for (U i=0;i<n;i++) {
++      inputs[i]=origin(i);
++      if (miss(i)) inputs[i].x+=2;
+     }
+-    std::cout << "part=" << part << " control=" << control << " hits=" << hits
+-              << " miss=" << end-hits << " untouched=" << count-end << " offset=" << slice.inputOffset << std::endl;
+-    return true;
+-    }, [&](const hsw::Grid::Slice &s) {
+-      return !pages.discard(0, s.inputOffset, s.inputBytes) &&
+-             !pages.discard(1, s.outputOffset, s.outputBytes);
+-    }), "schedule");
+-    require(!pages.used(), "idle");
+-  };
+-  run(total-count, total, 1);
+-  run(total-count, total, 2);
+-  U n = full ? parts : 1;
+-  run(full ? 0 : total-count, total, false);
+-  vkDestroyPipeline(device, pipe, nullptr);
+-  vkDestroyShaderModule(device, ci.stage.module, nullptr);
+-  vkDestroyPipelineLayout(device, layout, nullptr);
+-  vkDestroyDescriptorPool(device, descriptors, nullptr);
+-  vkDestroyDescriptorSetLayout(device, setLayout, nullptr);
+-  std::cout << "PASS bounds abi=" << sizeof(void*)*8 << " map=15 seed=1614676838"
+-            << " shader=15 parts=" << n << " checked=" << uint64_t(count)*n << std::endl;
++    require(a.buffer().put(start,inputs.data(),n*16) &&
++            b.buffer().put(finish-4,outputs.data(),(n+2)*4) && !a.flush() && !b.flush(),"prefill");
++    hsw::Dispatch job{vkGetInstanceProcAddr,instance,gpu,device,queue,cb,top,module,
++                      a.buffer(),b.buffer(),start,finish,n,20*65536,1024};
++    auto wrong=job;
++    wrong.lanes=512;
++    require(dispatch(&wrong,&report)!=VK_SUCCESS && !report.submissions && !report.completed,"wrong stride");
++    wrong=job;
++    wrong.output=wrong.input;
++    require(dispatch(&wrong,&report)!=VK_SUCCESS && !report.submissions,"alias");
++    wrong=job;
++    wrong.src=32*G-16;
++    require(dispatch(&wrong,&report)!=VK_SUCCESS && !report.submissions,"extent");
++    std::cout<<"PASS negative stride alias extent"<<std::endl;
++    VK(dispatch(&job,&report));
++    require(report.completed==n && report.submissions==3 && report.peak==job.budget &&
++            report.limit==total && !b.flush(),"schedule");
++    std::fill(outputs.begin(),outputs.end(),42);
++    require(b.buffer().get(finish-4,outputs.data(),(n+2)*4),"readback");
++    require(outputs.front()==0xdeadbeef && outputs.back()==0xdeadbeef,"sentinels");
++    for (U i=0;i<n;i++) require(outputs[i+1]==(miss(i)?0u:2u),"persistent mismatch");
++    require(a.restored() && b.restored() && a.evicted() && b.evicted(),"reload");
++    std::cout<<"PASS stored abi="<<sizeof(void*)*8<<" calls=1 submits="<<report.submissions
++             <<" checked="<<report.completed<<" peak="<<report.peak
++             <<" tail=37 guards=2 input_cross_GiB=16 output_cross_GiB=4"<<std::endl;
++  } else {
++    // A regenerable source and a validating sink avoid materializing
++    // 20 GiB on a small disk. Neither provider knows the GPU budget.
++    uint64_t produced=0,consumed=0;
++    hsw::Logical src{&produced,16*G,
++      [](void *ctx,uint64_t pos,void *data,size_t bytes) {
++        auto &index=*static_cast<uint64_t*>(ctx);
++        if (pos!=index*16 || bytes%16) return 1;
++        auto *out=static_cast<Origin*>(data);
++        for (size_t k=0;k<bytes/16;k++) out[k]=origin(U(index+k));
++        index+=bytes/16;
++        return 0;
++      },nullptr};
++    hsw::Logical dst{&consumed,4*G,nullptr,
++      [](void *ctx,uint64_t pos,const void *data,size_t bytes) {
++        auto &index=*static_cast<uint64_t*>(ctx);
++        if (pos!=index*4 || bytes%4) return 1;
++        auto *in=static_cast<const U*>(data);
++        for (size_t k=0;k<bytes/4;k++) if (in[k]!=2) return 2;
++        index+=bytes/4;
++        return 0;
++      }};
++    hsw::Dispatch job{vkGetInstanceProcAddr,instance,gpu,device,queue,cb,top,module,
++                      src,dst,0,0,total,160<<20,1024};
++    VK(dispatch(&job,&report));
++    require(report.limit==total && report.completed==total && report.submissions==128 &&
++            report.peak==job.budget && consumed==total && produced==total,"stream");
++    std::cout<<"PASS stream abi="<<sizeof(void*)*8<<" calls=1 submits="<<report.submissions
++             <<" checked="<<report.completed<<" peak="<<report.peak
++             <<" input="<<produced*16<<" output="<<consumed*4<<std::endl;
++  }
++  vkDestroyShaderModule(device,module,nullptr);
+ }
+ 
+-int main(int argc, char **argv) try {
+-  const auto *lanes = std::getenv("HASVK_HSW_GRID_LANES");
+-  require(lanes && string(lanes) == "1024", "requires private cooperative driver");
+-  require(argc == 2 && (string(argv[1]) == "sample" || string(argv[1]) == "full"),
+-          "rays sample|full");
++int main(int argc,char **argv) try {
++  require(argc==3 && (string(argv[1])=="sample" || string(argv[1])=="full"),"mode driver");
+   Lab lab;
+-  lab.run(string(argv[1]) == "full");
++  handle82=dlopen(argv[2],RTLD_NOW|RTLD_NOLOAD);
++  require(handle82,"expected mapped driver");
++  lab.run(string(argv[1])=="full");
++  dlclose(handle82);
+   return 0;
+ } catch (const std::exception &e) {
+-  std::cerr << e.what() << std::endl;
++  std::cerr<<e.what()<<std::endl;
+   return 1;
+ }

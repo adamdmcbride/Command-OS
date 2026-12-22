@@ -1,0 +1,12 @@
+[Unit]
+Description=Command OS Iris benchmark cooling
+After=systemd-udev-trigger.service
+[Service]
+Type=simple
+ExecStart=/run/command-cooling
+StandardOutput=journal+console
+StandardError=journal+console
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_CHOWN
+UMask=0077
+TimeoutStopSec=5s

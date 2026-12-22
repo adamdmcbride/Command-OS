@@ -1,0 +1,48 @@
+--- a/drivers/usb/host/xhci-ring.c
++++ b/drivers/usb/host/xhci-ring.c
+@@ -3572,3 +3572,2 @@
+-static u32 xhci_td_remainder(struct xhci_hcd *xhci, int transferred,
+-			      int trb_buff_len, unsigned int td_total_len,
+-			      struct urb *urb, bool more_trbs_coming)
++static u32 xhci_bulk_remainder(struct xhci_hcd *xhci, u32 queued, u32 bytes,
++			       u32 total, struct urb *urb, bool more)
+@@ -3576 +3575,2 @@
+-	u32 maxp, total_packet_count;
++	u32 end = queued + bytes;
++	u32 maxp;
+@@ -3578 +3577,0 @@
+-	/* MTK xHCI 0.96 contains some features from 1.0 */
+@@ -3580 +3579 @@
+-		return ((td_total_len - transferred) >> 10);
++		return (total - queued) >> 10;
+@@ -3582,3 +3581,2 @@
+-	/* One TRB with a zero-length data packet. */
+-	if (!more_trbs_coming || (transferred == 0 && trb_buff_len == 0) ||
+-	    trb_buff_len == td_total_len)
++	/* The bulk caller determined the final TRB after alignment. */
++	if (!more || !end)
+@@ -3587,3 +3585,3 @@
+-	/* for MTK xHCI 0.96, TD size include this TRB, but not in 1.x */
+-	if ((xhci->quirks & XHCI_MTK_HOST) && (xhci->hci_version < 0x100))
+-		trb_buff_len = 0;
++	/* Only MTK 0.96 reaches this point on a legacy controller. */
++	if (xhci->hci_version < 0x100)
++		end = queued;
+@@ -3592 +3590,2 @@
+-	total_packet_count = DIV_ROUND_UP(td_total_len, maxp);
++	return DIV_ROUND_UP(total, maxp) - end / maxp;
++}
+@@ -3594,2 +3593,6 @@
+-	/* Queueing functions don't count the current TRB into transferred */
+-	return (total_packet_count - ((transferred + trb_buff_len) / maxp));
++static u32 xhci_td_remainder(struct xhci_hcd *xhci, int transferred,
++			      int trb_buff_len, unsigned int td_total_len,
++			      struct urb *urb, bool more_trbs_coming)
++{
++	return xhci_bulk_remainder(xhci, transferred, trb_buff_len, td_total_len,
++				   urb, more_trbs_coming && trb_buff_len != td_total_len);
+@@ -3778,2 +3781,2 @@
+-		remainder = xhci_td_remainder(xhci, enqd_len, trb_buff_len,
+-					      full_len, urb, more_trbs_coming);
++		remainder = xhci_bulk_remainder(xhci, enqd_len, trb_buff_len,
++					       full_len, urb, more_trbs_coming);

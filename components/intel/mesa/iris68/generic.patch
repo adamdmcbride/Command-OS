@@ -1,0 +1,151 @@
+diff --git a/src/gallium/drivers/zink/zink_screen.c b/src/gallium/drivers/zink/zink_screen.c
+index 11d8e26..38bceb5 100644
+--- a/src/gallium/drivers/zink/zink_screen.c
++++ b/src/gallium/drivers/zink/zink_screen.c
+@@ -696,6 +696,13 @@ zink_init_compute_caps(struct zink_screen *screen)
+       (struct pipe_compute_caps *)&screen->base.compute_caps;
+ 
+    caps->address_bits = 64;
++   /* Iris 5100 HasVK uses ordinary low global addresses. Rusticl can
++    * therefore use NIR generic pointers without truncating a device address. */
++   caps->generic_address_space = screen->info.props.vendorID == 0x8086 &&
++                                 screen->info.props.deviceID == 0x0a2e &&
++                                 zink_driverid(screen) == VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA &&
++                                 screen->info.feats.features.shaderInt64 &&
++                                 screen->info.feats12.bufferDeviceAddress;
+ 
+    caps->grid_dimension = 3;
+ 
+diff --git a/src/gallium/frontends/rusticl/core/device.rs b/src/gallium/frontends/rusticl/core/device.rs
+index d4dd0c9..d758a27 100644
+--- a/src/gallium/frontends/rusticl/core/device.rs
++++ b/src/gallium/frontends/rusticl/core/device.rs
+@@ -907,9 +907,9 @@ impl DeviceBase {
+             .shader_caps(mesa_shader_stage::MESA_SHADER_COMPUTE)
+     }
+ 
+-    /// OpenCL generic address space (tagged 32-bit generic pointers, see SPIRVToNirOptions).
++    /// Enable the device-specific tagged format only on backends that opt in.
+     pub fn generic_address_space(&self) -> bool {
+-        self.screen.compute_caps().generic_address_space && self.address_bits() == 32
++        self.screen.compute_caps().generic_address_space && matches!(self.address_bits(), 32 | 64)
+     }
+ 
+     pub fn address_bits(&self) -> cl_uint {
+@@ -1499,7 +1499,7 @@ impl DeviceBase {
+             caps: &self.spirv_caps,
+             address_bits: self.address_bits(),
+             float_controls: spirv_float_controls,
+-            generic32: self.generic_address_space(),
++            generic_bits: self.generic_address_space().then_some(self.address_bits()),
+         }
+     }
+ 
+diff --git a/src/gallium/frontends/rusticl/core/kernel.rs b/src/gallium/frontends/rusticl/core/kernel.rs
+index 464f19f..c76e8d1 100644
+--- a/src/gallium/frontends/rusticl/core/kernel.rs
++++ b/src/gallium/frontends/rusticl/core/kernel.rs
+@@ -850,7 +850,6 @@ fn compile_nir_variant(
+     let address_bits_base_type;
+     let global_address_format;
+     let shared_address_format;
+-    let mut generic32 = false;
+ 
+     let nir_options = unsafe {
+         &*dev
+@@ -861,6 +860,7 @@ fn compile_nir_variant(
+     // The kernel's own pointer width (its SPIR-V addressing model), which may be wider than
+     // the device's.
+     let kernel_address_bits = unsafe { rusticl_nir_ptr_size(nir.get_nir()) };
++    let generic = dev.generic_address_space() && kernel_address_bits == dev.address_bits();
+     if kernel_address_bits == 64 {
+         address_bits_ptr_type = unsafe { glsl_uint64_t_type() };
+         address_bits_base_type = glsl_base_type::GLSL_TYPE_UINT64;
+@@ -868,7 +868,7 @@ fn compile_nir_variant(
+         // When load/store_global_offset is supported by the backend, we should use the
+         // 64bit_global_32bit_offset format to get the most efficient lowering from
+         // nir_lower_explicit_io.
+-        global_address_format = if nir_options.has_global_offset {
++        global_address_format = if !generic && nir_options.has_global_offset {
+             nir_address_format::nir_address_format_64bit_global_32bit_offset
+         } else {
+             nir_address_format::nir_address_format_64bit_global
+@@ -880,9 +880,6 @@ fn compile_nir_variant(
+         address_bits_base_type = glsl_base_type::GLSL_TYPE_UINT;
+         global_address_format = nir_address_format::nir_address_format_32bit_global;
+         shared_address_format = nir_address_format::nir_address_format_32bit_offset;
+-        // Tagged 32-bit generic pointers: global, local and private memory and generic pointers
+-        // all use nir_address_format_32bit_generic (vtn was given the same formats).
+-        generic32 = dev.generic_address_space();
+     }
+ 
+     if variant == NirKernelVariant::Optimized {
+@@ -1063,7 +1060,7 @@ fn compile_nir_variant(
+         );
+     }
+ 
+-    if generic32 {
++    if generic {
+         nir_pass!(
+             nir,
+             nir_lower_explicit_io,
+@@ -1078,7 +1075,11 @@ fn compile_nir_variant(
+                 | nir_variable_mode::nir_var_mem_shared
+                 | nir_variable_mode::nir_var_function_temp
+                 | nir_variable_mode::nir_var_mem_generic,
+-            nir_address_format::nir_address_format_32bit_generic,
++            if kernel_address_bits == 64 {
++                nir_address_format::nir_address_format_62bit_generic
++            } else {
++                nir_address_format::nir_address_format_32bit_generic
++            },
+         );
+         nir_pass!(nir, rusticl_lower_intrinsics, &mut lower_state);
+         nir_pass!(
+@@ -1934,12 +1935,13 @@ impl Kernel {
+                                 variable_local_size = variable_local_size
+                                     .next_multiple_of(pot.next_power_of_two() as u64);
+                                 if nir_kernel_build.address_bits == 64 {
+-                                    let variable_local_size: [u8; 8] =
+-                                        variable_local_size.to_ne_bytes();
++                                    // The generic ABI tags shared memory with 01 in bits 63:62.
++                                    let tag = if ctx.dev.address_bits() == 64 && ctx.dev.generic_address_space() { 1u64 << 62 } else { 0 };
++                                    let variable_local_size = (variable_local_size | tag).to_ne_bytes();
+                                     exec_builder.add_values(&variable_local_size);
+                                 } else {
+                                     // tagged generic pointers: local memory is tag 0b10
+-                                    let tag = if ctx.dev.generic_address_space() { 2u32 << 30 } else { 0 };
++                                    let tag = if ctx.dev.address_bits() == 32 && ctx.dev.generic_address_space() { 2u32 << 30 } else { 0 };
+                                     let variable_local_size: [u8; 4] =
+                                         (variable_local_size as u32 | tag).to_ne_bytes();
+                                     exec_builder.add_values(&variable_local_size);
+diff --git a/src/gallium/frontends/rusticl/mesa/compiler/clc/spirv.rs b/src/gallium/frontends/rusticl/mesa/compiler/clc/spirv.rs
+index 573f72b..460bc90 100644
+--- a/src/gallium/frontends/rusticl/mesa/compiler/clc/spirv.rs
++++ b/src/gallium/frontends/rusticl/mesa/compiler/clc/spirv.rs
+@@ -100,9 +100,9 @@ pub struct SPIRVToNirOptions<'a> {
+     pub caps: &'a spirv_capabilities,
+     pub address_bits: u32,
+     pub float_controls: float_controls,
+-    /// 32-bit modules use tagged generic pointers (nir_address_format_32bit_generic) for global,
+-    /// local and private memory, so generic pointers can reach all three.
+-    pub generic32: bool,
++    /// Width of the device generic pointer ABI. A module with a different
++    /// width uses the original untagged address formats.
++    pub generic_bits: Option<u32>,
+ }
+ 
+ impl SPIRVBin {
+@@ -337,7 +337,11 @@ impl SPIRVBin {
+         let offset_addr_format;
+ 
+         let mut constant_addr_format = None;
+-        if options.address_bits == 32 && options.generic32 {
++        if options.generic_bits == Some(64) && options.address_bits == 64 {
++            global_addr_format = nir_address_format::nir_address_format_62bit_generic;
++            offset_addr_format = nir_address_format::nir_address_format_62bit_generic;
++            constant_addr_format = Some(nir_address_format::nir_address_format_64bit_global);
++        } else if options.address_bits == 32 && options.generic_bits == Some(32) {
+             global_addr_format = nir_address_format::nir_address_format_32bit_generic;
+             offset_addr_format = nir_address_format::nir_address_format_32bit_generic;
+             constant_addr_format = Some(nir_address_format::nir_address_format_32bit_global);

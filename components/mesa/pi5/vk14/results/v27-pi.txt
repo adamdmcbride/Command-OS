@@ -1,0 +1,19 @@
+PI 7.4.0-rc6-command-pi5-r26 temp 41900
+PITEST descidx rc=0 0 fails: END descidx checks=8 fail=0 gpu=1
+PITEST drawparams rc=0 0 fails: END drawparams checks=512 fail=0 gpu=1
+PITEST fp64 rc=0 0 fails: END fp64 checks=2048 fail=0 gpu=1
+PITEST misc rc=0 0 fails: END misc checks=25 fail=0 gpu=1
+PITEST robust2 rc=0 0 fails: END robust2 checks=201 fail=0 gpu=1
+PITEST mviewport rc=0 0 fails: END mviewport checks=1027 fail=0 gpu=1
+PITEST lincopy rc=0 0 fails: END lincopy checks=129 fail=0 gpu=1
+PITEST xfb rc=0 0 fails: END xfb checks=35 fail=0 gpu=1
+PITEST cond rc=0 0 fails: END cond checks=516 fail=0 gpu=1
+PITEST drawcount rc=0 0 fails: END drawcount checks=514 fail=0 gpu=1
+PITEST m9 rc=0 0 fails: END m9 checks=39 fail=0 gpu=1
+PITEST copyind rc=0 0 fails: END copyind checks=3 fail=0 gpu=1
+PITEST cull rc=0 0 fails: END cull checks=2052 fail=0 gpu=1
+PITEST cs2 rc=0 0 fails: END cs2 checks=196 fail=0 gpu=1
+PITEST compile rc=0 0 fails: END compile shaders=20 failed=0
+PITEST bc rc=0 0 fails: END bc checks=855 fail=0 gpu=1
+PI temp 43550
+

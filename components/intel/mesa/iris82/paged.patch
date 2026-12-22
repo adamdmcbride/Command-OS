@@ -1,0 +1,130 @@
+diff --git a/src/intel/vulkan_hasvk/anv_hsw_paged.hpp b/src/intel/vulkan_hasvk/anv_hsw_paged.hpp
+new file mode 100644
+index 0000000..5631adc
+--- /dev/null
++++ b/src/intel/vulkan_hasvk/anv_hsw_paged.hpp
+@@ -0,0 +1,124 @@
++// SPDX-License-Identifier: MIT
++#pragma once
++#include "anv_hsw_logical.hpp"
++#include <algorithm>
++#include <cerrno>
++#include <cstring>
++#include <fcntl.h>
++#include <memory>
++#include <new>
++#include <sys/mman.h>
++#include <unistd.h>
++
++namespace hsw {
++// Single owner. The cache and committed backing have independent caps.
++// Unwritten pages read as zero. No mapping of the entire object, even on i686.
++class Paged {
++public:
++   static constexpr size_t page = 65536;
++private:
++   static_assert(sizeof(off_t)>=8,"use 64-bit file offsets");
++   struct Slot {
++      uint64_t id = UINT64_MAX, stamp = 0;
++      bool dirty = false;
++      unsigned char data[page];
++   };
++   int fd = -1;
++   size_t count = 0;
++   uint64_t bytes = 0, available = 0, tick = 0, evictions = 0, reloads = 0;
++   std::unique_ptr<Slot[]> slots;
++   std::unique_ptr<unsigned char[]> owned;
++
++   int transfer(Slot &s, bool store) {
++      for (size_t done=0;done<page;) {
++         const off_t pos = off_t(s.id*page+done);
++         ssize_t r = store ? pwrite(fd,s.data+done,page-done,pos)
++                           : pread(fd,s.data+done,page-done,pos);
++         if (r<0 && errno==EINTR) continue;
++         if (r<=0) return r<0 ? errno : EIO;
++         done+=size_t(r);
++      }
++      s.dirty=false;
++      return 0;
++   }
++   int access(uint64_t pos, void *out, const void *in, size_t n) {
++      if (fd<0 || (!in && !out) || !n || pos>=bytes || n>bytes-pos) return EINVAL;
++      // Check the entire request before allowing any writes against quota.
++      if (in) {
++         uint64_t need=0;
++         for (uint64_t i=pos/page;i<=(pos+n-1)/page;i++)
++            if (!owned[i] && ++need>available) return ENOSPC;
++      }
++      for (size_t done=0; done<n;) {
++         const auto id=pos/page;
++         const size_t base=pos%page, chunk=std::min(n-done,page-base);
++         Slot *s=slots.get();
++         for (size_t k=0;k<count;k++) {
++            if (slots[k].id==id) { s=&slots[k]; break; }
++            if (slots[k].stamp<s->stamp) s=&slots[k];
++         }
++         if (s->id!=id) {
++            if (s->dirty) { int err=transfer(*s,true); if (err) return err; }
++            if (s->id!=UINT64_MAX) ++evictions;
++            s->id=id;
++            if (owned[id]) {
++               int err=transfer(*s,false);
++               if (err) { s->id=UINT64_MAX; s->stamp=0; return err; }
++               ++reloads;
++            } else std::memset(s->data,0,page);
++         }
++         s->stamp=++tick;
++         if (in) {
++            if (!owned[id]) {
++               int err;
++               do { err=posix_fallocate(fd,off_t(id*page),page); } while(err==EINTR);
++               if (err) return err;
++               owned[id]=1;
++               --available;
++            }
++            std::memcpy(s->data+base,static_cast<const unsigned char *>(in)+done,chunk);
++            s->dirty=true;
++         } else std::memcpy(static_cast<unsigned char *>(out)+done,s->data+base,chunk);
++         pos+=chunk;
++         done+=chunk;
++      }
++      return 0;
++   }
++public:
++   Paged()=default;
++   Paged(const Paged &)=delete;
++   Paged &operator=(const Paged &)=delete;
++   ~Paged() { if (fd>=0) close(fd); }
++   int open(uint64_t size, size_t cachePages, uint64_t backingBudget, int directory=-1) {
++      if (fd>=0 || !size || size>(1ull<<40) || !cachePages || cachePages>256 ||
++          backingBudget<page) return EINVAL;
++      const size_t pages=size_t((size+page-1)/page);
++      slots.reset(new(std::nothrow) Slot[cachePages]);
++      owned.reset(new(std::nothrow) unsigned char[pages]());
++      if (!slots || !owned) return ENOMEM;
++      int f=directory<0 ? memfd_create("hasvk-logical",MFD_CLOEXEC) :
++            openat(directory,".",O_TMPFILE|O_CLOEXEC|O_RDWR,0600);
++      if (f<0) return errno;
++      if (ftruncate(f,off_t(pages)*page)) { int err=errno; close(f); return err; }
++      fd=f; bytes=size; count=cachePages; available=backingBudget/page;
++      return 0;
++   }
++   int flush(bool drop=true) {
++      if (fd<0) return EINVAL;
++      for (size_t i=0;i<count;i++) {
++         auto &s=slots[i];
++         if (s.dirty) { int err=transfer(s,true); if (err) return err; }
++         if (drop) { s.id=UINT64_MAX; s.stamp=0; }
++      }
++      if (drop) (void)posix_fadvise(fd,0,0,POSIX_FADV_DONTNEED);
++      return 0;
++   }
++   uint64_t evicted() const { return evictions; }
++   uint64_t restored() const { return reloads; }
++   Logical buffer() {
++      return {this,bytes,
++         [](void *s,uint64_t p,void *d,size_t n){return static_cast<Paged*>(s)->access(p,d,nullptr,n);},
++         [](void *s,uint64_t p,const void *d,size_t n){return static_cast<Paged*>(s)->access(p,nullptr,d,n);}};
++   }
++};
++} // namespace hsw

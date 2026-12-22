@@ -1,0 +1,11 @@
+/work/
+/artifacts/
+/cache/
+__pycache__/
+*.pyc
+*.part
+*.img
+*.img.xz
+*.img.zst
+*.iso
+*.raucb

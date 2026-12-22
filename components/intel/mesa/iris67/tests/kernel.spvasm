@@ -1,0 +1,29 @@
+OpCapability Addresses
+OpCapability Kernel
+OpCapability Int64
+OpMemoryModel Physical64 OpenCL
+OpEntryPoint Kernel %main "probe" %gid
+OpSource OpenCL_C 120000
+OpDecorate %gid BuiltIn GlobalInvocationId
+%void = OpTypeVoid
+%u = OpTypeInt 32 0
+%ul = OpTypeInt 64 0
+%v3 = OpTypeVector %ul 3
+%input = OpTypePointer Input %v3
+%ptr = OpTypePointer CrossWorkgroup %u
+%fun = OpTypeFunction %void %ptr %ptr %u
+%gid = OpVariable %input Input
+%main = OpFunction %void None %fun
+%src = OpFunctionParameter %ptr
+%dst = OpFunctionParameter %ptr
+%salt = OpFunctionParameter %u
+%block = OpLabel
+%vec = OpLoad %v3 %gid
+%idx = OpCompositeExtract %ul %vec 0
+%a = OpInBoundsPtrAccessChain %ptr %src %idx
+%b = OpInBoundsPtrAccessChain %ptr %dst %idx
+%x = OpLoad %u %a Aligned 4
+%v = OpBitwiseXor %u %x %salt
+OpStore %b %v Aligned 4
+OpReturn
+OpFunctionEnd

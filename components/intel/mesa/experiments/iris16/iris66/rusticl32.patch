@@ -1,0 +1,11 @@
+--- a/src/gallium/frontends/rusticl/api/memory.rs
++++ b/src/gallium/frontends/rusticl/api/memory.rs
+@@ -3680,7 +3680,7 @@
+ 
+             // CL_INVALID_BUFFER_SIZE when size is greater than the size of the
+             // allocation being imported.
+-            if i64::try_from_with_err(size, CL_INVALID_BUFFER_SIZE)? > fd_size {
++            if i64::try_from_with_err(size, CL_INVALID_BUFFER_SIZE)? > i64::from(fd_size) {
+                 return Err(CL_INVALID_BUFFER_SIZE);
+             }
+ 

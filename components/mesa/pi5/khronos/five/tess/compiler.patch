@@ -1,0 +1,81 @@
+--- a/src/broadcom/compiler/vir.c
++++ b/src/broadcom/compiler/vir.c
+@@ -3023,7 +3023,52 @@
+         } while (progress);
+         return any;
+ }
++
++/* TCS and TES execute in both binning and rendering. The binning pass
++ * sees even patches that will be culled. Retain independent buffer
++ * updates there and remove their render copies. Leave the entire shader
++ * alone if a read, barrier or consumed atomic could make them observable
++ * inside the shader. Inspect before statistics and VPM writes are added.
++ */
++static bool
++tess_writes_are_independent(nir_shader *s)
++{
++        if (!s->info.writes_memory)
++                return false;
+
++        bool writes = false;
++        nir_foreach_block(block, nir_shader_get_entrypoint(s)) {
++                nir_foreach_instr(instr, block) {
++                        if (instr->type == nir_instr_type_tex)
++                                return false;
++                        if (instr->type != nir_instr_type_intrinsic)
++                                continue;
++
++                        nir_intrinsic_instr *in = nir_instr_as_intrinsic(instr);
++                        switch (in->intrinsic) {
++                        case nir_intrinsic_store_output:
++                        case nir_intrinsic_store_per_vertex_output:
++                                break;
++                        case nir_intrinsic_ssbo_atomic:
++                        case nir_intrinsic_ssbo_atomic_swap:
++                        case nir_intrinsic_global_atomic:
++                        case nir_intrinsic_global_atomic_swap:
++                                if (!nir_def_is_unused(&in->def))
++                                        return false;
++                                FALLTHROUGH;
++                        case nir_intrinsic_store_ssbo:
++                        case nir_intrinsic_store_global:
++                                writes = true;
++                                break;
++                        default:
++                                if (!nir_intrinsic_can_reorder(in))
++                                        return false;
++                        }
++                }
++        }
++        return writes;
++}
++
+ static void
+ v3d_attempt_compile(struct v3d_compile *c)
+ {
+@@ -3086,6 +3131,12 @@
+                 break;
+         default:
+                 break;
++        }
++
++        if ((c->s->info.stage == MESA_SHADER_TESS_CTRL ||
++             c->s->info.stage == MESA_SHADER_TESS_EVAL) &&
++            !v3d_stage_is_coord(c) && tess_writes_are_independent(c->s)) {
++                NIR_PASS(_, c->s, v3d_nir_drop_coord_side_effects);
+         }
+
+         const bool late_stats = c->key->pipeline_stats &&
+--- a/src/broadcom/vulkan/v3dv_pipeline.c
++++ b/src/broadcom/vulkan/v3dv_pipeline.c
+@@ -3164,7 +3164,9 @@
+    }
+
+    /* Also separate cached variants and VK_KHR_pipeline_binary keys. */
+-   const uint8_t discard = discard_variant(pipeline);
++   /* Bump only tessellation keys for the changed write ownership. */
++   const uint8_t discard = discard_variant(pipeline) |
++      (pipeline->stages[BROADCOM_SHADER_TESS_EVAL] ? 4u : 0u);
+    _mesa_blake3_update(&ctx, &discard, sizeof(discard));
+    _mesa_blake3_update(&ctx, key, sizeof(struct v3dv_pipeline_key));
+

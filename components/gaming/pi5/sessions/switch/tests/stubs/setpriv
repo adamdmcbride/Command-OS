@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# setpriv stub: record the call, drop the options up to --, run the rest.
+echo "setpriv $*" >> "$FAKE/calls"
+while [[ $# -gt 0 && $1 != -- ]]; do shift; done
+shift
+exec "$@"

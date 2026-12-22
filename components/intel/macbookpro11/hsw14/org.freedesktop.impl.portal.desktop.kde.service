@@ -1,0 +1,3 @@
+[D-BUS Service]
+Name=org.freedesktop.impl.portal.desktop.kde
+Exec=/usr/bin/env LD_LIBRARY_PATH=/opt/command-os/desktop-mesa27-joint-v/lib64:/opt/command-os/desktop-mesa27-joint-v/lib32:/opt/command-os/graphics/lib:/opt/command-os/graphics/lib32 LIBGL_DRIVERS_PATH=/opt/command-os/desktop-mesa27-joint-v/lib64/dri:/opt/command-os/desktop-mesa27-joint-v/lib32/dri GBM_BACKENDS_PATH=/opt/command-os/desktop-mesa27-joint-v/lib64/gbm:/opt/command-os/desktop-mesa27-joint-v/lib32/gbm __EGL_VENDOR_LIBRARY_FILENAMES=/opt/command-os/desktop-mesa27-joint-v/egl.json __GLX_VENDOR_LIBRARY_NAME=mesa VK_DRIVER_FILES=/opt/command-os/desktop-mesa27-joint-v/hasvk.json VK_ICD_FILENAMES=/opt/command-os/desktop-mesa27-joint-v/hasvk.json /usr/lib/xdg-desktop-portal-kde

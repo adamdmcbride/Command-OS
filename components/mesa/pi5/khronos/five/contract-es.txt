@@ -1,0 +1,11 @@
+KHR-GLES32.core.draw_buffers_indexed.negative
+KHR-GLES32.core.geometry_shader.layered_fbo.fb_texture_invalid_attachment
+KHR-GLES32.core.geometry_shader.layered_fbo.fb_texture_invalid_level_number
+KHR-GLES32.core.geometry_shader.layered_fbo.fb_texture_invalid_target
+KHR-GLES32.core.geometry_shader.layered_fbo.fb_texture_invalid_value
+KHR-GLES32.shaders.negative.constant_sequence
+KHR-GLES32.shaders.negative.initialize
+KHR-GLES32.shaders.negative.non_precision_qualifiers_in_struct_members
+KHR-GLES32.shaders.negative.used_uniform_precision_matching
+KHR-GLES32.shaders.shader_integer_mix.define
+KHR-GLES32.shaders.shader_integer_mix.prototypes-negative

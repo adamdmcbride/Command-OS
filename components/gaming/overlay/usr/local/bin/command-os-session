@@ -1,0 +1,315 @@
+#!/usr/bin/env python3
+"""Keep one Omarchy desktop running and open Valve's host Steam client on it."""
+import argparse
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import time
+
+MODES = ("desktop", "steam", "gaming")
+SOCKET_NAME = "session.sock"
+DISPLAY_KEYS = ("WAYLAND_DISPLAY", "DISPLAY", "XAUTHORITY", "HYPRLAND_INSTANCE_SIGNATURE")
+DESKTOP = "/usr/bin/command-omarchy-session"
+# Command Modes is the switcher between KDE Plasma and Omarchy. It runs on the host.
+MODES_APP = "/home/steamos/.local/share/command-modes/current/command-modes"
+
+
+def private_dir(path):
+    path.mkdir(mode=0o700, exist_ok=True)
+    if path.is_symlink() or not path.is_dir() or path.stat().st_uid != os.getuid() or path.stat().st_mode & 0o077:
+        raise ValueError(f"Expected a private user directory: {path}")
+    return path
+
+
+def session_dir():
+    if not os.getenv("XDG_RUNTIME_DIR"):
+        raise ValueError("Run in a user login session with XDG_RUNTIME_DIR")
+    return private_dir(private_dir(Path(os.environ["XDG_RUNTIME_DIR"])) / "command-os")
+
+
+def display_env(message, runtime):
+    wayland = message.get("WAYLAND_DISPLAY", "")
+    display = message.get("DISPLAY", "")
+    signature = message.get("HYPRLAND_INSTANCE_SIGNATURE", "")
+    if not re.fullmatch(r"[\w.-]+", wayland) or not (runtime / wayland).is_socket():
+        raise ValueError("The compositor's Wayland socket is unavailable")
+    if not re.fullmatch(r":[0-9]+(?:\.[0-9]+)?", display) or not re.fullmatch(r"[\w.-]+", signature):
+        raise ValueError("Hyprland did not provide a local X display and instance signature")
+    result = {"WAYLAND_DISPLAY": wayland, "DISPLAY": display, "HYPRLAND_INSTANCE_SIGNATURE": signature}
+    if message.get("XAUTHORITY"):
+        auth = Path(message["XAUTHORITY"]).resolve(strict=True)
+        if not auth.is_relative_to(runtime.resolve()) or not auth.is_file() or auth.stat().st_uid != os.getuid():
+            raise ValueError("The compositor's Xauthority must be a seat-owned file in XDG_RUNTIME_DIR")
+        result["XAUTHORITY"] = str(auth)
+    return result
+
+
+def hypr(runtime, display, request):
+    path = runtime / "hypr" / display["HYPRLAND_INSTANCE_SIGNATURE"] / ".socket.sock"
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+        sock.settimeout(2)
+        sock.connect(str(path))
+        pid, uid, _ = struct.unpack("3i", sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+        if uid != os.getuid():
+            raise ValueError("Hyprland IPC belongs to a different user")
+        sock.sendall(request.encode())
+        result = bytearray()
+        while part := sock.recv(4096):
+            result.extend(part)
+            if len(result) > 65536:
+                raise ValueError("Unexpectedly large compositor reply")
+        return pid, result.decode()
+
+
+def focus(runtime, display, workspace):
+    _, reply = hypr(runtime, display, '/dispatch hl.dsp.focus({ workspace = ' + json.dumps(workspace) + ' })')
+    if reply.strip() != "ok":
+        raise ValueError(f"Hyprland rejected workspace {workspace!r}: {reply}")
+
+
+def steam_command(folder, args):
+    shared = folder.parent / "command-omarchy" / "X11-unix"
+    if not shared.is_dir():
+        raise ValueError("Omarchy has not exposed its Xwayland socket directory")
+    tmp = private_dir(folder / "steam-tmp")
+    (tmp / ".X11-unix").mkdir(mode=0o700, exist_ok=True)
+    cmd = ["/usr/bin/setpriv", "--inh-caps=-all", "--ambient-caps=-all", "--",
+           "/usr/bin/bwrap", "--die-with-parent", "--dev-bind", "/", "/", "--bind", str(tmp), "/tmp",
+           "--ro-bind", str(shared), "/tmp/.X11-unix", "--"]
+    config = Path("/etc/command-os/gaming-backend")
+    if config.exists() and config.read_text().strip() == "pi-gles":
+        cmd.append("/usr/local/bin/command-os-gpu-client")
+    return cmd + ["/usr/local/bin/command-os-steam", *args]
+
+
+def stop(child):
+    if child and child.poll() is None:
+        child.terminate()
+        try:
+            child.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.wait()
+
+
+class Seat:
+    def __init__(self, folder, mode):
+        self.folder, self.runtime = folder, folder.parent
+        self.mode, self.client_mode = mode, None
+        self.env = dict(os.environ)
+        self.env["PATH"] = "/usr/local/lib/command-os/session-helpers:" + self.env.get("PATH", os.defpath)
+        self.display, self.compositor_pid = {}, None
+        self.previous = "1"
+        self.steam, self.desktop, self.modes = None, None, None
+        self.commands = []
+        self.last_exit, self.last_error = None, None
+        self.restart_at = None
+
+    def workspace(self):
+        self.compositor_pid, reply = hypr(self.runtime, self.display, "j/activeworkspace")
+        return json.loads(reply)
+
+    def spawn(self, args):
+        env = {**self.env, **self.display, "XDG_SESSION_TYPE": "wayland", "XDG_CURRENT_DESKTOP": "Hyprland"}
+        if "XAUTHORITY" not in self.display:
+            env.pop("XAUTHORITY", None)
+        return subprocess.Popen(steam_command(self.folder, args), env=env)
+
+    def start_steam(self, mode):
+        args = ["-gamepadui"] if mode == "gaming" else ["steam://open/main"]
+        if self.env.get("COMMAND_OS_FACTORY_STEAM") == "1":
+            args = ["-inhibitbootstrap", "-nobootstrapperupdate", *args]
+        self.steam = self.spawn(args)
+        self.client_mode = mode
+        self.last_error = None
+
+    def activate(self, mode):
+        self.mode = mode
+        if not self.display:
+            return
+        current = self.workspace()
+        if mode == "desktop":
+            if current["name"] == "steam":
+                focus(self.runtime, self.display, self.previous)
+            return
+        if current["name"] != "steam":
+            self.previous = str(current["id"]) if current["id"] > 0 else "name:" + current["name"]
+            focus(self.runtime, self.display, "name:steam")
+        if not self.steam:
+            self.restart_at = None
+            self.start_steam(mode)
+        else:
+            if mode == "gaming":
+                uri = "steam://open/bigpicture"
+            elif self.client_mode == "gaming":
+                uri = "steam://close/bigpicture"
+            else:
+                uri = "steam://open/main"
+            self.commands.append(self.spawn([uri]))
+            self.client_mode = mode
+
+    def open_modes(self):
+        if not self.display:
+            raise ValueError("The Omarchy display is not ready")
+        if self.modes and self.modes.poll() is None:
+            return
+        env = {**self.env, **self.display, "XDG_SESSION_TYPE": "wayland", "XDG_CURRENT_DESKTOP": "Hyprland"}
+        if "XAUTHORITY" not in self.display:
+            env.pop("XAUTHORITY", None)
+        self.modes = subprocess.Popen([MODES_APP], env=env)
+
+    def tick(self):
+        self.commands = [child for child in self.commands if child.poll() is None]
+        if self.modes and self.modes.poll() is not None:
+            self.modes = None
+        if self.steam and self.steam.poll() is not None:
+            self.last_exit, self.steam = self.steam.returncode, None
+            if self.last_exit == 42:
+                self.restart_at = time.monotonic() + 1
+            else:
+                self.activate("desktop")
+        if self.restart_at is not None and time.monotonic() >= self.restart_at:
+            self.restart_at = None
+            self.start_steam(self.client_mode)
+
+    def request(self, msg):
+        action = msg.get("action")
+        if action == "ready":
+            display = display_env(msg, self.runtime)
+            if self.display != display:
+                self.display = display
+                try:
+                    self.activate(self.mode)
+                except (OSError, ValueError):
+                    self.display = {}
+                    raise
+        elif action == "switch" and msg.get("mode") == "modes":
+            self.open_modes()
+        elif action == "switch" and msg.get("mode") in MODES:
+            self.activate(msg["mode"])
+        elif action != "status":
+            raise ValueError("Unknown session request")
+        return {"requested_mode": self.mode, "display_ready": bool(self.display),
+                "desktop_pid": self.desktop.pid, "compositor_pid": self.compositor_pid,
+                "steam_launcher_pid": self.steam.pid if self.steam else None,
+                "last_client_exit": self.last_exit, "last_error": self.last_error}
+
+
+def run(mode, folder):
+    addr = folder / SOCKET_NAME
+    with (folder / "session.lock").open("a") as lock, socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as server:
+        try:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as e:
+            raise ValueError("A Command OS session is already running") from e
+        if mode != "desktop":
+            raise ValueError("Start Omarchy with run desktop, then use switch steam or switch gaming")
+        addr.unlink(missing_ok=True)
+        server.bind(str(addr))
+        server.listen(12)
+        server.settimeout(.2)
+        seat = Seat(folder, mode)
+        try:
+            seat.desktop = subprocess.Popen([DESKTOP], env=seat.env)
+            while seat.desktop.poll() is None:
+                try:
+                    seat.tick()
+                except (OSError, ValueError) as exc:
+                    seat.last_error = str(exc)
+                    print(f"command-os-session: {exc}", file=sys.stderr, flush=True)
+                try:
+                    peer, _ = server.accept()
+                except socket.timeout:
+                    continue
+                with peer:
+                    peer.settimeout(2)
+                    try:
+                        msg = json.loads(peer.recv(4096))
+                        if not isinstance(msg, dict):
+                            raise ValueError("Expected a session request")
+                        response = seat.request(msg)
+                    except (OSError, ValueError) as exc:
+                        seat.last_error = str(exc)
+                        response = {"error": str(exc)}
+                    try:
+                        peer.sendall(json.dumps(response).encode())
+                    except OSError:
+                        pass
+            return seat.desktop.returncode
+        finally:
+            for child in [*seat.commands, seat.modes, seat.steam, seat.desktop]:
+                stop(child)
+            addr.unlink(missing_ok=True)
+
+
+def gaming_mode_installed():
+    """Gaming Mode (pi5/sessions/switch) is installed when its switch can run."""
+    return Path("/usr/local/lib/command-os/command-gaming-session").exists() and \
+        Path("/etc/systemd/system/command-gaming@.service").exists()
+
+
+def on_kde(mode):
+    """The menu entries also show in KDE Plasma, where no Omarchy controller runs."""
+    if mode == "desktop":
+        unit = "command-desktop-switch@omarchy.service"
+        return subprocess.run(["/usr/bin/systemctl", "start", "--no-block", unit]).returncode
+    if mode == "modes":
+        os.execv(MODES_APP, [MODES_APP])
+    if mode == "gaming" and gaming_mode_installed():
+        # Full-screen Gaming Mode on its own VT. KDE keeps running underneath.
+        unit = "command-desktop-switch@gaming.service"
+        return subprocess.run(["/usr/bin/systemctl", "start", "--no-block", unit]).returncode
+    # A running Steam takes links, not -gamepadui, so ask for Big Picture by link.
+    cmd = ["/usr/local/bin/command-os-steam", "steam://open/bigpicture" if mode == "gaming" else "steam://open/main"]
+    config = Path("/etc/command-os/gaming-backend")
+    if config.exists() and config.read_text().strip() == "pi-gles":
+        cmd.insert(0, "/usr/local/bin/command-os-gpu-client")
+    os.execv(cmd[0], cmd)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=("run", "switch", "launch", "ready", "status"))
+    parser.add_argument("mode", nargs="?", choices=(*MODES, "big-picture", "modes"))
+    args = parser.parse_args()
+    if (args.action in ("run", "switch", "launch")) != bool(args.mode):
+        parser.error("run, switch and launch each require one mode")
+    mode = "gaming" if args.mode == "big-picture" else args.mode
+    folder = session_dir()
+    if args.action == "run":
+        def leave(sig, _):
+            raise SystemExit(128 + sig)
+        for sig in (signal.SIGTERM, signal.SIGHUP):
+            signal.signal(sig, leave)
+        return run(mode, folder)
+    msg = {"action": "switch" if args.action == "launch" else args.action, "mode": mode}
+    if args.action == "ready":
+        msg.update({key: os.environ.get(key, "") for key in DISPLAY_KEYS})
+    if args.action in ("switch", "launch") and os.getenv("XDG_CURRENT_DESKTOP") == "KDE" \
+            and not (folder / SOCKET_NAME).is_socket():
+        return on_kde(mode)
+    with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as ctl:
+        ctl.settimeout(8)
+        ctl.connect(str(folder / SOCKET_NAME))
+        ctl.sendall(json.dumps(msg).encode())
+        result = json.loads(ctl.recv(8192))
+    if "error" in result:
+        raise ValueError(result["error"])
+    if args.action == "status":
+        print(json.dumps(result))
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (OSError, ValueError) as exc:
+        print(f"command-os-session: {exc}", file=sys.stderr)
+        sys.exit(1)

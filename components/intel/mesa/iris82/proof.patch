@@ -1,0 +1,200 @@
+diff --git a/src/intel/vulkan_hasvk/anv_hsw_grid_nir.hpp b/src/intel/vulkan_hasvk/anv_hsw_grid_nir.hpp
+index a91bfac..8bd8d85 100644
+--- a/src/intel/vulkan_hasvk/anv_hsw_grid_nir.hpp
++++ b/src/intel/vulkan_hasvk/anv_hsw_grid_nir.hpp
+@@ -51,6 +51,10 @@ struct GridBinding {
+       return nir_deref_buffer_array_length(b, 32, &field->def);
+    }
+ };
++} // namespace hsw
++#include "anv_hsw_proof.hpp"
++extern "C" bool anv_hsw_private_grid(void) { return hsw::capture!=nullptr; }
++namespace hsw {
+ 
+ static bool
+ grid_step(nir_def *index, unsigned lanes)
+@@ -143,6 +147,11 @@ lower_grid(nir_shader *s, long lanes)
+    unsigned uses = 0;
+    nir_foreach_use_including_if(src, input.index) ++uses;
+    if (uses != 4) return false;
++   if (capture) {
++      if (capture->limit || !certify(impl,guard,input,output)) return false;
++      capture->limit=nir_src_as_uint(guard->src[1].src);
++      capture->local=s->info.workgroup_size[0];
++   }
+ 
+    nir_builder b = nir_builder_create(impl);
+    b.cursor = nir_before_instr(&guard->instr);
+@@ -164,7 +173,7 @@ anv_hsw_grid_lower(nir_shader *shader)
+          if (i->type != nir_instr_type_intrinsic ||
+              nir_instr_as_intrinsic(i)->intrinsic != nir_intrinsic_rq_initialize)
+             continue;
+-         if (!hsw::lower_grid(shader, anv_hsw_grid_lanes()))
++         if (!hsw::lower_grid(shader, hsw::capture ? long(hsw::capture->lanes) : anv_hsw_grid_lanes()))
+             return false;
+          fprintf(stderr, "HasVK grid: bounded by both runtime arrays\n");
+          return true;
+diff --git a/src/intel/vulkan_hasvk/anv_hsw_proof.hpp b/src/intel/vulkan_hasvk/anv_hsw_proof.hpp
+new file mode 100644
+index 0000000..f9e3f43
+--- /dev/null
++++ b/src/intel/vulkan_hasvk/anv_hsw_proof.hpp
+@@ -0,0 +1,104 @@
++// SPDX-License-Identifier: MIT
++#pragma once
++namespace hsw {
++// Only a synchronous private compilation may publish this result. Ordinary
++// Vulkan pipelines and cached binaries do not authorize a sliced dispatch.
++struct Proof {
++   uint32_t lanes, limit=0, local=0;
++};
++static thread_local Proof *capture;
++
++static bool single_use(nir_def *value) {
++   unsigned n=0;
++   nir_foreach_use_including_if(src,value) ++n;
++   return n==1;
++}
++
++// Restrict splitting to one top-level induction variable. Reject extra
++// loop-carried state, additional ID reads, aliasable bindings, conditional
++// stores and fallback exits. No shader identifiers or test constants.
++static bool certify(nir_function_impl *impl, nir_alu_instr *guard,
++                    const GridBinding &input, const GridBinding &output) {
++   nir_block *header=nir_def_block(input.index);
++   if (header!=guard->instr.block || !header->cf_node.parent ||
++       header->cf_node.parent->type!=nir_cf_node_loop) return false;
++   auto *loop=nir_cf_node_as_loop(header->cf_node.parent);
++   if (loop->cf_node.parent!=&impl->cf_node || nir_loop_first_block(loop)!=header ||
++       nir_next_phi(nir_def_as_phi_or_null(input.index))) return false;
++   auto *start=nir_start_block(impl);
++   auto *last=nir_loop_last_block(loop);
++   if (start->successors[0]!=header || start->successors[1] ||
++       last->successors[0]!=header || last->successors[1]) return false;
++   auto *phi=nir_def_as_phi_or_null(input.index);
++   if (nir_first_phi_in_block(header)!=phi) return false;
++   nir_foreach_phi_src(edge,phi) {
++      auto *a=nir_src_as_alu(edge->src);
++      if (!a || !single_use(&a->def)) return false;
++      if (edge->pred==start) {
++         if (a->op!=nir_op_mov || !single_use(a->src[0].src.ssa)) return false;
++      } else if (edge->pred!=last || a->op!=nir_op_iadd) return false;
++   }
++   if (nir_intrinsic_desc_set(input.resource) || nir_intrinsic_desc_set(output.resource) ||
++       nir_intrinsic_binding(input.resource)!=1 || nir_intrinsic_binding(output.resource)!=2)
++      return false;
++   nir_metadata_require(impl,nir_metadata_dominance);
++   auto *branch=nir_block_get_following_if(header);
++   auto *body=nir_if_first_then_block(branch);
++   auto *exit=nir_if_first_else_block(branch);
++   unsigned systems=0, reads=0, writes=0, queries=0;
++   nir_variable *query=nullptr;
++   nir_block *initialized=nullptr;
++   nir_foreach_block(block,impl) {
++      if (block!=start && block!=header && block!=exit && block!=last &&
++          block!=nir_impl_last_block(impl) && !nir_block_dominates(body,block)) return false;
++      nir_foreach_instr(i,block) {
++         if (i->type==nir_instr_type_jump) {
++            auto *jump=nir_instr_as_jump(i);
++            if (jump->type!=nir_jump_break) return false;
++            auto *parent=block->cf_node.parent;
++            while (parent && parent->type!=nir_cf_node_loop) parent=parent->parent;
++            if (!parent || (parent==&loop->cf_node && block!=exit)) return false;
++         }
++         if (i->type!=nir_instr_type_intrinsic) continue;
++         auto *op=nir_instr_as_intrinsic(i);
++         switch (op->intrinsic) {
++         case nir_intrinsic_vulkan_resource_index:
++            if (op!=input.resource && op!=output.resource &&
++                (nir_intrinsic_desc_set(op) || nir_intrinsic_binding(op) ||
++                 !nir_src_is_const(op->src[0]) || nir_src_as_uint(op->src[0]))) return false;
++            break;
++         case nir_intrinsic_load_deref:
++         case nir_intrinsic_store_deref: {
++            auto *d=nir_src_as_deref(op->src[0]);
++            if (nir_deref_mode_is(d,nir_var_system_value)) { ++systems; break; }
++            if (!nir_block_dominates(body,block) || !nir_block_dominates(block,last)) return false;
++            if (op->intrinsic==nir_intrinsic_load_deref) {
++               if (nir_deref_instr_array_stride(d)!=16 || op->def.num_components!=4) return false;
++               ++reads;
++            } else {
++               if (nir_deref_instr_array_stride(d)!=4 || nir_intrinsic_write_mask(op)!=1) return false;
++               ++writes;
++            }
++            break;
++         }
++         case nir_intrinsic_rq_initialize:
++         case nir_intrinsic_rq_load:
++         case nir_intrinsic_rq_proceed: {
++            auto *d=nir_src_as_deref(op->src[0]);
++            if (!d || d->deref_type!=nir_deref_type_var) return false;
++            if (op->intrinsic==nir_intrinsic_rq_initialize) {
++               if (!nir_block_dominates(body,block) || !nir_block_dominates(block,last)) return false;
++               query=d->var;
++               initialized=block;
++               ++queries;
++            } else if (!initialized || d->var!=query ||
++                       !nir_block_dominates(initialized,block)) return false;
++            break;
++         }
++         default: break; // lower_grid already rejects other effects
++         }
++      }
++   }
++   return systems==1 && reads==1 && writes==1 && queries==1;
++}
++} // namespace hsw
+diff --git a/src/intel/vulkan_hasvk/anv_pipeline.c b/src/intel/vulkan_hasvk/anv_pipeline.c
+index 5e605ec..0e67916 100644
+--- a/src/intel/vulkan_hasvk/anv_pipeline.c
++++ b/src/intel/vulkan_hasvk/anv_pipeline.c
+@@ -53,6 +53,7 @@
+ #include "anv_command_pipeline_binary.h"
+ #include "anv_hsw_va.h"
+ extern bool anv_hsw_grid_lower(nir_shader *nir);
++extern bool anv_hsw_private_grid(void);
+ 
+ /* Eventually, this will become part of anv_CreateShader.  Unfortunately,
+  * we can't do that yet because we don't have the ability to copy nir.
+@@ -96,7 +97,7 @@ anv_shader_stage_to_nir(struct anv_device *device,
+    if (result != VK_SUCCESS)
+       return NULL;
+ 
+-   if (stage == MESA_SHADER_COMPUTE && anv_hsw_grid_lanes()) {
++   if (stage == MESA_SHADER_COMPUTE && (anv_hsw_grid_lanes() || anv_hsw_private_grid())) {
+       if (pdevice->info.verx10 != 75 || !anv_hsw_grid_lower(nir)) {
+          fprintf(stderr, "HasVK grid: unsupported kernel\n");
+          ralloc_free(nir);
+@@ -683,6 +684,9 @@ anv_pipeline_stage_get_nir(struct anv_pipeline *pipeline,
+    if (anv_device_arena_buffers(pipeline->device))
+       nir_key[0] ^= 0xa5;
+ 
++   if (anv_hsw_private_grid() && stage->stage == MESA_SHADER_COMPUTE)
++      return anv_shader_stage_to_nir(pipeline->device, stage->pipeline_flags,
++                                     stage->info, stage->key.base.robust_flags, mem_ctx);
+    nir = anv_device_search_for_nir(pipeline->device, cache,
+                                    nir_options,
+                                    nir_key,
+@@ -2117,6 +2121,13 @@ anv_pipeline_compile_cs(struct anv_compute_pipeline *pipeline,
+       (pipeline->base.flags & VK_PIPELINE_CREATE_CAPTURE_INTERNAL_REPRESENTATIONS_BIT_KHR);
+ 
+    anv_pipeline_hash_compute(pipeline, layout, &stage, stage.cache_key.blake3);
++   if (anv_hsw_private_grid()) {
++      blake3_hasher ctx;
++      _mesa_blake3_init(&ctx);
++      _mesa_blake3_update(&ctx, stage.cache_key.blake3, BLAKE3_KEY_LEN);
++      _mesa_blake3_update(&ctx, "private-grid-82", 15);
++      _mesa_blake3_final(&ctx, stage.cache_key.blake3);
++   }
+ 
+    /* vkGetPipelineKeyKHR stops here. */
+    if (anv_command_key_capture(stage.cache_key.blake3))
+@@ -2138,7 +2149,7 @@ anv_pipeline_compile_cs(struct anv_compute_pipeline *pipeline,
+    }
+ 
+    bool cache_hit = false;
+-   if (!skip_cache_lookup) {
++   if (!skip_cache_lookup && !anv_hsw_private_grid()) {
+       bin = anv_device_search_for_kernel(device, cache,
+                                          &stage.cache_key,
+                                          sizeof(stage.cache_key),

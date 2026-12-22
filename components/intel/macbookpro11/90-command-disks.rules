@@ -1,0 +1,2 @@
+# Keep desktop volume managers away from the Mac and Windows partitions.
+SUBSYSTEM=="block", ENV{ID_FS_TYPE}=="apfs|hfsplus|ntfs|BitLocker|vfat", ENV{UDISKS_IGNORE}="1"

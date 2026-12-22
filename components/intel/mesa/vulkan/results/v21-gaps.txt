@@ -1,0 +1,116 @@
+== VP_ANDROID_baseline_2022 (api 1.1.106): 83 own gaps (83 open, 0 hardware/platform), +0 from none
+  baseline  extension  VK_KHR_android_surface  missing
+  baseline  extension  VK_EXT_swapchain_colorspace  missing
+  baseline  extension  VK_GOOGLE_display_timing  missing
+  baseline  extension  VK_ANDROID_external_memory_android_hardware_buffer  missing
+  baseline  feature  VkPhysicalDeviceFeatures::textureCompressionASTC_LDR  false
+  baseline  feature  VkPhysicalDeviceFeatures::textureCompressionETC2  false
+  baseline  limit  VkPhysicalDeviceProperties.limits.pointSizeRange  have=[0.125, 255.875] need range covering [1.0, 511]
+  baseline  format  VK_FORMAT_ASTC_4x4_UNORM_BLOCK.linearTilingFeatures  missing TRANSFER_SRC_BIT TRANSFER_DST_BIT
+  baseline  format  VK_FORMAT_ASTC_4x4_UNORM_BLOCK.optimalTilingFeatures  missing SAMPLED_IMAGE_BIT BLIT_SRC_BIT SAMPLED_IMAGE_FILTER_LINEAR_BIT TRANSFER_SRC_BIT TRANSFER_DST_BIT
+  baseline  format  VK_FORMAT_ASTC_4x4_SRGB_BLOCK.linearTilingFeatures  missing TRANSFER_SRC_BIT TRANSFER_DST_BIT
+  baseline  format  VK_FORMAT_ASTC_4x4_SRGB_BLOCK.optimalTilingFeatures  missing SAMPLED_IMAGE_BIT BLIT_SRC_BIT SAMPLED_IMAGE_FILTER_LINEAR_BIT TRANSFER_SRC_BIT TRANSFER_DST_BIT
+  baseline  format  VK_FORMAT_ASTC_5x4_UNORM_BLOCK.linearTilingFeatures  missing TRANSFER_SRC_BIT TRANSFER_DST_BIT
+  baseline  format  VK_FORMAT_ASTC_5x4_UNORM_BLOCK.optimalTilingFeatures  missing SAMPLED_IMAGE_BIT BLIT_SRC_BIT SAMPLED_IMAGE_FILTER_LINEAR_BIT TRANSFER_SRC_BIT TRANSFER_DST_BIT
+  baseline  format  VK_FORMAT_ASTC_5x4_SRGB_BLOCK.linearTilingFeatures  missing TRANSFER_SRC_BIT TRANSFER_DST_BIT
+  baseline  format  VK_FORMAT_ASTC_5x4_SRGB_BLOCK.optimalTilingFeatures  missing SAMPLED_IMAGE_BIT BLIT_SRC_BIT SAMPLED_IMAGE_FILTER_LINEAR_BIT TRANSFER_SRC_BIT TRANSFER_DST_BIT
+  baseline  format  VK_FORMAT_ASTC_5x5_UNORM_BLOCK.linearTilingFeatures  missing TRANSFER_SRC_BIT TRANSFER_DST_BIT
+  baseline  format  VK_FORMAT_ASTC_5x5_UNORM_BLOCK.optimalTilingFeatures  missing SAMPLED_IMAGE_BIT BLIT_SRC_BIT SAMPLED_IMAGE_FILTER_LINEAR_BIT TRANSFER_SRC_BIT TRANSFER_DST_BIT
+  baseline  format  VK_FORMAT_ASTC_5x5_SRGB_BLOCK.linearTilingFeatures  missing TRANSFER_SRC_BIT TRANSFER_DST_BIT
+  baseline  format  VK_FORMAT_ASTC_5x5_SRGB_BLOCK.optimalTilingFeatures  missing SAMPLED_IMAGE_BIT BLIT_SRC_BIT SAMPLED_IMAGE_FILTER_LINEAR_BIT TRANSFER_SRC_BIT TRANSFER_DST_BIT
+  baseline  format  VK_FORMAT_ASTC_6x5_UNORM_BLOCK.linearTilingFeatures  missing TRANSFER_SRC_BIT TRANSFER_DST_BIT
+  baseline  format  VK_FORMAT_ASTC_6x5_UNORM_BLOCK.optimalTilingFeatures  missing SAMPLED_IMAGE_BIT BLIT_SRC_BIT SAMPLED_IMAGE_FILTER_LINEAR_BIT TRANSFER_SRC_BIT TRANSFER_DST_BIT
+  baseline  format  VK_FORMAT_ASTC_6x5_SRGB_BLOCK.linearTilingFeatures  missing TRANSFER_SRC_BIT TRANSFER_DST_BIT
+  baseline  format  VK_FORMAT_ASTC_6x5_SRGB_BLOCK.optimalTilingFeatures  missing SAMPLED_IMAGE_BIT BLIT_SRC_BIT SAMPLED_IMAGE_FILTER_LINEAR_BIT TRANSFER_SRC_BIT TRANSFER_DST_BIT
+  baseline  format  VK_FORMAT_ASTC_6x6_UNORM_BLOCK.linearTilingFeatures  missing TRANSFER_SRC_BIT TRANSFER_DST_BIT
+  baseline  format  VK_FORMAT_ASTC_6x6_UNORM_BLOCK.optimalTilingFeatures  missing SAMPLED_IMAGE_BIT BLIT_SRC_BIT SAMPLED_IMAGE_FILTER_LINEAR_BIT TRANSFER_SRC_BIT TRANSFER_DST_BIT
+  baseline  format  VK_FORMAT_ASTC_6x6_SRGB_BLOCK.linearTilingFeatures  missing TRANSFER_SRC_BIT TRANSFER_DST_BIT
+  baseline  format  VK_FORMAT_ASTC_6x6_SRGB_BLOCK.optimalTilingFeatures  missing SAMPLED_IMAGE_BIT BLIT_SRC_BIT SAMPLED_IMAGE_FILTER_LINEAR_BIT TRANSFER_SRC_BIT TRANSFER_DST_BIT
+  baseline  format  VK_FORMAT_ASTC_8x5_UNORM_BLOCK.linearTilingFeatures  missing TRANSFER_SRC_BIT TRANSFER_DST_BIT
+  baseline  format  VK_FORMAT_ASTC_8x5_UNORM_BLOCK.optimalTilingFeatures  missing SAMPLED_IMAGE_BIT BLIT_SRC_BIT SAMPLED_IMAGE_FILTER_LINEAR_BIT TRANSFER_SRC_BIT TRANSFER_DST_BIT
+  baseline  format  VK_FORMAT_ASTC_8x5_SRGB_BLOCK.linearTilingFeatures  missing TRANSFER_SRC_BIT TRANSFER_DST_BIT
+  baseline  format  VK_FORMAT_ASTC_8x5_SRGB_BLOCK.optimalTilingFeatures  missing SAMPLED_IMAGE_BIT BLIT_SRC_BIT SAMPLED_IMAGE_FILTER_LINEAR_BIT TRANSFER_SRC_BIT TRANSFER_DST_BIT
+  baseline  format  VK_FORMAT_ASTC_8x6_UNORM_BLOCK.linearTilingFeatures  missing TRANSFER_SRC_BIT TRANSFER_DST_BIT
+  baseline  format  VK_FORMAT_ASTC_8x6_UNORM_BLOCK.optimalTilingFeatures  missing SAMPLED_IMAGE_BIT BLIT_SRC_BIT SAMPLED_IMAGE_FILTER_LINEAR_BIT TRANSFER_SRC_BIT TRANSFER_DST_BIT
+  baseline  format  VK_FORMAT_ASTC_8x6_SRGB_BLOCK.linearTilingFeatures  missing TRANSFER_SRC_BIT TRANSFER_DST_BIT
+  baseline  format  VK_FORMAT_ASTC_8x6_SRGB_BLOCK.optimalTilingFeatures  missing SAMPLED_IMAGE_BIT BLIT_SRC_BIT SAMPLED_IMAGE_FILTER_LINEAR_BIT TRANSFER_SRC_BIT TRANSFER_DST_BIT
+  baseline  format  VK_FORMAT_ASTC_8x8_UNORM_BLOCK.linearTilingFeatures  missing TRANSFER_SRC_BIT TRANSFER_DST_BIT
+  baseline  format  VK_FORMAT_ASTC_8x8_UNORM_BLOCK.optimalTilingFeatures  missing SAMPLED_IMAGE_BIT BLIT_SRC_BIT SAMPLED_IMAGE_FILTER_LINEAR_BIT TRANSFER_SRC_BIT TRANSFER_DST_BIT
+  baseline  format  VK_FORMAT_ASTC_8x8_SRGB_BLOCK.linearTilingFeatures  missing TRANSFER_SRC_BIT TRANSFER_DST_BIT
+  baseline  format  VK_FORMAT_ASTC_8x8_SRGB_BLOCK.optimalTilingFeatures  missing SAMPLED_IMAGE_BIT BLIT_SRC_BIT SAMPLED_IMAGE_FILTER_LINEAR_BIT TRANSFER_SRC_BIT TRANSFER_DST_BIT
+  baseline  format  VK_FORMAT_ASTC_10x5_UNORM_BLOCK.linearTilingFeatures  missing TRANSFER_SRC_BIT TRANSFER_DST_BIT
+  baseline  format  VK_FORMAT_ASTC_10x5_UNORM_BLOCK.optimalTilingFeatures  missing SAMPLED_IMAGE_BIT BLIT_SRC_BIT SAMPLED_IMAGE_FILTER_LINEAR_BIT TRANSFER_SRC_BIT TRANSFER_DST_BIT
+  baseline  format  VK_FORMAT_ASTC_10x5_SRGB_BLOCK.linearTilingFeatures  missing TRANSFER_SRC_BIT TRANSFER_DST_BIT
+  baseline  format  VK_FORMAT_ASTC_10x5_SRGB_BLOCK.optimalTilingFeatures  missing SAMPLED_IMAGE_BIT BLIT_SRC_BIT SAMPLED_IMAGE_FILTER_LINEAR_BIT TRANSFER_SRC_BIT TRANSFER_DST_BIT
+  baseline  format  VK_FORMAT_ASTC_10x6_UNORM_BLOCK.linearTilingFeatures  missing TRANSFER_SRC_BIT TRANSFER_DST_BIT
+  baseline  format  VK_FORMAT_ASTC_10x6_UNORM_BLOCK.optimalTilingFeatures  missing SAMPLED_IMAGE_BIT BLIT_SRC_BIT SAMPLED_IMAGE_FILTER_LINEAR_BIT TRANSFER_SRC_BIT TRANSFER_DST_BIT
+  baseline  format  VK_FORMAT_ASTC_10x6_SRGB_BLOCK.linearTilingFeatures  missing TRANSFER_SRC_BIT TRANSFER_DST_BIT
+  baseline  format  VK_FORMAT_ASTC_10x6_SRGB_BLOCK.optimalTilingFeatures  missing SAMPLED_IMAGE_BIT BLIT_SRC_BIT SAMPLED_IMAGE_FILTER_LINEAR_BIT TRANSFER_SRC_BIT TRANSFER_DST_BIT
+  baseline  format  VK_FORMAT_ASTC_10x8_UNORM_BLOCK.linearTilingFeatures  missing TRANSFER_SRC_BIT TRANSFER_DST_BIT
+  baseline  format  VK_FORMAT_ASTC_10x8_UNORM_BLOCK.optimalTilingFeatures  missing SAMPLED_IMAGE_BIT BLIT_SRC_BIT SAMPLED_IMAGE_FILTER_LINEAR_BIT TRANSFER_SRC_BIT TRANSFER_DST_BIT
+  baseline  format  VK_FORMAT_ASTC_10x8_SRGB_BLOCK.linearTilingFeatures  missing TRANSFER_SRC_BIT TRANSFER_DST_BIT
+  baseline  format  VK_FORMAT_ASTC_10x8_SRGB_BLOCK.optimalTilingFeatures  missing SAMPLED_IMAGE_BIT BLIT_SRC_BIT SAMPLED_IMAGE_FILTER_LINEAR_BIT TRANSFER_SRC_BIT TRANSFER_DST_BIT
+  baseline  format  VK_FORMAT_ASTC_10x10_UNORM_BLOCK.linearTilingFeatures  missing TRANSFER_SRC_BIT TRANSFER_DST_BIT
+  baseline  format  VK_FORMAT_ASTC_10x10_UNORM_BLOCK.optimalTilingFeatures  missing SAMPLED_IMAGE_BIT BLIT_SRC_BIT SAMPLED_IMAGE_FILTER_LINEAR_BIT TRANSFER_SRC_BIT TRANSFER_DST_BIT
+  baseline  format  VK_FORMAT_ASTC_10x10_SRGB_BLOCK.linearTilingFeatures  missing TRANSFER_SRC_BIT TRANSFER_DST_BIT
+  baseline  format  VK_FORMAT_ASTC_10x10_SRGB_BLOCK.optimalTilingFeatures  missing SAMPLED_IMAGE_BIT BLIT_SRC_BIT SAMPLED_IMAGE_FILTER_LINEAR_BIT TRANSFER_SRC_BIT TRANSFER_DST_BIT
+  baseline  format  VK_FORMAT_ASTC_12x10_UNORM_BLOCK.linearTilingFeatures  missing TRANSFER_SRC_BIT TRANSFER_DST_BIT
+  baseline  format  VK_FORMAT_ASTC_12x10_UNORM_BLOCK.optimalTilingFeatures  missing SAMPLED_IMAGE_BIT BLIT_SRC_BIT SAMPLED_IMAGE_FILTER_LINEAR_BIT TRANSFER_SRC_BIT TRANSFER_DST_BIT
+  baseline  format  VK_FORMAT_ASTC_12x10_SRGB_BLOCK.linearTilingFeatures  missing TRANSFER_SRC_BIT TRANSFER_DST_BIT
+  baseline  format  VK_FORMAT_ASTC_12x10_SRGB_BLOCK.optimalTilingFeatures  missing SAMPLED_IMAGE_BIT BLIT_SRC_BIT SAMPLED_IMAGE_FILTER_LINEAR_BIT TRANSFER_SRC_BIT TRANSFER_DST_BIT
+  baseline  format  VK_FORMAT_ASTC_12x12_UNORM_BLOCK.linearTilingFeatures  missing TRANSFER_SRC_BIT TRANSFER_DST_BIT
+  baseline  format  VK_FORMAT_ASTC_12x12_UNORM_BLOCK.optimalTilingFeatures  missing SAMPLED_IMAGE_BIT BLIT_SRC_BIT SAMPLED_IMAGE_FILTER_LINEAR_BIT TRANSFER_SRC_BIT TRANSFER_DST_BIT
+  baseline  format  VK_FORMAT_ASTC_12x12_SRGB_BLOCK.linearTilingFeatures  missing TRANSFER_SRC_BIT TRANSFER_DST_BIT
+  baseline  format  VK_FORMAT_ASTC_12x12_SRGB_BLOCK.optimalTilingFeatures  missing SAMPLED_IMAGE_BIT BLIT_SRC_BIT SAMPLED_IMAGE_FILTER_LINEAR_BIT TRANSFER_SRC_BIT TRANSFER_DST_BIT
+  baseline  format  VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK.linearTilingFeatures  missing TRANSFER_SRC_BIT TRANSFER_DST_BIT
+  baseline  format  VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK.optimalTilingFeatures  missing SAMPLED_IMAGE_BIT BLIT_SRC_BIT SAMPLED_IMAGE_FILTER_LINEAR_BIT TRANSFER_SRC_BIT TRANSFER_DST_BIT
+  baseline  format  VK_FORMAT_ETC2_R8G8B8_SRGB_BLOCK.linearTilingFeatures  missing TRANSFER_SRC_BIT TRANSFER_DST_BIT
+  baseline  format  VK_FORMAT_ETC2_R8G8B8_SRGB_BLOCK.optimalTilingFeatures  missing SAMPLED_IMAGE_BIT BLIT_SRC_BIT SAMPLED_IMAGE_FILTER_LINEAR_BIT TRANSFER_SRC_BIT TRANSFER_DST_BIT
+  baseline  format  VK_FORMAT_ETC2_R8G8B8A1_UNORM_BLOCK.linearTilingFeatures  missing TRANSFER_SRC_BIT TRANSFER_DST_BIT
+  baseline  format  VK_FORMAT_ETC2_R8G8B8A1_UNORM_BLOCK.optimalTilingFeatures  missing SAMPLED_IMAGE_BIT BLIT_SRC_BIT SAMPLED_IMAGE_FILTER_LINEAR_BIT TRANSFER_SRC_BIT TRANSFER_DST_BIT
+  baseline  format  VK_FORMAT_ETC2_R8G8B8A1_SRGB_BLOCK.linearTilingFeatures  missing TRANSFER_SRC_BIT TRANSFER_DST_BIT
+  baseline  format  VK_FORMAT_ETC2_R8G8B8A1_SRGB_BLOCK.optimalTilingFeatures  missing SAMPLED_IMAGE_BIT BLIT_SRC_BIT SAMPLED_IMAGE_FILTER_LINEAR_BIT TRANSFER_SRC_BIT TRANSFER_DST_BIT
+  baseline  format  VK_FORMAT_ETC2_R8G8B8A8_UNORM_BLOCK.linearTilingFeatures  missing TRANSFER_SRC_BIT TRANSFER_DST_BIT
+  baseline  format  VK_FORMAT_ETC2_R8G8B8A8_UNORM_BLOCK.optimalTilingFeatures  missing SAMPLED_IMAGE_BIT BLIT_SRC_BIT SAMPLED_IMAGE_FILTER_LINEAR_BIT TRANSFER_SRC_BIT TRANSFER_DST_BIT
+  baseline  format  VK_FORMAT_ETC2_R8G8B8A8_SRGB_BLOCK.linearTilingFeatures  missing TRANSFER_SRC_BIT TRANSFER_DST_BIT
+  baseline  format  VK_FORMAT_ETC2_R8G8B8A8_SRGB_BLOCK.optimalTilingFeatures  missing SAMPLED_IMAGE_BIT BLIT_SRC_BIT SAMPLED_IMAGE_FILTER_LINEAR_BIT TRANSFER_SRC_BIT TRANSFER_DST_BIT
+  baseline  format  VK_FORMAT_EAC_R11_UNORM_BLOCK.linearTilingFeatures  missing TRANSFER_SRC_BIT TRANSFER_DST_BIT
+  baseline  format  VK_FORMAT_EAC_R11_UNORM_BLOCK.optimalTilingFeatures  missing SAMPLED_IMAGE_BIT BLIT_SRC_BIT SAMPLED_IMAGE_FILTER_LINEAR_BIT TRANSFER_SRC_BIT TRANSFER_DST_BIT
+  baseline  format  VK_FORMAT_EAC_R11_SNORM_BLOCK.linearTilingFeatures  missing TRANSFER_SRC_BIT TRANSFER_DST_BIT
+  baseline  format  VK_FORMAT_EAC_R11_SNORM_BLOCK.optimalTilingFeatures  missing SAMPLED_IMAGE_BIT BLIT_SRC_BIT SAMPLED_IMAGE_FILTER_LINEAR_BIT TRANSFER_SRC_BIT TRANSFER_DST_BIT
+  baseline  format  VK_FORMAT_EAC_R11G11_UNORM_BLOCK.linearTilingFeatures  missing TRANSFER_SRC_BIT TRANSFER_DST_BIT
+  baseline  format  VK_FORMAT_EAC_R11G11_UNORM_BLOCK.optimalTilingFeatures  missing SAMPLED_IMAGE_BIT BLIT_SRC_BIT SAMPLED_IMAGE_FILTER_LINEAR_BIT TRANSFER_SRC_BIT TRANSFER_DST_BIT
+  baseline  format  VK_FORMAT_EAC_R11G11_SNORM_BLOCK.linearTilingFeatures  missing TRANSFER_SRC_BIT TRANSFER_DST_BIT
+  baseline  format  VK_FORMAT_EAC_R11G11_SNORM_BLOCK.optimalTilingFeatures  missing SAMPLED_IMAGE_BIT BLIT_SRC_BIT SAMPLED_IMAGE_FILTER_LINEAR_BIT TRANSFER_SRC_BIT TRANSFER_DST_BIT
+== VP_KHR_roadmap_2026 (api 1.4.328): 16 own gaps (16 open, 0 hardware/platform), +7 from VP_KHR_roadmap_2022,VP_KHR_roadmap_2024
+  vulkan14requirements_roadmap2026  feature  VkPhysicalDeviceVulkan14Features::hostImageCopy  false
+  vulkanextensionrequirements_roadmap2026  extension  VK_KHR_pipeline_binary  missing
+  vulkanextensionrequirements_roadmap2026  extension  VK_KHR_fragment_shading_rate  missing
+  vulkanextensionrequirements_roadmap2026  extension  VK_KHR_maintenance8  missing
+  vulkanextensionrequirements_roadmap2026  extension  VK_KHR_copy_memory_indirect  missing
+  vulkanextensionrequirements_roadmap2026  extension  VK_KHR_shader_untyped_pointers  missing
+  vulkanextensionrequirements_roadmap2026  extension  VK_KHR_present_mode_fifo_latest_ready  missing
+  vulkanextensionrequirements_roadmap2026  extension  VK_KHR_cooperative_matrix  missing
+  vulkanextensionrequirements_roadmap2026  feature  VkPhysicalDevicePipelineBinaryFeaturesKHR::pipelineBinaries  not reported
+  vulkanextensionrequirements_roadmap2026  feature  VkPhysicalDeviceFragmentShadingRateFeaturesKHR::pipelineFragmentShadingRate  not reported
+  vulkanextensionrequirements_roadmap2026  feature  VkPhysicalDeviceMaintenance8FeaturesKHR::maintenance8  not reported
+  vulkanextensionrequirements_roadmap2026  feature  VkPhysicalDeviceCopyMemoryIndirectFeaturesKHR::indirectMemoryCopy  not reported
+  vulkanextensionrequirements_roadmap2026  feature  VkPhysicalDeviceShaderUntypedPointersFeaturesKHR::shaderUntypedPointers  not reported
+  vulkanextensionrequirements_roadmap2026  feature  VkPhysicalDevicePresentModeFifoLatestReadyFeaturesKHR::presentModeFifoLatestReady  not reported
+  vulkanextensionrequirements_roadmap2026  feature  VkPhysicalDeviceCooperativeMatrixFeaturesKHR::cooperativeMatrix  not reported
+  vulkan10dependent_roadmap2026_tessellation  limit  VkPhysicalDeviceProperties.limits.maxTessellationControlTotalOutputComponents  have=2048 need>=4096
+== VP_KHR_roadmap_2024 (api 1.3.276): 0 own gaps (0 open, 0 hardware/platform), +7 from VP_KHR_roadmap_2022
+== VP_KHR_roadmap_2022 (api 1.3.204): 7 own gaps (7 open, 0 hardware/platform), +0 from none
+  vulkan12requirements_roadmap2022  feature  VkPhysicalDeviceVulkan12Features::descriptorIndexing  false
+  vulkan12requirements_roadmap2022  property  VkPhysicalDeviceVulkan12Properties.maxPerStageDescriptorUpdateAfterBindSamplers  have=65535 need>=500000
+  vulkan12requirements_roadmap2022  property  VkPhysicalDeviceVulkan12Properties.maxPerStageDescriptorUpdateAfterBindSampledImages  have=200 need>=500000
+  vulkan12requirements_roadmap2022  property  VkPhysicalDeviceVulkan12Properties.maxPerStageDescriptorUpdateAfterBindStorageImages  have=64 need>=500000
+  vulkan12requirements_roadmap2022  property  VkPhysicalDeviceVulkan12Properties.maxDescriptorSetUpdateAfterBindSamplers  have=65535 need>=500000
+  vulkan12requirements_roadmap2022  property  VkPhysicalDeviceVulkan12Properties.maxDescriptorSetUpdateAfterBindSampledImages  have=1800 need>=500000
+  vulkan12requirements_roadmap2022  property  VkPhysicalDeviceVulkan12Properties.maxDescriptorSetUpdateAfterBindStorageImages  have=384 need>=500000
+== VP_LUNARG_minimum_requirements_1_0 (api 1.0.3): 0 own gaps (0 open, 0 hardware/platform), +0 from none
+== VP_LUNARG_minimum_requirements_1_1 (api 1.1.70): 0 own gaps (0 open, 0 hardware/platform), +0 from VP_LUNARG_minimum_requirements_1_0,VP_LUNARG_minimum_requirements_1_0
+== VP_LUNARG_minimum_requirements_1_2 (api 1.2.131): 0 own gaps (0 open, 0 hardware/platform), +0 from VP_LUNARG_minimum_requirements_1_0,VP_LUNARG_minimum_requirements_1_0,VP_LUNARG_minimum_requirements_1_1,VP_LUNARG_minimum_requirements_1_0,VP_LUNARG_minimum_requirements_1_1
+== VP_LUNARG_minimum_requirements_1_3 (api 1.3.204): 0 own gaps (0 open, 0 hardware/platform), +0 from VP_LUNARG_minimum_requirements_1_0,VP_LUNARG_minimum_requirements_1_0,VP_LUNARG_minimum_requirements_1_1,VP_LUNARG_minimum_requirements_1_0,VP_LUNARG_minimum_requirements_1_1,VP_LUNARG_minimum_requirements_1_2,VP_LUNARG_minimum_requirements_1_0,VP_LUNARG_minimum_requirements_1_1,VP_LUNARG_minimum_requirements_1_2
+== VP_LUNARG_minimum_requirements_1_4 (api 1.4.304): 0 own gaps (0 open, 0 hardware/platform), +0 from VP_LUNARG_minimum_requirements_1_0,VP_LUNARG_minimum_requirements_1_0,VP_LUNARG_minimum_requirements_1_1,VP_LUNARG_minimum_requirements_1_0,VP_LUNARG_minimum_requirements_1_1,VP_LUNARG_minimum_requirements_1_2,VP_LUNARG_minimum_requirements_1_0,VP_LUNARG_minimum_requirements_1_1,VP_LUNARG_minimum_requirements_1_2,VP_LUNARG_minimum_requirements_1_3,VP_LUNARG_minimum_requirements_1_0,VP_LUNARG_minimum_requirements_1_1,VP_LUNARG_minimum_requirements_1_2,VP_LUNARG_minimum_requirements_1_3
+TOTAL gaps=106 open=106 blocked=0 device api=1.4.370 device extensions=151

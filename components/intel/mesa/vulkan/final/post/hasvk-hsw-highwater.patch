@@ -1,0 +1,259 @@
+--- a/src/intel/compiler/elk/elk_compiler.c
++++ b/src/intel/compiler/elk/elk_compiler.c
+@@ -71,6 +71,10 @@
+    if (devinfo->ver < 8)
+       int64_options |= nir_lower_imul_2x32_64;
+ 
++   /* Retry large allocations in batches, as on the newer Intel backend. */
++   if (devinfo->platform == INTEL_PLATFORM_HSW)
++      compiler->spilling_rate = 11;
++
+    /* We want the GLSL compiler to emit code that uses condition codes */
+    for (int i = 0; i < MESA_ALL_SHADER_STAGES; i++) {
+       struct nir_shader_compiler_options *nir_options =
+@@ -78,6 +82,9 @@
+       bool is_scalar = compiler->scalar_stage[i];
+       if (is_scalar) {
+          *nir_options = elk_scalar_nir_options;
++         /* Keep small loops, bound expansion of clustered lighting. */
++         if (devinfo->platform == INTEL_PLATFORM_HSW && i == MESA_SHADER_FRAGMENT)
++            nir_options->max_unroll_iterations = 4;
+          int64_options |= nir_lower_usub_sat64;
+       } else {
+          *nir_options = elk_vector_nir_options;
+--- a/src/intel/compiler/elk/elk_fs_nir.cpp
++++ b/src/intel/compiler/elk/elk_fs_nir.cpp
+@@ -54,7 +54,8 @@
+ static elk_fs_reg emit_samplemaskin_setup(nir_to_elk_state &ntb);
+ 
+ static void fs_nir_emit_impl(nir_to_elk_state &ntb, nir_function_impl *impl);
+-static void fs_nir_emit_cf_list(nir_to_elk_state &ntb, exec_list *list);
++static void fs_nir_emit_cf_list(nir_to_elk_state &ntb, exec_list *list,
++                                const elk_fs_reg *parent = nullptr);
+ static void fs_nir_emit_if(nir_to_elk_state &ntb, nir_if *if_stmt);
+ static void fs_nir_emit_loop(nir_to_elk_state &ntb, nir_loop *loop);
+ static void fs_nir_emit_block(nir_to_elk_state &ntb, nir_block *block);
+@@ -339,13 +340,93 @@
+    ntb.resource_values = rzalloc_array(ntb.mem_ctx, elk_fs_reg, impl->ssa_alloc);
+ 
+    fs_nir_emit_cf_list(ntb, &impl->body);
++}
++
++/* HSW encodes JIP and UIP in signed 16-bit half-instructions. Large
++ * lowered queries can exceed that reach even at SIMD8. Snapshot the
++ * condition once, then guard consecutive regions with the same lane mask.
++ * Keep whole loops inside a region so BREAK and CONTINUE retain their
++ * original targets. This estimate only chooses the lowering, the final
++ * encoder still checks the exact displacements after spill insertion.
++ */
++static bool
++hsw_large_if(nir_cf_node *node)
++{
++   unsigned count = 0;
++   nir_foreach_block_in_cf_node(block, node) {
++      nir_foreach_instr(instr, block) {
++         if (++count >= 1536)
++            return true;
++      }
++   }
++   return false;
+ }
+ 
+ static void
+-fs_nir_emit_cf_list(nir_to_elk_state &ntb, exec_list *list)
++hsw_begin_region(const fs_builder &bld, elk_fs_reg mask)
++{
++   bld.MOV(bld.null_reg_d(), mask)->conditional_mod = ELK_CONDITIONAL_NZ;
++   bld.IF(ELK_PREDICATE_NORMAL);
++}
++
++static void
++hsw_emit_guarded_block(nir_to_elk_state &ntb, nir_block *block,
++                       const elk_fs_reg *parent)
++{
++   const fs_builder bld = ntb.bld;
++   unsigned count = 0;
++   nir_foreach_instr(instr, block) {
++      if (count == 0)
++         hsw_begin_region(bld, *parent);
++      fs_nir_emit_instr(ntb, instr);
++      if (++count == 1024) {
++         bld.emit(ELK_OPCODE_ENDIF);
++         count = 0;
++      }
++   }
++   if (count)
++      bld.emit(ELK_OPCODE_ENDIF);
++   ntb.bld = bld;
++}
++
++static void
++fs_nir_emit_cf_list(nir_to_elk_state &ntb, exec_list *list,
++                    const elk_fs_reg *parent)
+ {
+    exec_list_validate(list);
++   const bool hsw_compute = ntb.devinfo->platform == INTEL_PLATFORM_HSW &&
++                            ntb.s.stage == MESA_SHADER_COMPUTE;
++   const fs_builder bld = ntb.bld;
+    foreach_list_typed(nir_cf_node, node, node, list) {
++      if (hsw_compute && node->type == nir_cf_node_if && hsw_large_if(node)) {
++         nir_if *branch = nir_cf_node_as_if(node);
++         elk_fs_reg src = retype(get_nir_src(ntb, branch->condition),
++                                 ELK_REGISTER_TYPE_D);
++         elk_fs_reg condition = bld.vgrf(ELK_REGISTER_TYPE_D);
++         bld.CMP(condition, src, elk_imm_d(0), ELK_CONDITIONAL_NZ);
++         elk_fs_reg active = condition;
++         if (parent) {
++            active = bld.vgrf(ELK_REGISTER_TYPE_D);
++            bld.AND(active, *parent, condition);
++         }
++         fs_nir_emit_cf_list(ntb, &branch->then_list, &active);
++         if (!nir_cf_list_is_empty_block(&branch->else_list)) {
++            elk_fs_reg other = bld.vgrf(ELK_REGISTER_TYPE_D);
++            bld.XOR(other, condition, elk_imm_d(-1));
++            if (parent)
++               bld.AND(other, *parent, other);
++            fs_nir_emit_cf_list(ntb, &branch->else_list, &other);
++         }
++         continue;
++      }
++
++      if (parent && node->type == nir_cf_node_block) {
++         hsw_emit_guarded_block(ntb, nir_cf_node_as_block(node), parent);
++         continue;
++      }
++
++      if (parent)
++         hsw_begin_region(bld, *parent);
+       switch (node->type) {
+       case nir_cf_node_if:
+          fs_nir_emit_if(ntb, nir_cf_node_as_if(node));
+@@ -362,6 +443,8 @@
+       default:
+          UNREACHABLE("Invalid CFG node block");
+       }
++      if (parent)
++         bld.emit(ELK_OPCODE_ENDIF);
+    }
+ }
+ 
+@@ -3767,6 +3850,17 @@
+       cmp->predicate = ELK_PREDICATE_NORMAL;
+       cmp->flag_subreg = sample_mask_flag_subreg(s);
+ 
++      /* A demoted invocation continues as a helper. The live sample mask
++       * above already excludes its writes. Avoid the optional whole-quad
++       * skip in large HSW programs where HALT cannot reach the epilogue.
++       * Termination, unlike demotion, still requires a real HALT.
++       */
++      if (devinfo->platform == INTEL_PLATFORM_HSW &&
++          (instr->intrinsic == nir_intrinsic_demote ||
++           instr->intrinsic == nir_intrinsic_demote_if) &&
++          nir_shader_get_entrypoint((nir_shader *)ntb.nir)->ssa_alloc > 5000)
++         break;
++
+       elk_fs_inst *jump = bld.emit(ELK_OPCODE_HALT);
+       jump->flag_subreg = sample_mask_flag_subreg(s);
+       jump->predicate_inverse = true;
+--- a/src/intel/compiler/elk/elk_fs_generator.cpp
++++ b/src/intel/compiler/elk/elk_fs_generator.cpp
+@@ -2203,6 +2203,15 @@
+     */
+    const unsigned program_insns = (p->next_insn_offset - start_offset) / sizeof(elk_inst);
+    bool fits = elk_program_may_continue(p, start_offset) && !elk_take_jump_overflow();
++   const int before_size = p->next_insn_offset - start_offset;
++   /* Use final byte distances for forward branches in large HSW kernels.
++    * IF and WHILE are already encoded. Never compact a failed program.
++    * The late pass still rejects any jump that cannot be represented.
++    */
++   const bool early = devinfo->platform == INTEL_PLATFORM_HSW && program_insns >= 16384;
++   elk_disasm_new_inst_group(elk_disasm_info, p->next_insn_offset);
++   if (fits && early)
++      elk_compact_instructions(p, start_offset, elk_disasm_info);
+    if (fits) {
+       elk_set_uip_jip(p, start_offset);
+       fits = !elk_take_jump_overflow();
+@@ -2240,9 +2249,6 @@
+       return -1;
+    }
+ 
+-   /* end of program sentinel */
+-   elk_disasm_new_inst_group(elk_disasm_info, p->next_insn_offset);
+-
+    /* `send_count` explicitly does not include spills or fills, as we'd
+     * like to use it as a metric for intentional memory access or other
+     * shared function use.  Otherwise, subtle changes to scheduling or
+@@ -2262,8 +2268,8 @@
+                                 p->next_insn_offset,
+                                 elk_disasm_info);
+ 
+-   int before_size = p->next_insn_offset - start_offset;
+-   elk_compact_instructions(p, start_offset, elk_disasm_info);
++   if (!early)
++      elk_compact_instructions(p, start_offset, elk_disasm_info);
+    int after_size = p->next_insn_offset - start_offset;
+ 
+    bool dump_shader_bin = elk_should_dump_shader_bin();
+--- a/src/intel/compiler/elk/elk_eu_emit.c
++++ b/src/intel/compiler/elk/elk_eu_emit.c
+@@ -2705,9 +2705,12 @@
+    if (devinfo->ver < 6)
+       return;
+ 
+-   for (offset = start_offset; offset < p->next_insn_offset; offset += 16) {
++   for (offset = start_offset; offset < p->next_insn_offset;
++        offset = next_offset(p, store, offset)) {
+       elk_inst *insn = store + offset;
+-      assert(elk_inst_cmpt_control(devinfo, insn) == 0);
++      /* Large HSW kernels compact the intervening ALU instructions first. */
++      if (elk_inst_cmpt_control(devinfo, insn))
++         continue;
+ 
+       switch (elk_inst_opcode(p->isa, insn)) {
+       case ELK_OPCODE_BREAK: {
+--- a/src/intel/compiler/elk/elk_eu_compact.c
++++ b/src/intel/compiler/elk/elk_eu_compact.c
+@@ -1595,7 +1595,17 @@
+       elk_inst inst = precompact(p->isa, *src);
+       elk_inst saved = inst;
+ 
+-      if (try_compact_instruction(&c, dst, &inst)) {
++      /* Keep branches and loop landing pads full size for the HSW late
++       * fixup. Other instructions can still reduce the distance.
++       */
++      const enum elk_opcode op = elk_inst_opcode(p->isa, src);
++      const bool late = devinfo->platform == INTEL_PLATFORM_HSW &&
++         num_compacted_counts >= 16384 &&
++         (op == ELK_OPCODE_ENDIF || op == ELK_OPCODE_WHILE ||
++          op == ELK_OPCODE_ELSE || op == ELK_OPCODE_IF ||
++          op == ELK_OPCODE_HALT || op == ELK_OPCODE_BREAK ||
++          op == ELK_OPCODE_CONTINUE);
++      if (!late && try_compact_instruction(&c, dst, &inst)) {
+          compacted_count++;
+ 
+          if (INTEL_DEBUG(DEBUG_VS) ||
+--- a/src/intel/compiler/elk/elk_nir.c
++++ b/src/intel/compiler/elk/elk_nir.c
+@@ -759,7 +759,12 @@
+          OPT(nir_opt_loop_unroll);
+       }
+       OPT(nir_opt_remove_phis);
+-      OPT(nir_opt_gcm, false);
++      /* Hoisting across lighting loops on HSW extends live ranges.
++       * The resulting scratch traffic can put BREAK out of reach.
++       */
++      if (devinfo->platform != INTEL_PLATFORM_HSW ||
++          nir->info.stage != MESA_SHADER_FRAGMENT)
++         OPT(nir_opt_gcm, false);
+       OPT(nir_opt_undef);
+       OPT(nir_lower_pack);
+    } while (progress);
+@@ -1905,6 +1910,8 @@
+ 
+    nir_move_options common = nir_move_const_undef | nir_move_load_input |
+                              nir_move_copies | nir_move_load_ssbo;
++   if (devinfo->platform == INTEL_PLATFORM_HSW && nir->info.stage == MESA_SHADER_FRAGMENT)
++      common |= nir_move_load_ubo | nir_move_alu | nir_move_comparisons;
+    OPT(nir_opt_sink, common);
+    OPT(nir_opt_move, common | nir_move_comparisons | nir_move_load_ubo);
+    OPT(nir_opt_dead_cf);

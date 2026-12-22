@@ -1,0 +1,54 @@
+[Unit]
+Description=Command OS Plasma Wayland desktop
+ConditionKernelCommandLine=command.omarchy=1
+ConditionKernelCommandLine=|command.kde=1
+ConditionPathExists=|/run/command-kde-desktop-test
+ConditionPathExists=/dev/tty1
+ConditionFileIsExecutable=/usr/bin/kwin_wayland
+ConditionFileIsExecutable=/usr/bin/plasmashell
+ConditionPathExists=/home/steamos/.config/command-kde/kwinoutputconfig.json
+Wants=systemd-logind.service command-kde-inner.path
+After=systemd-logind.service systemd-user-sessions.service getty-pre.target plymouth-quit-wait.service
+Before=command-omarchy-console.service
+OnFailure=command-omarchy-console.service
+OnSuccess=command-omarchy-console.service
+RequiresMountsFor=/home/steamos
+# A crash (a GPU reset aborts kwin) restarts KDE; after three crashes in two minutes
+# it gives up and OnFailure starts Omarchy instead.
+StartLimitIntervalSec=120
+StartLimitBurst=3
+
+[Service]
+UnsetEnvironment=LD_PRELOAD LD_LIBRARY_PATH STEAM_RUNTIME STEAM_COMPAT_TOOL_PATHS QT_PLUGIN_PATH QT_QPA_PLATFORM QT_QPA_PLATFORM_PLUGIN_PATH QT_IM_MODULE QML_IMPORT_PATH QML2_IMPORT_PATH
+Type=exec
+User=steamos
+PAMName=login
+WorkingDirectory=/home/steamos
+TTYPath=/dev/tty1
+StandardInput=tty
+StandardOutput=journal
+StandardError=journal
+TTYReset=yes
+TTYVHangup=yes
+TTYVTDisallocate=yes
+RuntimeDirectory=command-kde
+RuntimeDirectoryMode=0700
+Environment=XDG_SEAT=seat0 XDG_VTNR=1 XDG_SESSION_TYPE=wayland XDG_SESSION_CLASS=user
+Environment=XDG_SESSION_DESKTOP=KDE XDG_CURRENT_DESKTOP=KDE KDE_SESSION_VERSION=6
+Environment=XDG_MENU_PREFIX=plasma-
+ExecStartPre=-/usr/bin/env HOME=/home/steamos XDG_CONFIG_HOME=/home/steamos/.config/command-kde PULSE_SERVER=unix:/run/user/1000/pulse/native /usr/bin/timeout -k 1 8 /usr/bin/kbuildsycoca6 --noincremental
+Environment=QSG_RHI_BACKEND=opengl KWIN_DRM_DEVICES=/dev/dri/card2 KWIN_DRM_DISABLE_TRIPLE_BUFFERING=1
+ExecStart=/usr/bin/env HOME=/home/steamos XDG_CONFIG_HOME=/home/steamos/.config/command-kde XDG_RUNTIME_DIR=/run/command-kde PIPEWIRE_RUNTIME_DIR=/run/user/1000 PULSE_SERVER=unix:/run/user/1000/pulse/native WAYLAND_DISPLAY=kde02 /usr/local/bin/command-os-graphics -- dbus-run-session -- kwin_wayland --drm --xwayland --socket kde02 --exit-with-session /usr/local/lib/command-os/command-kde-shell
+Restart=on-failure
+RestartSec=3
+# direct: an auto-restart skips the failed state, so OnFailure (Omarchy) fires only once
+# the restart limit is hit. Without it Omarchy started on every crash and the two
+# desktops hung each other up on tty1 (status 129 / HUP).
+RestartMode=direct
+# The document portal leaves its mount in the runtime folder, which kept systemd from
+# removing it, and Omarchy (ConditionPathExists=!/run/command-kde) never started.
+ExecStopPost=+/bin/sh -c 'mountpoint -q /run/command-kde/doc && umount -l /run/command-kde/doc; if [ -d /run/command-kde ]; then find /run/command-kde -depth -type d -empty -delete; fi; true'
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target

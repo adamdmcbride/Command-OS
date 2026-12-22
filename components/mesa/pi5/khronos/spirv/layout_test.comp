@@ -1,0 +1,10 @@
+#version 450
+// Sparse descriptor sets and a fixed-size descriptor array.
+layout(local_size_x=16) in;
+layout(set=0,binding=3,std140) uniform Input { uvec4 bias; } params[2];
+layout(set=2,binding=1,std430) buffer Result { uint values[]; } result;
+layout(push_constant) uniform Select { uint mask; } pick;
+void main() {
+    uint x = gl_GlobalInvocationID.x;
+    result.values[x] = (params[0].bias.x + x) ^ params[1].bias.y ^ pick.mask;
+}

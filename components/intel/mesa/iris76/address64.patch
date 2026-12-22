@@ -1,0 +1,441 @@
+diff --git a/src/intel/vulkan_hasvk/anv_batch_chain.c b/src/intel/vulkan_hasvk/anv_batch_chain.c
+index 07f21d5..31f93c2 100644
+--- a/src/intel/vulkan_hasvk/anv_batch_chain.c
++++ b/src/intel/vulkan_hasvk/anv_batch_chain.c
+@@ -22,6 +22,7 @@
+  */
+ 
+ #include <assert.h>
++#include "anv_hsw_va.h"
+ #include <stdbool.h>
+ #include <string.h>
+ #include <unistd.h>
+@@ -2467,7 +2468,7 @@ anv_queue_submit_locked(struct anv_queue *queue,
+             .bo = mem->bo,
+             .offset = mem->command_offset + b->memoryOffset,
+          };
+-         buf->vk.device_address = (1ull << 32) + buf->address.offset;
++         buf->vk.device_address = anv_hsw_va_base() + buf->address.offset;
+       }
+    }
+ 
+diff --git a/src/intel/vulkan_hasvk/anv_cmd_buffer.c b/src/intel/vulkan_hasvk/anv_cmd_buffer.c
+index 48f0103..5ba3074 100644
+--- a/src/intel/vulkan_hasvk/anv_cmd_buffer.c
++++ b/src/intel/vulkan_hasvk/anv_cmd_buffer.c
+@@ -22,6 +22,7 @@
+  */
+ 
+ #include <assert.h>
++#include "anv_hsw_va.h"
+ #include <stdbool.h>
+ #include <string.h>
+ #include <unistd.h>
+@@ -1484,8 +1485,8 @@ VkResult
+ hsw_heap_read(struct vk_device *device, VkDeviceAddress address, void *out, size_t len)
+ {
+    struct anv_device *dev = container_of(device, struct anv_device, vk);
+-   const uint64_t start = (uint32_t)address;
+-   if ((address >> 32) != 1 || start < 65536 || !dev->command_arena ||
++   const uint64_t start = address - anv_hsw_va_base();
++   if (address < anv_hsw_va_base() || start < 65536 || !dev->command_arena ||
+        !dev->info->has_llc || start > dev->command_arena->size ||
+        len > dev->command_arena->size - start)
+       return VK_ERROR_MEMORY_MAP_FAILED;
+diff --git a/src/intel/vulkan_hasvk/anv_command_nir.cpp b/src/intel/vulkan_hasvk/anv_command_nir.cpp
+index 3d44b27..49b2872 100644
+--- a/src/intel/vulkan_hasvk/anv_command_nir.cpp
++++ b/src/intel/vulkan_hasvk/anv_command_nir.cpp
+@@ -1,6 +1,29 @@
+ #include "nir/nir_builder.h"
+ #include "util/u_debug.h"
+ #include "anv_hsw_regions.h"
++#include "anv_hsw_va_nir.hpp"
++
++extern "C" uint64_t
++anv_hsw_va_base(void)
++{
++   static const bool wide = debug_get_bool_option("HASVK_HSW_VA64", false);
++   return wide ? hsw::wide_base : hsw::legacy_base;
++}
++
++// Allocation and shader lowering must see the same process setting.
++extern "C" long
++anv_hsw_va_budget_mib(void)
++{
++   static const long mib = debug_get_num_option("HASVK_HSW_ARENA_MIB", 0);
++   return mib;
++}
++
++extern "C" int
++anv_hsw_va_single_surface(void)
++{
++   const long mib = anv_hsw_va_budget_mib();
++   return anv_hsw_va_base() == hsw::wide_base && mib >= 64 && mib <= 1024;
++}
+ 
+ #if defined(__linux__) && !defined(__ANDROID__)
+ #include "anv_hsw_pager.hpp"
+@@ -104,21 +127,25 @@ anv_hsw_region_view(uint8_t plane, uint64_t range, uint64_t *offset,
+    return true;
+ }
+ 
+-// Only direct, naturally strided runtime arrays at offset zero. Never
++// Only direct, naturally strided runtime arrays. Never
+ // discard another index, a byte displacement, or a descriptor reindex.
+ extern "C" unsigned
+ anv_hsw_region_stride(nir_deref_instr *d, nir_intrinsic_instr *resource)
+ {
+-   if (d->deref_type != nir_deref_type_array || d->arr.index.ssa->bit_size != 32 ||
++   if (d->deref_type != nir_deref_type_array || (d->arr.index.ssa->bit_size != 32 &&
++       (d->arr.index.ssa->bit_size != 64 || anv_hsw_va_base() == hsw::legacy_base)) ||
+        !glsl_type_is_vector_or_scalar(d->type) || glsl_get_bit_size(d->type) != 32)
+       return 0;
+    auto *field = nir_deref_instr_parent(d);
+    if (!field || field->deref_type != nir_deref_type_struct ||
+-       field->strct.index != 0 || !glsl_type_is_unsized_array(field->type))
++       !glsl_type_is_unsized_array(field->type))
+       return 0;
+    auto *root = nir_deref_instr_parent(field);
+-   if (!root || root->deref_type != nir_deref_type_cast ||
+-       glsl_get_struct_field_offset(root->type, 0) != 0)
++   if (!root || root->deref_type != nir_deref_type_cast)
++      return 0;
++   const int header = glsl_get_struct_field_offset(root->type, field->strct.index);
++   if (header < 0 || (anv_hsw_va_base() == hsw::legacy_base &&
++                      (field->strct.index || header)))
+       return 0;
+    auto *load = nir_src_as_intrinsic(root->parent);
+    if (!load || load->intrinsic != nir_intrinsic_load_vulkan_descriptor ||
+@@ -126,7 +153,7 @@ anv_hsw_region_stride(nir_deref_instr *d, nir_intrinsic_instr *resource)
+        nir_src_as_uint(resource->src[0]) != 0)
+       return 0;
+    const unsigned stride = nir_deref_instr_array_stride(d);
+-   if (stride < 4 * glsl_get_vector_elements(d->type))
++   if (!stride || unsigned(header) % stride || stride < 4 * glsl_get_vector_elements(d->type))
+       return 0;
+    return stride == 4 || stride == 8 || stride == 16 ? stride : 0;
+ }
+@@ -137,6 +164,17 @@ anv_hsw_region_address(nir_builder *b, nir_deref_instr *d, unsigned stride,
+ {
+    nir_def *index = d->arr.index.ssa;
+    const unsigned scale = util_logbase2(stride);
++   if (anv_hsw_va_base() != hsw::legacy_base) {
++      static_assert(HSW_REGIONS == 16);
++      auto *field = nir_deref_instr_parent(d);
++      auto *root = nir_deref_instr_parent(field);
++      const uint32_t header = glsl_get_struct_field_offset(root->type, field->strct.index);
++      hsw::VaBuilder op{b};
++      auto *lo = index->bit_size == 64 ? nir_unpack_64_2x32_split_x(b, index) : index;
++      auto *hi = index->bit_size == 64 ? nir_unpack_64_2x32_split_y(b, index) : op.word(0);
++      const auto addr = hsw::storage(op, lo, hi, scale, header, bits);
++      return nir_vec2(b, nir_iadd_imm(b, addr.slot, base), addr.offset);
++   }
+    const unsigned low = bits - scale;
+    // Select the region BEFORE scaling the element index to bytes. A byte
+    // shift in a 32-bit register would discard the top two bits at 16 GiB.
+@@ -236,7 +274,8 @@ nir_def *lower_address(nir_builder *b, nir_instr *instr, void *data)
+    nir_def *address = op->src[store ? 1 : 0].ssa;
+    nir_def *low = nir_unpack_64_2x32_split_x(b, address);
+    nir_def *tag = nir_unpack_64_2x32_split_y(b, address);
+-   low = nir_bcsel(b, nir_ieq_imm(b, tag, 1), low, nir_imm_int(b,-1));
++   hsw::VaBuilder va{b};
++   low = hsw::arena_offset(va, low, tag, anv_hsw_va_base());
+    const auto access = nir_intrinsic_has_access(op) ? nir_intrinsic_access(op) : gl_access_qualifier(0);
+    auto emit = [&](unsigned view, nir_def *offset) -> nir_def * {
+       nir_def *slot = nir_imm_int(b, state.slot + view);
+@@ -268,6 +307,13 @@ nir_def *lower_address(nir_builder *b, nir_instr *instr, void *data)
+ 
+       return result;
+    };
++   // genX_cmd_buffer binds up to a full GiB from offset zero in view 0.
++   // Remove the duplicate sends and branch for every global access when
++   // that view covers the entire arena. Keep the high-word check above.
++   if (anv_hsw_va_single_surface()) {
++      auto *result = emit(0, low);
++      return store ? NIR_LOWER_INSTR_PROGRESS_REPLACE : result;
++   }
+    constexpr unsigned split = (1u << 30) - 65536;
+    auto *branch = nir_push_if(b, nir_ult_imm(b, low, split));
+    auto *first = emit(0, low);
+diff --git a/src/intel/vulkan_hasvk/anv_descriptor_set.c b/src/intel/vulkan_hasvk/anv_descriptor_set.c
+index 7709119..affec2b 100644
+--- a/src/intel/vulkan_hasvk/anv_descriptor_set.c
++++ b/src/intel/vulkan_hasvk/anv_descriptor_set.c
+@@ -22,6 +22,7 @@
+  */
+ 
+ #include <assert.h>
++#include "anv_hsw_va.h"
+ #include <stdbool.h>
+ #include <string.h>
+ #include <unistd.h>
+@@ -1403,7 +1404,7 @@ anv_command_write_address(const struct anv_device *device, void *desc_map,
+ {
+    const bool arena = device->command_arena && addr.bo == device->command_arena;
+    const struct anv_address_range_descriptor desc = {
+-      .address = arena ? (1ull << 32) + addr.offset : 0,
++      .address = arena ? anv_hsw_va_base() + addr.offset : 0,
+       .range = (uint32_t)MIN2(range, UINT32_MAX),
+    };
+    memcpy((char *)desc_map + ANV_COMMAND_IMAGE_ADDRESS_OFFSET, &desc, sizeof(desc));
+@@ -1447,7 +1448,7 @@ static uint64_t
+ anv_command_arena_address(const struct anv_device *device, struct anv_address addr)
+ {
+    return device->command_arena && addr.bo == device->command_arena ?
+-          (1ull << 32) + addr.offset : 0;
++          anv_hsw_va_base() + addr.offset : 0;
+ }
+ 
+ static void
+@@ -1798,7 +1799,7 @@ anv_descriptor_set_write_buffer(struct anv_device *device,
+       const bool arena = device->command_arena &&
+                          bind_addr.bo == device->command_arena;
+       struct anv_address_range_descriptor desc_data = {
+-         .address = arena ? (1ull << 32) + bind_addr.offset :
++         .address = arena ? anv_hsw_va_base() + bind_addr.offset :
+                     device->info->verx10 == 75 ? 0 :
+                     anv_address_physical(device->info, bind_addr),
+          .range = bind_range,
+diff --git a/src/intel/vulkan_hasvk/anv_device.c b/src/intel/vulkan_hasvk/anv_device.c
+index 0f789f2..a6fc44e 100644
+--- a/src/intel/vulkan_hasvk/anv_device.c
++++ b/src/intel/vulkan_hasvk/anv_device.c
+@@ -22,6 +22,7 @@
+  */
+ 
+ #include <assert.h>
++#include "anv_hsw_va.h"
+ #include <inttypes.h>
+ #include <stdbool.h>
+ #include <string.h>
+@@ -1964,6 +1965,12 @@ anv_physical_device_init_uuids(struct anv_physical_device *device)
+    _mesa_blake3_update(&blake3_ctx, &device->has_bindless_samplers,
+                      sizeof(device->has_bindless_samplers));
+    if (device->info.platform == INTEL_PLATFORM_HSW) {
++      const uint64_t va_base = anv_hsw_va_base();
++      if (va_base != (1ull << 32)) {
++         const int single_surface = anv_hsw_va_single_surface();
++         _mesa_blake3_update(&blake3_ctx, &va_base, sizeof(va_base));
++         _mesa_blake3_update(&blake3_ctx, &single_surface, sizeof(single_surface));
++      }
+       const unsigned region_bits = anv_hsw_region_bits();
+       if (region_bits)
+          _mesa_blake3_update(&blake3_ctx, &region_bits, sizeof(region_bits));
+@@ -3303,7 +3310,7 @@ VkResult anv_CreateDevice(
+       uint64_t heap_size = physical_device->memory.heaps[0].size;
+       /* i915 binds the entire arena alongside images on every BDA draw.
+        * Permit a per-process budget. Keep the existing default unchanged. */
+-      const long arena_mib = debug_get_num_option("HASVK_HSW_ARENA_MIB", 0);
++      const long arena_mib = anv_hsw_va_budget_mib();
+       if (arena_mib >= 64 && (uint64_t)arena_mib <= (heap_size >> 20))
+          heap_size = (uint64_t)arena_mib << 20;
+       result = anv_device_alloc_bo(device, "command-arena", heap_size,
+@@ -3337,7 +3344,7 @@ VkResult anv_CreateDevice(
+             goto fail_binding_table_pool;
+          }
+          device->command_view->address = (struct anv_address){ .bo = device->command_arena };
+-         device->command_view->vk.device_address = 1ull << 32;
++         device->command_view->vk.device_address = anv_hsw_va_base();
+       }
+    }
+ 
+@@ -3869,14 +3876,14 @@ VkResult anv_AllocateMemory(
+       }
+       if (client_address &&
+           (!(vk_flags & VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_CAPTURE_REPLAY_BIT) ||
+-           (client_address >> 32) != 1 || (client_address & 65535) ||
+-           (uint32_t)client_address > capacity - aligned_alloc_size)) {
++           client_address < anv_hsw_va_base() + 65536 || (client_address & 65535) ||
++           client_address - anv_hsw_va_base() > capacity - aligned_alloc_size)) {
+          result = VK_ERROR_INVALID_OPAQUE_CAPTURE_ADDRESS;
+          goto fail;
+       }
+       pthread_mutex_lock(&device->mutex);
+       if (client_address) {
+-         uint64_t requested = (uint32_t)client_address + 65536ull;
++         uint64_t requested = client_address - anv_hsw_va_base() + 65536ull;
+          if (util_vma_heap_alloc_addr(&device->command_heap, requested, aligned_alloc_size))
+             pos = requested;
+       } else {
+@@ -4429,7 +4436,7 @@ anv_bind_buffer_memory(const VkBindBufferMemoryInfo *pBindInfo)
+        */
+       struct anv_device *device = (struct anv_device *)buffer->vk.base.device;
+       if (device->command_arena && mem->bo == device->command_arena)
+-         buffer->vk.device_address = (1ull << 32) + buffer->address.offset;
++         buffer->vk.device_address = anv_hsw_va_base() + buffer->address.offset;
+    } else {
+       buffer->address = ANV_NULL_ADDRESS;
+    }
+@@ -4661,7 +4668,7 @@ VkDeviceAddress anv_GetBufferDeviceAddress(
+ 
+    assert(!anv_address_is_null(buffer->address));
+    if (anv_device->command_arena && buffer->address.bo == anv_device->command_arena)
+-      return (1ull << 32) + buffer->address.offset;
++      return anv_hsw_va_base() + buffer->address.offset;
+    assert(anv_bo_is_pinned(buffer->address.bo));
+ 
+    return anv_address_physical(anv_device->info, buffer->address);
+@@ -4682,7 +4689,7 @@ uint64_t anv_GetDeviceMemoryOpaqueCaptureAddress(
+    ANV_FROM_HANDLE(anv_device_memory, memory, pInfo->memory);
+ 
+    if (memory->command_size)
+-      return (1ull << 32) + memory->command_offset;
++      return anv_hsw_va_base() + memory->command_offset;
+ 
+    assert(anv_bo_is_pinned(memory->bo));
+    assert(memory->bo->has_client_visible_address);
+diff --git a/src/intel/vulkan_hasvk/anv_hsw_address.hpp b/src/intel/vulkan_hasvk/anv_hsw_address.hpp
+index 262eede..1ec0210 100644
+--- a/src/intel/vulkan_hasvk/anv_hsw_address.hpp
++++ b/src/intel/vulkan_hasvk/anv_hsw_address.hpp
+@@ -2,6 +2,7 @@
+ /* Address commands share the ordinary HasVK binding, BLORP and draw paths.
+  * The immutable buffer view is device-owned: binding state outlives the call.
+  * The low 64 KiB of the backing BO are reserved for atomic emulation. */
++#include "anv_hsw_va.h"
+ struct hsw_arena_range {
+    VkBuffer buffer = VK_NULL_HANDLE;
+    VkDeviceSize offset = 0, size = 0;
+@@ -15,8 +16,8 @@ struct hsw_arena_range {
+          valid = true;
+          return;
+       }
+-      if (view && (range.address >> 32) == 1) {
+-         offset = uint32_t(range.address);
++      if (view && range.address >= anv_hsw_va_base()) {
++         offset = range.address - anv_hsw_va_base();
+          if (offset >= 65536 && offset <= view->size) {
+             size = range.size == VK_WHOLE_SIZE ? view->size - offset : range.size;
+             if (size <= view->size - offset) {
+diff --git a/src/intel/vulkan_hasvk/anv_hsw_rt_query.cpp b/src/intel/vulkan_hasvk/anv_hsw_rt_query.cpp
+index deb47bd..3678b60 100644
+--- a/src/intel/vulkan_hasvk/anv_hsw_rt_query.cpp
++++ b/src/intel/vulkan_hasvk/anv_hsw_rt_query.cpp
+@@ -28,6 +28,7 @@
+ #include "bvh/hasvk_bvh.h"
+ 
+ #include "anv_hsw_rt_nir.h"
++#include "anv_hsw_va_nir.hpp"
+ 
+ /* Builds the ray traversal loop and returns whether traversal is incomplete, similar to
+  * rayQueryProceedEXT. Traversal will only be considered incomplete, if one of the specified
+@@ -483,8 +484,10 @@ hrt_build_triangle_case(nir_builder *b, const struct hrt_ray_traversal_args *arg
+                nir_inot(b, nir_test_mask(b, instance, HASVK_INSTANCE_DISABLE_OMM)));
+             nir_push_if(b, mapped);
+             nir_def *addr = nir_iadd(b, node_addr, nir_u2u64(b, delta));
+-            nir_def *ref = nir_ior(b, nir_imm_int64(b, 1ull << 32),
+-               nir_u2u64(b, nir_iand_imm(b, delta, ~1u)));
++            hsw::VaBuilder va{b};
++            nir_def *lo = nir_iand_imm(b, delta, ~1u);
++            nir_def *ref = nir_pack_64_2x32_split(b, lo,
++               hsw::leaf_hi(va, lo, anv_hsw_va_base()));
+             addr = nir_bcsel(b, nir_test_mask(b, delta, 1), ref, addr);
+             nir_def *state = hsw_opacity_value(b, addr, intersection.barycentrics);
+             nir_def *force_two = nir_ior(b, nir_test_mask(b, instance, HASVK_INSTANCE_FORCE_TWO),
+diff --git a/src/intel/vulkan_hasvk/anv_hsw_va.h b/src/intel/vulkan_hasvk/anv_hsw_va.h
+new file mode 100644
+index 0000000..a296a4e
+--- /dev/null
++++ b/src/intel/vulkan_hasvk/anv_hsw_va.h
+@@ -0,0 +1,52 @@
++/* SPDX-License-Identifier: MIT */
++#pragma once
++#include <stdint.h>
++#ifdef __cplusplus
++extern "C" {
++#endif
++uint64_t anv_hsw_va_base(void);
++long anv_hsw_va_budget_mib(void);
++int anv_hsw_va_single_surface(void);
++#ifdef __cplusplus
++}
++
++namespace hsw {
++// The physical BO remains smaller than 4 GiB. Put a 32-bit rollover
++// 16 MiB into its virtual interval so small allocations can exercise it.
++constexpr uint64_t legacy_base = UINT64_C(1) << 32;
++constexpr uint64_t wide_base = UINT64_C(0x00001234ff000000);
++
++// Share the exact limb arithmetic between the compiler and CPU checks.
++// W is either a 32-bit unsigned word or a 32-bit NIR scalar.
++template<class Ops, class W>
++W arena_offset(Ops &op, W lo, W hi, uint64_t base) {
++   const W first = op.word(uint32_t(base));
++   const W expected = op.add(op.word(uint32_t(base >> 32)), op.carry(lo, first));
++   return op.select_eq(hi, expected, op.sub(lo, first), op.word(UINT32_MAX));
++}
++
++// The compact micromap leaf stores just the low 32 bits. Recover the
++// missing upper word from the unique interval containing those low bits.
++template<class Ops, class W>
++W leaf_hi(Ops &op, W lo, uint64_t base) {
++   return op.add(op.word(uint32_t(base >> 32)), op.carry(lo, op.word(uint32_t(base))));
++}
++
++template<class W> struct Surface { W slot, offset; };
++
++// Keep the full product and header displacement until the surface is
++// known. Power-of-two stride and aligned prefix prohibit split elements.
++// Sixteen 1 GiB surfaces hold at most 2^32 four-byte elements. A nonzero
++// index high limb must select null even when the product would wrap.
++template<class Ops, class W>
++Surface<W> storage(Ops &op, W lo, W hi, unsigned scale, uint32_t prefix,
++                   unsigned bits) {
++   const W product = op.shl(lo, scale);
++   const W bytes = op.add(product, op.word(prefix));
++   const W upper = op.add(op.shr(lo, 32 - scale), op.carry(bytes, product));
++   const W surface = op.combine(op.shl(upper, 32 - bits), op.shr(bytes, bits));
++   const W valid = op.select_eq(hi, op.word(0), op.min16(surface), op.word(16));
++   return {valid, op.mask(bytes, (UINT32_C(1) << bits) - 1)};
++}
++} // namespace hsw
++#endif
+diff --git a/src/intel/vulkan_hasvk/anv_hsw_va_nir.hpp b/src/intel/vulkan_hasvk/anv_hsw_va_nir.hpp
+new file mode 100644
+index 0000000..b8b6839
+--- /dev/null
++++ b/src/intel/vulkan_hasvk/anv_hsw_va_nir.hpp
+@@ -0,0 +1,21 @@
++// SPDX-License-Identifier: MIT
++#pragma once
++#include "anv_hsw_va.h"
++#include "nir/nir_builder.h"
++
++namespace hsw {
++struct VaBuilder {
++   nir_builder *b;
++   using W = nir_def *;
++   W word(uint32_t v) { return nir_imm_int(b, int32_t(v)); }
++   W add(W a, W c) { return nir_iadd(b, a, c); }
++   W sub(W a, W c) { return nir_isub(b, a, c); }
++   W carry(W a, W c) { return nir_b2i32(b, nir_ult(b, a, c)); }
++   W select_eq(W a, W c, W yes, W no) { return nir_bcsel(b, nir_ieq(b, a, c), yes, no); }
++   W shl(W a, unsigned s) { return nir_ishl_imm(b, a, s); }
++   W shr(W a, unsigned s) { return nir_ushr_imm(b, a, s); }
++   W combine(W a, W c) { return nir_ior(b, a, c); }
++   W min16(W a) { return nir_umin(b, a, word(16)); }
++   W mask(W a, uint32_t v) { return nir_iand_imm(b, a, v); }
++};
++} // namespace hsw
+diff --git a/src/intel/vulkan_hasvk/genX_cmd_buffer.c b/src/intel/vulkan_hasvk/genX_cmd_buffer.c
+index b991d29..8f9d88a 100644
+--- a/src/intel/vulkan_hasvk/genX_cmd_buffer.c
++++ b/src/intel/vulkan_hasvk/genX_cmd_buffer.c
+@@ -22,6 +22,7 @@
+  */
+ 
+ #include <assert.h>
++#include "anv_hsw_va.h"
+ #include <stdbool.h>
+ 
+ #include "anv_private.h"
+@@ -5288,7 +5289,7 @@ cmd_trace_rays(struct anv_cmd_buffer *cmd_buffer,
+          offsetof(VkTraceRaysIndirectCommand2KHR, width) : 0;
+       struct anv_address addr = {
+          .bo = cmd_buffer->device->command_arena,
+-         .offset = indirect_addr + off - (1ull << 32),
++         .offset = indirect_addr + off - anv_hsw_va_base(),
+       };
+       emit_dispatch_indirect(cmd_buffer, addr, true);
+    }

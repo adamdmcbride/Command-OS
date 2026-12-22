@@ -1,0 +1,11 @@
+cmake_minimum_required(VERSION 3.19)
+project(CommandGameQuiet LANGUAGES CXX)
+include(CTest)
+add_executable(command-game-quiet command-game-quiet.cpp)
+target_compile_features(command-game-quiet PRIVATE cxx_std_20)
+target_compile_options(command-game-quiet PRIVATE -Wall -Wextra)
+if(BUILD_TESTING)
+    add_test(NAME game-quiet COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/tests/run-tests.sh"
+             "$<TARGET_FILE:command-game-quiet>")
+    set_tests_properties(game-quiet PROPERTIES TIMEOUT 120)
+endif()

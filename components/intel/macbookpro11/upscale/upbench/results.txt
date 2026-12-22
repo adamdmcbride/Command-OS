@@ -1,0 +1,48 @@
+== in360.rgba 640 360 1280 720 9 out/a- bilinear:bilinear.spv:lin nearest:bilinear.spv:near pixels:sharp.spv:lin catmull:catmull.spv:lin edge:edge.spv:lin sgsr1:sgsr1.spv:lin easu:easu.spv:near start_mc=55000
+MESA-INTEL: warning: Haswell Vulkan support is incomplete
+device=Intel(R) Iris(R) Graphics 5100 (HSW GT3) in=640x360 out=1280x720
+bilinear median_ms=0.4803 min_ms=0.4760 max_ms=0.9577 reps=9
+nearest median_ms=0.4818 min_ms=0.4782 max_ms=0.6202 reps=9
+pixels median_ms=0.4950 min_ms=0.4728 max_ms=0.5196 reps=9
+catmull median_ms=0.4683 min_ms=0.4460 max_ms=0.5702 reps=9
+edge median_ms=0.4884 min_ms=0.4762 max_ms=0.5112 reps=9
+sgsr1 median_ms=0.7617 min_ms=0.7554 max_ms=0.9560 reps=9
+easu median_ms=1.3898 min_ms=1.3506 max_ms=1.4071 reps=9
+end_mc=78000
+== in360.rgba 640 360 2560 1440 9 out/b- bilinear:bilinear.spv:lin nearest:bilinear.spv:near pixels:sharp.spv:lin catmull:catmull.spv:lin edge:edge.spv:lin sgsr1:sgsr1.spv:lin easu:easu.spv:near start_mc=55000
+MESA-INTEL: warning: Haswell Vulkan support is incomplete
+device=Intel(R) Iris(R) Graphics 5100 (HSW GT3) in=640x360 out=2560x1440
+bilinear median_ms=1.9126 min_ms=1.9026 max_ms=1.9566 reps=9
+nearest median_ms=1.9139 min_ms=1.9074 max_ms=1.9605 reps=9
+pixels median_ms=1.9095 min_ms=1.9030 max_ms=1.9184 reps=9
+catmull median_ms=1.8244 min_ms=1.8155 max_ms=1.8370 reps=9
+edge median_ms=1.9213 min_ms=1.8899 max_ms=1.9510 reps=9
+sgsr1 median_ms=2.7846 min_ms=2.7326 max_ms=2.8283 reps=9
+easu median_ms=5.6097 min_ms=5.5957 max_ms=5.6742 reps=9
+end_mc=83000
+== in720.rgba 1280 720 2560 1440 9 out/c- bilinear:bilinear.spv:lin nearest:bilinear.spv:near pixels:sharp.spv:lin catmull:catmull.spv:lin edge:edge.spv:lin sgsr1:sgsr1.spv:lin easu:easu.spv:near start_mc=55000
+MESA-INTEL: warning: Haswell Vulkan support is incomplete
+device=Intel(R) Iris(R) Graphics 5100 (HSW GT3) in=1280x720 out=2560x1440
+bilinear median_ms=2.0973 min_ms=1.9296 max_ms=2.1387 reps=9
+nearest median_ms=2.1207 min_ms=1.9835 max_ms=2.1541 reps=9
+pixels median_ms=1.9335 min_ms=1.9266 max_ms=1.9682 reps=9
+catmull median_ms=1.8978 min_ms=1.8751 max_ms=1.9342 reps=9
+edge median_ms=2.1001 min_ms=2.0901 max_ms=2.1715 reps=9
+sgsr1 median_ms=3.1825 min_ms=3.0946 max_ms=3.2942 reps=9
+easu median_ms=5.7258 min_ms=5.7079 max_ms=5.9113 reps=9
+end_mc=88000
+== in360.rgba 640 360 640 360 9 out/f- rcas:rcas.spv:near cas:cas.spv:lin bilinear:bilinear.spv:lin start_mc=55000
+MESA-INTEL: warning: Haswell Vulkan support is incomplete
+device=Intel(R) Iris(R) Graphics 5100 (HSW GT3) in=640x360 out=640x360
+rcas median_ms=0.2524 min_ms=0.2512 max_ms=0.2788 reps=9
+cas median_ms=0.2788 min_ms=0.2510 max_ms=0.2822 reps=9
+bilinear median_ms=0.2669 min_ms=0.2427 max_ms=0.2670 reps=9
+end_mc=60000
+== in720.rgba 1280 720 1280 720 9 out/d- rcas:rcas.spv:near cas:cas.spv:lin bilinear:bilinear.spv:lin start_mc=55000
+MESA-INTEL: warning: Haswell Vulkan support is incomplete
+device=Intel(R) Iris(R) Graphics 5100 (HSW GT3) in=1280x720 out=1280x720
+rcas median_ms=0.5861 min_ms=0.5591 max_ms=1.2835 reps=9
+cas median_ms=0.5855 min_ms=0.5555 max_ms=0.6108 reps=9
+bilinear median_ms=0.5698 min_ms=0.5522 max_ms=0.5757 reps=9
+end_mc=67000
+BENCH_DONE

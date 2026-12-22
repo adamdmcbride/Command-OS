@@ -1,0 +1,4 @@
+dEQP-VK.binding_model.descriptor_heap.custom_border_color.basic
+dEQP-VK.binding_model.descriptor_heap.custom_border_color.max_register_scatter_reregister
+dEQP-VK.binding_model.descriptor_heap.custom_border_color.register_unregister_twice
+dEQP-VK.binding_model.descriptor_heap.custom_border_color.unregister_before_register

@@ -1,0 +1,9 @@
+// The desktop account may freeze and thaw these system units while a game runs, nothing else.
+polkit.addRule(function(action, subject) {
+    if (action.id == "org.freedesktop.systemd1.manage-units" && subject.user == "steamos" &&
+        (action.lookup("verb") == "freeze" || action.lookup("verb") == "thaw") &&
+        (action.lookup("unit") == "packagekit.service" ||
+         action.lookup("unit") == "command-kde-inner.service")) {
+        return polkit.Result.YES;
+    }
+});

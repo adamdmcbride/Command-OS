@@ -1,0 +1,25 @@
+[Unit]
+Description=Command OS Pi 5 Omarchy desktop
+ConditionKernelCommandLine=command.omarchy=1
+ConditionPathExists=/dev/tty1
+ConditionPathExists=!/run/command-kde
+After=systemd-logind.service systemd-user-sessions.service opt-commandos-omarchy-root.mount command-kde-console.service
+Requires=opt-commandos-omarchy-root.mount
+Conflicts=command-kde-console.service
+
+[Service]
+User=steamos
+PAMName=login
+TTYPath=/dev/tty1
+StandardInput=tty
+StandardOutput=journal
+StandardError=journal
+TTYReset=yes
+TTYVHangup=yes
+TTYVTDisallocate=yes
+Environment=XDG_SEAT=seat0 XDG_VTNR=1 XDG_SESSION_TYPE=wayland XDG_SESSION_CLASS=user
+Environment=XDG_RUNTIME_DIR=/run/user/1000
+WorkingDirectory=/home/steamos
+# Start the host socket before Hyprland sends its display-ready callback.
+ExecStart=/usr/bin/dbus-run-session -- /usr/local/bin/command-os-graphics -- /usr/local/bin/command-os-session run desktop
+TimeoutStopSec=30

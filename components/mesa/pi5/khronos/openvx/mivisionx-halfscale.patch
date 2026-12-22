@@ -1,0 +1,25 @@
+diff --git a/amd_openvx/openvx/ago/ago_haf_gpu_special_filters.cpp b/amd_openvx/openvx/ago/ago_haf_gpu_special_filters.cpp
+--- a/amd_openvx/openvx/ago/ago_haf_gpu_special_filters.cpp
++++ b/amd_openvx/openvx/ago/ago_haf_gpu_special_filters.cpp
+@@ -26,1 +26,4 @@
++#if defined(COMMAND_VX_HALF) && COMMAND_VX_HALF
++#include "halfscale.hpp"
++#endif
+ #if ENABLE_OPENCL
+@@ -1429,3 +1432,16 @@ int HafGpu_ScaleGaussianHalf(AgoNode * node)
++#if defined(COMMAND_VX_HALF) && COMMAND_VX_HALF
++    if (node->attr_border_mode.mode == VX_BORDER_MODE_UNDEFINED) {
++        node->opencl_code = command_vision::halfscale(N, NODE_OPENCL_KERNEL_NAME);
++        node->opencl_type = NODE_OPENCL_TYPE_FULL_KERNEL;
++        node->opencl_param_discard_mask = 0;
++        node->opencl_work_dim = 2;
++        node->opencl_global_work[0] = width;
++        node->opencl_global_work[1] = height;
++        node->opencl_global_work[2] = 0;
++        node->opencl_local_work[0] = node->opencl_local_work[1] = node->opencl_local_work[2] = 0;
++        return VX_SUCCESS;
++    }
++#endif
+ 	// local memory usage
+ 	int LMemSideLR = ((N >> 1) + 3) & ~3;
+ 	int LMemSideTB =  (N >> 1);

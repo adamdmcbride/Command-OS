@@ -1,0 +1,217 @@
+diff --git a/src/intel/vulkan_hasvk/anv_command_check.h b/src/intel/vulkan_hasvk/anv_command_check.h
+index 0b8c7cf..f2687f7 100644
+--- a/src/intel/vulkan_hasvk/anv_command_check.h
++++ b/src/intel/vulkan_hasvk/anv_command_check.h
+@@ -45,6 +45,7 @@ struct anv_command_meta *anv_command_meta_get(struct vk_device *device);
+ void anv_command_save_compute(struct vk_command_buffer *cmd, void *saved);
+ void anv_command_restore_compute(struct vk_command_buffer *cmd, const void *saved);
+ void anv_command_track_tmp_mem(struct vk_command_buffer *cmd, VkDeviceMemory mem);
++bool anv_command_lower_stencil(nir_shader *shader, unsigned offset);
+ bool anv_command_lower_fsr(nir_shader *nir, bool coarse, unsigned push_offset);
+ 
+ /* NULL if every operation the shader uses is supported, otherwise what isn't. */
+diff --git a/src/intel/vulkan_hasvk/anv_command_fsr.cpp b/src/intel/vulkan_hasvk/anv_command_fsr.cpp
+index 64f7d70..b2c8091 100644
+--- a/src/intel/vulkan_hasvk/anv_command_fsr.cpp
++++ b/src/intel/vulkan_hasvk/anv_command_fsr.cpp
+@@ -391,3 +391,50 @@ anv_GetPhysicalDeviceFragmentShadingRatesKHR(VkPhysicalDevice,
+    *pCount = m;
+    return m < n ? VK_INCOMPLETE : VK_SUCCESS;
+ }
++
++/* Haswell has no PS stencil export message. For stencil-only replacement
++ * the fixed function block can update one bit at a time. Keep exactly the
++ * fragments whose computed bit agrees with the current reference. */
++extern "C" bool
++anv_command_lower_stencil(nir_shader *shader, unsigned offset)
++{
++   if (shader->info.outputs_written != BITFIELD64_BIT(FRAG_RESULT_STENCIL) ||
++       shader->info.writes_memory || shader->info.fs.early_fragment_tests)
++      return false;
++   nir_function_impl *impl = nir_shader_get_entrypoint(shader);
++   nir_intrinsic_instr *store = nullptr;
++   nir_variable *var = nullptr;
++   nir_foreach_block(block, impl) {
++      nir_foreach_instr(instr, block) {
++         if (instr->type != nir_instr_type_intrinsic)
++            continue;
++         nir_intrinsic_instr *in = nir_instr_as_intrinsic(instr);
++         if (in->intrinsic != nir_intrinsic_store_deref)
++            continue;
++         auto *deref = nir_src_as_deref(in->src[0]);
++         if (!nir_deref_mode_is(deref, nir_var_shader_out))
++            continue;
++         var = nir_deref_instr_get_variable(deref);
++         if (store || !var || var->data.location != FRAG_RESULT_STENCIL ||
++             block != nir_impl_last_block(impl))
++            return false;
++         store = in;
++      }
++   }
++   if (!store)
++      return false;
++   nir_builder b = nir_builder_at(nir_before_instr(&store->instr));
++   auto *control = nir_load_push_constant(&b, 1, 32, nir_imm_int(&b, 0),
++                                           .base = offset, .range = 4);
++   auto *mask = nir_iand_imm(&b, control, 255);
++   auto *ref = nir_ushr_imm(&b, control, 8);
++   auto *value = nir_u2u32(&b, store->src[1].ssa);
++   nir_demote_if(&b, nir_ine(&b, nir_iand(&b, value, mask), ref));
++   nir_instr_remove(&store->instr);
++   nir_progress(true, impl, nir_metadata_none);
++   nir_remove_dead_derefs(shader);
++   exec_node_remove(&var->node);
++   shader->info.outputs_written = 0;
++   shader->info.fs.uses_discard = true;
++   return true;
++}
+diff --git a/src/intel/vulkan_hasvk/anv_device.c b/src/intel/vulkan_hasvk/anv_device.c
+index 6008cea..510947e 100644
+--- a/src/intel/vulkan_hasvk/anv_device.c
++++ b/src/intel/vulkan_hasvk/anv_device.c
+@@ -243,6 +243,8 @@ get_device_extensions(const struct anv_physical_device *device,
+       .KHR_ray_tracing_pipeline              = hsw_rt_pipeline,
+       .EXT_opacity_micromap = hsw_rt_pipeline && debug_get_bool_option("HASVK_OPACITY_MAPS", false),
+       .KHR_device_address_commands = hsw_rt_pipeline && debug_get_bool_option("HASVK_ADDRESS_COMMANDS", false),
++      .EXT_shader_stencil_export = device->info.platform == INTEL_PLATFORM_HSW &&
++                                   debug_get_bool_option("HASVK_STENCIL_SPLIT", false),
+       .EXT_descriptor_heap = hsw_rt_pipeline && debug_get_bool_option("HASVK_ADDRESS_COMMANDS", false) &&
+                              debug_get_bool_option("HASVK_HOST_HEAPS", false),
+       .KHR_opacity_micromap = hsw_rt_pipeline && debug_get_bool_option("HASVK_ADDRESS_COMMANDS", false) &&
+diff --git a/src/intel/vulkan_hasvk/anv_pipeline.c b/src/intel/vulkan_hasvk/anv_pipeline.c
+index c68b010..4d26435 100644
+--- a/src/intel/vulkan_hasvk/anv_pipeline.c
++++ b/src/intel/vulkan_hasvk/anv_pipeline.c
+@@ -557,6 +557,7 @@ populate_cs_prog_key(const struct anv_device *device,
+ }
+ 
+ struct anv_pipeline_stage {
++   bool hsw_stencil;
+    mesa_shader_stage stage;
+ 
+    VkPipelineCreateFlags2KHR pipeline_flags;
+@@ -870,6 +871,14 @@ anv_pipeline_lower_nir(struct anv_pipeline *pipeline,
+    if (nir->info.stage == MESA_SHADER_FRAGMENT &&
+        pipeline->type == ANV_PIPELINE_GRAPHICS &&
+        pipeline->device->info->platform == INTEL_PLATFORM_HSW) {
++      if (pdevice->vk.supported_extensions.EXT_shader_stencil_export)
++         nir_shader_gather_info(nir, nir_shader_get_entrypoint(nir));
++      if (nir->info.outputs_written & BITFIELD64_BIT(FRAG_RESULT_STENCIL)) {
++         if (!pdevice->vk.supported_extensions.EXT_shader_stencil_export ||
++             !anv_command_lower_stencil(nir, offsetof(struct anv_push_constants, hsw_stencil)))
++            return vk_error(pipeline->device, VK_ERROR_FEATURE_NOT_PRESENT);
++         stage->hsw_stencil = true;
++      }
+       const bool coarse = anv_pipeline_to_graphics(pipeline)->fsr_enabled &&
+                           anv_command_fs_coarse_eligible(nir);
+       NIR_PASS(_, nir, anv_command_lower_fsr, coarse,
+@@ -1380,6 +1389,10 @@ anv_pipeline_compile_fs(const struct elk_compiler *compiler,
+       prev_stage->prog_data.vue.vue_map.slots_valid;
+ 
+    fs_stage->code = elk_compile_fs(compiler, &params);
++   /* Mark the cached binary after code generation. Haswell never emits
++    * a hardware stencil export. */
++   if (fs_stage->hsw_stencil)
++      fs_stage->prog_data.fs.computed_stencil = true;
+    if (fs_stage->code == NULL)
+       mesa_loge("hasvk: fs compile failed: %s",
+                 params.base.error_str ? params.base.error_str : "(no message)");
+diff --git a/src/intel/vulkan_hasvk/anv_private.h b/src/intel/vulkan_hasvk/anv_private.h
+index b7654fc..9678109 100644
+--- a/src/intel/vulkan_hasvk/anv_private.h
++++ b/src/intel/vulkan_hasvk/anv_private.h
+@@ -2360,6 +2360,7 @@ struct anv_push_constants {
+    /** Fragment shading rate of the draw (anv_command_fsr.cpp): bit 0 width
+     *  2, bit 1 height 2. */
+    uint32_t fsr_rate;
++   uint32_t hsw_stencil;
+ };
+ 
+ struct anv_surface_state {
+diff --git a/src/intel/vulkan_hasvk/genX_cmd_buffer.c b/src/intel/vulkan_hasvk/genX_cmd_buffer.c
+index fb589cc..f7a7407 100644
+--- a/src/intel/vulkan_hasvk/genX_cmd_buffer.c
++++ b/src/intel/vulkan_hasvk/genX_cmd_buffer.c
+@@ -3891,6 +3891,14 @@ cmd_buffer_emit_vertex_constants_and_flush(struct anv_cmd_buffer *cmd_buffer,
+       genX(cmd_buffer_apply_pipe_flushes)(cmd_buffer);
+ }
+ 
++static bool
++hsw_stencil_face_supported(const struct vk_stencil_test_face_state *face)
++{
++   return (face->op.compare == VK_COMPARE_OP_ALWAYS &&
++           (face->op.pass == VK_STENCIL_OP_REPLACE || face->op.pass == VK_STENCIL_OP_KEEP)) ||
++          (face->op.compare == VK_COMPARE_OP_NEVER && face->op.fail == VK_STENCIL_OP_KEEP);
++}
++
+ void genX(CmdDraw)(
+     VkCommandBuffer                             commandBuffer,
+     uint32_t                                    vertexCount,
+@@ -3926,19 +3934,56 @@ void genX(CmdDraw)(
+    cmd_buffer_emit_vertex_constants_and_flush(cmd_buffer, vs_prog_data,
+                                               firstVertex, firstInstance, 0,
+                                               false /* force_flush */);
++   /* This mode is opt-in and valid only for stencil-only direct draws.
++    * Sampling stencil on Haswell uses a separate shadow, held constant
++    * for the render pass. Never repeat depth writes or color blending. */
++   const struct elk_fs_prog_data *fs = get_fs_prog_data(pipeline);
++   bool split = fs && fs->computed_stencil && cmd_buffer->device->info->verx10 == 75;
++   struct vk_dynamic_graphics_state *dyn = &cmd_buffer->vk.dynamic_graphics_state;
++   const struct vk_depth_stencil_state saved = dyn->ds;
++   struct anv_push_constants *push = &cmd_buffer->state.gfx.base.push_constants;
++   if (split && (!saved.stencil.test_enable || saved.depth.test_enable ||
++                 cmd_buffer->state.gfx.color_att_count ||
++                 cmd_buffer->state.xfb_enabled ||
++                 !hsw_stencil_face_supported(&saved.stencil.front) ||
++                 !hsw_stencil_face_supported(&saved.stencil.back))) {
++      anv_batch_set_error(&cmd_buffer->batch, VK_ERROR_FEATURE_NOT_PRESENT);
++      return;
++   }
++   for (unsigned pass = 0; pass < (split ? 16 : 1); ++pass) {
++      if (split) {
++         uint32_t mask = 1u << (pass >> 1);
++         uint32_t reference = (pass & 1) ? mask : 0;
++         dyn->ds.stencil.front.write_mask = saved.stencil.front.write_mask & mask;
++         dyn->ds.stencil.back.write_mask = saved.stencil.back.write_mask & mask;
++         dyn->ds.stencil.front.reference = reference;
++         dyn->ds.stencil.back.reference = reference;
++         push->hsw_stencil = mask | (reference << 8);
++         BITSET_SET(dyn->dirty, MESA_VK_DYNAMIC_DS_STENCIL_REFERENCE);
++         BITSET_SET(dyn->dirty, MESA_VK_DYNAMIC_DS_STENCIL_WRITE_MASK);
++         cmd_buffer->state.push_constants_dirty |= VK_SHADER_STAGE_FRAGMENT_BIT;
++      }
+ 
+-   genX(cmd_buffer_flush_gfx_state)(cmd_buffer);
++      genX(cmd_buffer_flush_gfx_state)(cmd_buffer);
+ 
+-   anv_batch_emit(&cmd_buffer->batch, GENX(3DPRIMITIVE), prim) {
+-      prim.PredicateEnable          = cmd_buffer->state.conditional_render_enabled;
+-      prim.VertexAccessType         = SEQUENTIAL;
+-      prim.PrimitiveTopologyType    = cmd_buffer->state.gfx.primitive_topology;
+-      prim.VertexCountPerInstance   = vertexCount;
+-      prim.StartVertexLocation      = firstVertex;
+-      prim.InstanceCount            = instanceCount *
+-                                      pipeline->instance_multiplier;
+-      prim.StartInstanceLocation    = firstInstance;
+-      prim.BaseVertexLocation       = 0;
++      anv_batch_emit(&cmd_buffer->batch, GENX(3DPRIMITIVE), prim) {
++         prim.PredicateEnable          = cmd_buffer->state.conditional_render_enabled;
++         prim.VertexAccessType         = SEQUENTIAL;
++         prim.PrimitiveTopologyType    = cmd_buffer->state.gfx.primitive_topology;
++         prim.VertexCountPerInstance   = vertexCount;
++         prim.StartVertexLocation      = firstVertex;
++         prim.InstanceCount            = instanceCount *
++                                         pipeline->instance_multiplier;
++         prim.StartInstanceLocation    = firstInstance;
++         prim.BaseVertexLocation       = 0;
++      }
++   }
++   if (split) {
++      dyn->ds = saved;
++      push->hsw_stencil = 0;
++      BITSET_SET(dyn->dirty, MESA_VK_DYNAMIC_DS_STENCIL_REFERENCE);
++      BITSET_SET(dyn->dirty, MESA_VK_DYNAMIC_DS_STENCIL_WRITE_MASK);
++      cmd_buffer->state.push_constants_dirty |= VK_SHADER_STAGE_FRAGMENT_BIT;
+    }
+ 
+    update_dirty_vbs_for_gfx8_vb_flush(cmd_buffer, SEQUENTIAL);

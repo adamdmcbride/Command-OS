@@ -1,0 +1,19 @@
+in720.rgba 1920x1080 bilinear median_ms=1.1328 min_ms=1.1284 max_ms=1.5467 reps=9 start_mc=55000 end_mc=64000
+in720.rgba 1920x1080 catmull median_ms=1.0813 min_ms=1.0772 max_ms=1.3382 reps=9 start_mc=55000 end_mc=71000
+in720.rgba 1920x1080 edge median_ms=1.2226 min_ms=1.2114 max_ms=1.3309 reps=9 start_mc=55000 end_mc=68000
+in720.rgba 1920x1080 sgsr1 median_ms=1.6450 min_ms=1.6401 max_ms=1.6962 reps=9 start_mc=55000 end_mc=70000
+in720.rgba 1920x1080 easu median_ms=3.2020 min_ms=3.0996 max_ms=3.2884 reps=9 start_mc=55000 end_mc=77000
+in540.rgba 1920x1080 bilinear median_ms=1.1078 min_ms=1.0992 max_ms=1.5912 reps=9 start_mc=55000 end_mc=63000
+in540.rgba 1920x1080 catmull median_ms=1.0776 min_ms=1.0625 max_ms=1.5777 reps=9 start_mc=55000 end_mc=68000
+in540.rgba 1920x1080 edge median_ms=1.1599 min_ms=1.1520 max_ms=1.6390 reps=9 start_mc=55000 end_mc=67000
+in540.rgba 1920x1080 sgsr1 median_ms=1.7063 min_ms=1.6998 max_ms=1.7598 reps=9 start_mc=55000 end_mc=70000
+in540.rgba 1920x1080 easu median_ms=3.5038 min_ms=3.1658 max_ms=3.7053 reps=9 start_mc=55000 end_mc=76000
+in360.rgba 1920x1080 bilinear median_ms=1.0809 min_ms=1.0761 max_ms=1.5636 reps=9 start_mc=55000 end_mc=64000
+in360.rgba 1920x1080 catmull median_ms=1.0560 min_ms=1.0388 max_ms=1.1950 reps=9 start_mc=55000 end_mc=70000
+in360.rgba 1920x1080 edge median_ms=1.0781 min_ms=1.0647 max_ms=1.2253 reps=9 start_mc=55000 end_mc=68000
+in360.rgba 1920x1080 sgsr1 median_ms=1.5282 min_ms=1.5204 max_ms=1.6234 reps=9 start_mc=56000 end_mc=68000
+in360.rgba 1920x1080 easu median_ms=3.1226 min_ms=3.0294 max_ms=3.1962 reps=9 start_mc=55000 end_mc=76000
+in1080.rgba 1920x1080 rcas median_ms=1.3899 min_ms=1.3643 max_ms=1.6408 reps=9 start_mc=55000 end_mc=66000
+in1080.rgba 1920x1080 cas median_ms=1.3810 min_ms=1.3722 max_ms=1.5011 reps=9 start_mc=55000 end_mc=64000
+in1080.rgba 1920x1080 bilinear median_ms=1.3685 min_ms=1.3581 max_ms=1.4686 reps=9 start_mc=55000 end_mc=64000
+BENCH1080_DONE

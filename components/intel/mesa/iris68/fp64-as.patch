@@ -1,0 +1,97 @@
+diff --git a/src/intel/vulkan_hasvk/anv_formats.c b/src/intel/vulkan_hasvk/anv_formats.c
+index 47268fe..15f3efe 100644
+--- a/src/intel/vulkan_hasvk/anv_formats.c
++++ b/src/intel/vulkan_hasvk/anv_formats.c
+@@ -939,7 +939,11 @@ get_buffer_format_features2(const struct intel_device_info *devinfo,
+    VkFormatFeatureFlags2 flags =
+       get_buffer_format_features2_hw(devinfo, vk_format, anv_format);
+    if (devinfo->platform == INTEL_PLATFORM_HSW &&
+-       vk_acceleration_struct_vtx_format_supported(vk_format))
++       (vk_acceleration_struct_vtx_format_supported(vk_format) ||
++        (devinfo->has_64bit_float &&
++         (vk_format == VK_FORMAT_R64G64_SFLOAT ||
++          vk_format == VK_FORMAT_R64G64B64_SFLOAT ||
++          vk_format == VK_FORMAT_R64G64B64A64_SFLOAT))))
+       flags |= VK_FORMAT_FEATURE_2_ACCELERATION_STRUCTURE_VERTEX_BUFFER_BIT_KHR;
+    return flags;
+ }
+diff --git a/src/intel/vulkan_hasvk/anv_hsw_rt_as.cpp b/src/intel/vulkan_hasvk/anv_hsw_rt_as.cpp
+index f1ee37a..c1affb3 100644
+--- a/src/intel/vulkan_hasvk/anv_hsw_rt_as.cpp
++++ b/src/intel/vulkan_hasvk/anv_hsw_rt_as.cpp
+@@ -39,6 +39,10 @@
+ #include "bvh/hasvk_bvh.h"
+ #include "anv_entrypoints.h"
+ 
++static const uint32_t hsw_leaf_spv[] = {
++#include "bvh/hsw_leaf.spv.h"
++};
++
+ static const uint32_t encode_spv[] = {
+ #include "bvh/encode.spv.h"
+ };
+@@ -329,6 +333,8 @@ static const struct vk_acceleration_structure_build_ops hasvk_as_build_ops = {
+    .get_as_size = hasvk_get_as_size,
+    .init_scratch = hasvk_init_scratch,
+    .encode = hasvk_encode,
++   .leaf_spirv_override = hsw_leaf_spv,
++   .leaf_spirv_override_size = sizeof(hsw_leaf_spv),
+ };
+ 
+ static struct vk_acceleration_structure_build_args
+diff --git a/src/intel/vulkan_hasvk/bvh/meson.build b/src/intel/vulkan_hasvk/bvh/meson.build
+index 77c388f..7a83cf6 100644
+--- a/src/intel/vulkan_hasvk/bvh/meson.build
++++ b/src/intel/vulkan_hasvk/bvh/meson.build
+@@ -5,6 +5,7 @@ hasvk_bvh_shaders = [
+   ['encode.comp', 'encode'],
+   ['copy.comp', 'copy'],
+   ['fill.comp', 'fill'],
++  [files('../../../vulkan/runtime/bvh/leaf.comp'), 'hsw_leaf'],
+ ]
+ 
+ hasvk_bvh_include_dir = dir_source_root + '/src/intel/vulkan_hasvk/bvh'
+@@ -19,6 +20,9 @@ foreach s : hasvk_bvh_shaders
+   ]
+   command += glslang_quiet
+   command += vk_glsl_shader_preamble
++  if s[1] == 'hsw_leaf'
++    command += ['-DHASVK_HSW_BVH_FP64=1', '-I' + spirv_include_dir]
++  endif
+ 
+   hasvk_bvh_spv += custom_target(
+     s[1] + '.spv.h',
+diff --git a/src/vulkan/runtime/bvh/vk_bvh_helpers.h b/src/vulkan/runtime/bvh/vk_bvh_helpers.h
+index e710949..f778e71 100644
+--- a/src/vulkan/runtime/bvh/vk_bvh_helpers.h
++++ b/src/vulkan/runtime/bvh/vk_bvh_helpers.h
+@@ -130,6 +130,9 @@ struct triangle_vertices {
+ };
+ 
+ TYPE(float16_t, 2);
++#ifdef HASVK_HSW_BVH_FP64
++TYPE(double, 8);
++#endif
+ 
+ triangle_vertices
+ load_vertices(VOID_REF vertices, triangle_indices indices, uint32_t vertex_format, uint32_t stride)
+@@ -141,6 +144,19 @@ load_vertices(VOID_REF vertices, triangle_indices indices, uint32_t vertex_forma
+       vec4 vertex = vec4(0.0, 0.0, 0.0, 1.0);
+ 
+       switch (vertex_format) {
++#ifdef HASVK_HSW_BVH_FP64
++      /* The AS stores xyz in single precision. Convert before bounds and
++       * intersection calculations. Do not read padding or the fourth lane.
++       */
++      case VK_FORMAT_R64G64_SFLOAT:
++      case VK_FORMAT_R64G64B64_SFLOAT:
++      case VK_FORMAT_R64G64B64A64_SFLOAT:
++         vertex.x = float(DEREF(INDEX(double, vertex_ptr, 0)));
++         vertex.y = float(DEREF(INDEX(double, vertex_ptr, 1)));
++         if (vertex_format != VK_FORMAT_R64G64_SFLOAT)
++            vertex.z = float(DEREF(INDEX(double, vertex_ptr, 2)));
++         break;
++#endif
+       case VK_FORMAT_R32G32_SFLOAT:
+          vertex.x = DEREF(INDEX(float, vertex_ptr, 0));
+          vertex.y = DEREF(INDEX(float, vertex_ptr, 1));

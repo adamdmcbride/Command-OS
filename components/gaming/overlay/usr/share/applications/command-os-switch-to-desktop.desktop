@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=Return to Omarchy
+Exec=/usr/local/bin/command-os-session switch desktop
+Icon=user-desktop
+Type=Application
+Categories=System;
+Terminal=false

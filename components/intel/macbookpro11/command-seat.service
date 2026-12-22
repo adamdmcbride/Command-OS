@@ -1,0 +1,25 @@
+[Unit]
+Description=Command OS MacBookPro11,1 desktop
+ConditionKernelCommandLine=command.desktop=1
+After=systemd-logind.service systemd-user-sessions.service opt-commandos-omarchy-root.mount
+Requires=opt-commandos-omarchy-root.mount
+Conflicts=getty@tty1.service
+Before=getty@tty1.service
+
+[Service]
+User=deck
+PAMName=login
+TTYPath=/dev/tty1
+StandardInput=tty
+StandardOutput=journal+console
+StandardError=journal+console
+TTYReset=yes
+TTYVHangup=yes
+Environment=XDG_SESSION_TYPE=wayland
+Environment=XDG_SESSION_CLASS=user
+Environment=XDG_RUNTIME_DIR=/run/user/1000
+WorkingDirectory=/home/deck
+ExecStart=/usr/bin/dbus-run-session -- /usr/bin/command-omarchy-session
+
+[Install]
+WantedBy=multi-user.target

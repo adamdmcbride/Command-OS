@@ -1,0 +1,97 @@
+#!/bin/bash
+# Bring the WiFi back when its chip goes silent while still "connected".
+# One tool for the Raspberry Pi 5 (CYW43455, brcmfmac over SDIO) and the MacBookPro11,1
+# (BCM4360, Broadcom's wl driver over PCIe).
+# The firmware can stop passing traffic without dropping the link, so NetworkManager
+# never reconnects and the machine stays unreachable until a power cycle.
+# Every 10 s, ping the WiFi default gateway. After 60 s without an answer, reload
+# the driver; if the gateway still has not answered 45 s later, power-cycle the chip
+# (Pi: rebind its SDIO host; Mac: remove the PCI device and rescan the bus).
+# At most one recovery every 5 minutes.
+#   command-wifi-watchdog          watch (the service)
+#   command-wifi-watchdog --reset  run one recovery now and report the result
+#   command-wifi-watchdog --power-cycle  power-cycle the chip now (testing)
+set -u
+export PATH=${COMMAND_WIFI_PATH:-/usr/sbin:/usr/bin:/sbin:/bin}
+sys=${COMMAND_WIFI_SYS:-/sys}            # moved by the offline test
+step=${COMMAND_WIFI_STEP:-5}             # seconds between checks while recovering
+host=1001100000.mmc sdio_driver=sdhci-brcmstb   # the Pi's SDIO host
+log(){ echo "command-wifi-watchdog: $*"; }
+# The WiFi interface: COMMAND_WIFI_DEV, else the first wireless one, else wlan0.
+dev(){
+    local n
+    [[ -z ${COMMAND_WIFI_DEV:-} ]] || { echo "$COMMAND_WIFI_DEV"; return; }
+    for n in "$sys"/class/net/*; do
+        [[ -d $n/wireless || -e $n/phy80211 ]] && { echo "${n##*/}"; return; }
+    done
+    echo wlan0
+}
+# Its kernel driver: brcmfmac on the Pi, wl on the Mac. With the interface gone, a loaded wl
+# module still says Mac.
+driver(){
+    local d
+    if d=$(readlink "$sys/class/net/$(dev)/device/driver" 2>/dev/null); then echo "${d##*/}"
+    elif [[ -d $sys/module/wl ]]; then echo wl; fi
+}
+gateway(){ ip -4 route show default dev "$(dev)" 2>/dev/null | awk '{print $3; exit}'; }
+answers(){ local gw; gw=$(gateway); [[ -n $gw ]] && ping -q -c1 -W2 -I "$(dev)" "$gw" >/dev/null 2>&1; }
+back_within(){ local s; for ((s=0; s<$1; s+=5)); do sleep "$step"; answers && return 0; done; return 1; }
+# Recorded while the device is still there: after a failed reload the interface can be gone.
+pci=
+remember(){
+    local p
+    [[ $kind == wl ]] || return 0
+    if p=$(readlink -f "$sys/class/net/$(dev)/device" 2>/dev/null) && [[ -e $p ]]; then pci=${p##*/}; return; fi
+    for p in "$sys"/bus/pci/devices/*; do  # the BCM4360, 14e4:43a0
+        [[ $(cat "$p/vendor" 2>/dev/null) == 0x14e4 && $(cat "$p/device" 2>/dev/null) == 0x43a0 ]] && { pci=${p##*/}; return; }
+    done
+}
+reload_driver(){
+    log "reloading the WiFi driver"
+    if [[ $kind == wl ]]; then
+        modprobe -r wl; sleep 2; modprobe wl
+    else
+        modprobe -r brcmfmac_cyw brcmfmac_wcc brcmfmac 2>/dev/null || modprobe -r brcmfmac
+        sleep 2; modprobe brcmfmac
+    fi
+}
+power_cycle(){
+    if [[ $kind == wl ]]; then
+        [[ -n $pci && -e $sys/bus/pci/devices/$pci ]] || { log "WiFi PCI device ${pci:-unknown} not found"; return 1; }
+        log "power-cycling the WiFi chip (PCI $pci)"
+        echo 1 > "$sys/bus/pci/devices/$pci/remove"; sleep 3; echo 1 > "$sys/bus/pci/rescan"
+        return
+    fi
+    local d=$sys/bus/platform/drivers/$sdio_driver
+    [[ -e $d/$host ]] || { log "SDIO host $host not bound to $sdio_driver"; return 1; }
+    log "power-cycling the WiFi chip"
+    echo "$host" > "$d/unbind"; sleep 3; echo "$host" > "$d/bind"
+}
+recover(){
+    kind=$(driver); remember
+    reload_driver
+    if back_within 45; then log "WiFi back after driver reload"; return 0; fi
+    power_cycle
+    if back_within 60; then log "WiFi back after power cycle"; return 0; fi
+    log "WiFi still silent after power cycle"; return 1
+}
+kind=
+[[ $EUID == 0 || -n ${COMMAND_WIFI_SYS:-} ]] || { echo "run as root" >&2; exit 77; }
+case "${1-}" in
+    --reset) recover; exit ;;
+    --power-cycle) kind=$(driver); remember; power_cycle && back_within 60 && log "WiFi back after power cycle"; exit ;;
+    "") ;;
+    *) echo "usage: command-wifi-watchdog [--reset|--power-cycle]" >&2; exit 64 ;;
+esac
+misses=0 last=0
+while sleep "${COMMAND_WIFI_INTERVAL:-10}"; do
+    # No default route over WiFi means NetworkManager is already reconnecting.
+    [[ -n $(gateway) ]] || { misses=0; continue; }
+    if answers; then misses=0; continue; fi
+    (( ++misses < 6 )) && continue
+    now=$(date +%s)
+    (( now - last >= 300 )) || continue
+    log "gateway $(gateway) silent for 60 s on $(dev)"
+    last=$now misses=0
+    recover
+done

@@ -1,0 +1,3 @@
+KHR-GLES32.core.tessellation_shader.single.default_values_of_context_wide_properties
+KHR-GLES32.core.tessellation_shader.single.ext_program_interface_query_dependency
+KHR-GLES32.core.tessellation_shader.single.program_object_properties

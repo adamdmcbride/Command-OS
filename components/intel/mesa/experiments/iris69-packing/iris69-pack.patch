@@ -1,0 +1,868 @@
+diff -Nur before/src/intel/vulkan_hasvk/anv_batch_chain.c after/src/intel/vulkan_hasvk/anv_batch_chain.c
+--- before/src/intel/vulkan_hasvk/anv_batch_chain.c	2026-12-20 09:21:45.621803901 -0500
++++ after/src/intel/vulkan_hasvk/anv_batch_chain.c	2026-12-20 09:21:45.621803901 -0500
+@@ -2513,6 +2513,54 @@
+    return VK_SUCCESS;
+ }
+ 
++struct hsw_submission {
++   struct anv_queue *queue;
++   struct vk_queue_submit *original;
++};
++
++static const struct hsw_wait *
++hsw_primary_waits(void *ctx, uint32_t i)
++{
++   struct hsw_submission *s = ctx;
++   const struct anv_cmd_buffer *cmd =
++      container_of(s->original->command_buffers[i], struct anv_cmd_buffer, vk);
++   return cmd->hsw_waits;
++}
++
++static bool
++hsw_submit_lost(void *ctx)
++{
++   struct hsw_submission *s = ctx;
++   return vk_device_is_lost(&s->queue->device->vk);
++}
++
++static VkResult
++hsw_dispatch_range(void *ctx, uint32_t start, uint32_t end)
++{
++   struct hsw_submission *s = ctx;
++   struct anv_queue *queue = s->queue;
++   struct vk_queue_submit *original = s->original;
++   assert(start < end && end <= original->command_buffer_count);
++   /* The owner retains all sync lifetimes. Only the first range consumes
++    * waits, and only the final range can release signals and the fence. */
++   struct vk_queue_submit part = {
++      .wait_count = start == 0 ? original->wait_count : 0,
++      .waits = start == 0 ? original->waits : NULL,
++      .command_buffer_count = end - start,
++      .command_buffers = original->command_buffers + start,
++      .signal_count = end == original->command_buffer_count ? original->signal_count : 0,
++      .signals = end == original->command_buffer_count ? original->signals : NULL,
++      .perf_pass_index = original->perf_pass_index,
++      .is_protected = original->is_protected,
++   };
++   uint64_t start_ts = intel_ds_begin_submit(&queue->ds);
++   pthread_mutex_lock(&queue->device->mutex);
++   VkResult ret = anv_queue_submit_locked(queue, &part);
++   pthread_mutex_unlock(&queue->device->mutex);
++   intel_ds_end_submit(&queue->ds, start_ts);
++   return ret;
++}
++
+ VkResult
+ anv_queue_submit(struct vk_queue *vk_queue,
+                  struct vk_queue_submit *submit)
+@@ -2532,6 +2580,14 @@
+       return VK_SUCCESS;
+    }
+ 
++   if (device->hsw_host_wait && submit->_needs_worker && submit->command_buffer_count) {
++      struct hsw_submission state = { queue, submit };
++      result = hsw_submit_groups(&state, submit->command_buffer_count,
++                                 hsw_primary_waits, hsw_dispatch_range, hsw_submit_lost);
++      if (result == VK_ERROR_UNKNOWN)
++         return vk_queue_set_lost(vk_queue, "host event wait failed");
++      return result;
++   }
+    uint64_t start_ts = intel_ds_begin_submit(&queue->ds);
+ 
+    pthread_mutex_lock(&device->mutex);
+diff -Nur before/src/intel/vulkan_hasvk/anv_cmd_buffer.c after/src/intel/vulkan_hasvk/anv_cmd_buffer.c
+--- before/src/intel/vulkan_hasvk/anv_cmd_buffer.c	2026-12-20 09:21:45.621803901 -0500
++++ after/src/intel/vulkan_hasvk/anv_cmd_buffer.c	2026-12-20 09:21:45.621803901 -0500
+@@ -138,6 +138,7 @@
+                          &device->general_state_pool, 16384);
+ 
+    cmd_buffer->self_mod_locations = NULL;
++   cmd_buffer->hsw_waits = NULL;
+    memset(&cmd_buffer->hsw_heap, 0, sizeof(cmd_buffer->hsw_heap));
+    util_dynarray_init(&cmd_buffer->command_tmp_mem, NULL);
+ 
+@@ -165,6 +166,7 @@
+    VkDevice dev = anv_device_to_handle(cmd_buffer->device);
+    util_dynarray_foreach(&cmd_buffer->command_tmp_mem, VkDeviceMemory, mem)
+       anv_FreeMemory(dev, *mem, NULL);
++   hsw_clear(&cmd_buffer->hsw_waits, &cmd_buffer->vk.pool->alloc);
+    util_dynarray_clear(&cmd_buffer->command_tmp_mem);
+    hsw_heap_release_sets(&cmd_buffer->device->vk, &cmd_buffer->hsw_heap);
+ }
+@@ -228,7 +230,15 @@
+    u_trace_init(&cmd_buffer->trace, &cmd_buffer->device->ds.trace_context);
+ }
+ 
++static bool
++anv_needs_submit_worker(const struct vk_command_buffer *vk)
++{
++   const struct anv_cmd_buffer *cmd = container_of(vk, struct anv_cmd_buffer, vk);
++   return cmd->hsw_waits != NULL;
++}
++
+ const struct vk_command_buffer_ops anv_cmd_buffer_ops = {
++   .needs_submit_worker = anv_needs_submit_worker,
+    .create = anv_create_cmd_buffer,
+    .reset = anv_cmd_buffer_reset,
+    .destroy = anv_cmd_buffer_destroy,
+diff -Nur before/src/intel/vulkan_hasvk/anv_command_host_copy.cpp after/src/intel/vulkan_hasvk/anv_command_host_copy.cpp
+--- before/src/intel/vulkan_hasvk/anv_command_host_copy.cpp	2026-12-20 09:21:45.617802915 -0500
++++ after/src/intel/vulkan_hasvk/anv_command_host_copy.cpp	2026-12-20 09:21:45.617802915 -0500
+@@ -19,6 +19,35 @@
+  */
+ 
+ #include "anv_command_host_copy.h"
++#include "anv_command_host_window.h"
++
++// Match HasVK's 4 KiB GEM submaps for 32-bit arena-backed allocations.
++// Keep absolute offsets wide until both planes fit in the selected window.
++extern "C" bool
++anv_command_host_window(uint64_t bo_size, anv_host_span primary,
++                        anv_host_span shadow, anv_host_window *out)
++{
++   constexpr uint64_t mask = 4095;
++   const auto valid = [bo_size](anv_host_span s) {
++      return s.size && s.binding <= bo_size && s.offset <= bo_size - s.binding &&
++             s.size <= bo_size - s.binding - s.offset;
++   };
++   if (!out || !valid(primary) || (shadow.size && !valid(shadow)))
++      return false;
++   const uint64_t p = primary.binding + primary.offset;
++   const uint64_t s = shadow.size ? shadow.binding + shadow.offset : p;
++   const uint64_t base = (p < s ? p : s) & ~mask;
++   const uint64_t p_end = p + primary.size;
++   const uint64_t s_end = s + shadow.size;
++   const uint64_t end = p_end > s_end ? p_end : s_end;
++   if (end > UINT64_MAX - mask)
++      return false;
++   const uint64_t limit = (end + mask) & ~mask;
++   if (limit > bo_size || limit - base > UINT32_MAX)
++      return false;
++   *out = {base, limit - base, p - base, shadow.size ? s - base : 0};
++   return true;
++}
+ 
+ #include "isl/isl.h"
+ #include "util/macros.h"
+diff -Nur before/src/intel/vulkan_hasvk/anv_command_host_window.h after/src/intel/vulkan_hasvk/anv_command_host_window.h
+--- before/src/intel/vulkan_hasvk/anv_command_host_window.h	1969-12-31 19:00:00.000000000 -0500
++++ after/src/intel/vulkan_hasvk/anv_command_host_window.h	2026-12-20 09:21:45.617802915 -0500
+@@ -0,0 +1,20 @@
++/* SPDX-License-Identifier: MIT */
++#ifndef ANV_COMMAND_HOST_WINDOW_H
++#define ANV_COMMAND_HOST_WINDOW_H
++#include <stdbool.h>
++#include <stdint.h>
++
++struct anv_host_span {
++   uint64_t binding, offset, size;
++};
++
++struct anv_host_window {
++   uint64_t offset, size, primary, shadow;
++};
++
++#ifdef __cplusplus
++extern "C"
++#endif
++bool anv_command_host_window(uint64_t bo_size, struct anv_host_span primary,
++                             struct anv_host_span shadow, struct anv_host_window *out);
++#endif
+diff -Nur before/src/intel/vulkan_hasvk/anv_device.c after/src/intel/vulkan_hasvk/anv_device.c
+--- before/src/intel/vulkan_hasvk/anv_device.c	2026-12-20 09:21:45.621803901 -0500
++++ after/src/intel/vulkan_hasvk/anv_device.c	2026-12-20 09:21:45.625804886 -0500
+@@ -2430,6 +2430,28 @@
+       debug_get_bool_option("HASVK_HSW_COMPUTE_IMAGES", false);
+    get_device_extensions(device, &device->vk.supported_extensions);
+    get_features(device, &device->vk.supported_features);
++   /* Keep the promoted capability and the legacy extension in sync.
++    * Vulkan 1.2 requires this subset. Inline uniform blocks add a
++    * further condition in 1.3. UBO update-after-bind is independent. */
++   struct vk_features *hsw = &device->vk.supported_features;
++   hsw->descriptorIndexing = device->info.platform == INTEL_PLATFORM_HSW &&
++      hsw->shaderSampledImageArrayDynamicIndexing &&
++      hsw->shaderStorageBufferArrayDynamicIndexing &&
++      hsw->shaderUniformTexelBufferArrayDynamicIndexing &&
++      hsw->shaderStorageTexelBufferArrayDynamicIndexing &&
++      hsw->shaderSampledImageArrayNonUniformIndexing &&
++      hsw->shaderStorageBufferArrayNonUniformIndexing &&
++      hsw->shaderUniformTexelBufferArrayNonUniformIndexing &&
++      hsw->descriptorBindingSampledImageUpdateAfterBind &&
++      hsw->descriptorBindingStorageImageUpdateAfterBind &&
++      hsw->descriptorBindingStorageBufferUpdateAfterBind &&
++      hsw->descriptorBindingUniformTexelBufferUpdateAfterBind &&
++      hsw->descriptorBindingStorageTexelBufferUpdateAfterBind &&
++      hsw->descriptorBindingUpdateUnusedWhilePending &&
++      hsw->descriptorBindingPartiallyBound &&
++      hsw->runtimeDescriptorArray &&
++      hsw->descriptorBindingInlineUniformBlockUpdateAfterBind;
++   device->vk.supported_extensions.EXT_descriptor_indexing = hsw->descriptorIndexing;
+    get_properties(device, &device->vk.properties);
+ 
+    device->memory_budget = vk_memory_budget_acquire(
+@@ -3111,6 +3133,12 @@
+    }
+ 
+    anv_device_set_physical(device, physical_device);
++   device->hsw_host_wait =
++      device->info->platform == INTEL_PLATFORM_HSW &&
++      (physical_device->sync_syncobj_type.features & VK_SYNC_FEATURE_WAIT_PENDING) &&
++      debug_get_bool_option("HASVK_HSW_HOST_WAIT", false);
++   if (device->hsw_host_wait)
++      vk_device_enable_threaded_submit(&device->vk);
+ 
+    /* XXX(chadv): Can we dup() physicalDevice->fd here? */
+    device->fd = open(physical_device->path, O_RDWR | O_CLOEXEC);
+@@ -3307,6 +3335,11 @@
+       /* The first 64 KiB hold the atomic lock table (anv_command_atomics.cpp);
+        * the kernel hands the BO out zeroed.
+        */
++      device->packing = (struct hsw_packing) {
++         .enabled = !ef->sparseBinding && !ef->descriptorHeap &&
++                    debug_get_bool_option("HASVK_HSW_PACK", false),
++         .trace = debug_get_bool_option("HASVK_HSW_PACK_TRACE", false),
++      };
+       util_vma_heap_init(&device->command_heap, 2 * 65536, heap_size - 65536);
+       device->command_heap.alloc_high = false;
+       if (ef->descriptorHeap) {
+@@ -3537,6 +3570,7 @@
+    anv_device_release_bo(device, device->workaround_bo);
+    anv_device_release_bo(device, device->trivial_batch_bo);
+    if (device->command_arena) {
++      hsw_report(&device->packing);
+       if (device->command_host)
+          anv_device_unmap_bo(device, device->command_arena, device->command_host,
+                              device->command_arena->size);
+@@ -3837,14 +3871,20 @@
+          result = VK_ERROR_INVALID_OPAQUE_CAPTURE_ADDRESS;
+          goto fail;
+       }
++      const uint64_t alignment = hsw_alignment(&device->packing, aligned_alloc_size,
++         dedicated_info && dedicated_info->image != VK_NULL_HANDLE,
++         client_address || (vk_flags & VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_CAPTURE_REPLAY_BIT));
+       pthread_mutex_lock(&device->mutex);
+       if (client_address) {
+          uint64_t requested = (uint32_t)client_address + 65536ull;
+          if (util_vma_heap_alloc_addr(&device->command_heap, requested, aligned_alloc_size))
+             pos = requested;
+       } else {
+-         pos = util_vma_heap_alloc(&device->command_heap, aligned_alloc_size, 65536);
++         pos = util_vma_heap_alloc(&device->command_heap, aligned_alloc_size, alignment);
+       }
++      if (device->packing.trace)
++         hsw_record(&device->packing, capacity, device->command_heap.free_size,
++                    pos, aligned_alloc_size, alignment);
+       pthread_mutex_unlock(&device->mutex);
+       if (!pos) {
+          result = client_address ? VK_ERROR_INVALID_OPAQUE_CAPTURE_ADDRESS :
+@@ -4424,7 +4464,8 @@
+    if (vk_device_is_lost(&device->vk))
+       return VK_ERROR_DEVICE_LOST;
+ 
+-   return *(uint64_t *)event->state.map;
++   return device->hsw_host_wait ? hsw_status(event->state.map)
++                                : *(uint64_t *)event->state.map;
+ }
+ 
+ VkResult anv_SetEvent(
+@@ -4433,7 +4474,11 @@
+ {
+    ANV_FROM_HANDLE(anv_event, event, _event);
+ 
+-   *(uint64_t *)event->state.map = VK_EVENT_SET;
++   ANV_FROM_HANDLE(anv_device, dev, _device);
++   if (dev->hsw_host_wait)
++      hsw_signal(event->state.map, VK_EVENT_SET);
++   else
++      *(uint64_t *)event->state.map = VK_EVENT_SET;
+ 
+    return VK_SUCCESS;
+ }
+@@ -4444,7 +4489,11 @@
+ {
+    ANV_FROM_HANDLE(anv_event, event, _event);
+ 
+-   *(uint64_t *)event->state.map = VK_EVENT_RESET;
++   ANV_FROM_HANDLE(anv_device, dev, _device);
++   if (dev->hsw_host_wait)
++      hsw_signal(event->state.map, VK_EVENT_RESET);
++   else
++      *(uint64_t *)event->state.map = VK_EVENT_RESET;
+ 
+    return VK_SUCCESS;
+ }
+diff -Nur before/src/intel/vulkan_hasvk/anv_hsw_shader.cpp after/src/intel/vulkan_hasvk/anv_hsw_shader.cpp
+--- before/src/intel/vulkan_hasvk/anv_hsw_shader.cpp	2026-12-20 09:21:45.613801930 -0500
++++ after/src/intel/vulkan_hasvk/anv_hsw_shader.cpp	2026-12-20 09:21:45.617802915 -0500
+@@ -183,30 +183,32 @@
+    }
+ }
+ 
+-struct hsw_variants {
+-   hsw_variants *next;
+-   hsw_draw_key key;
+-   VkPipeline pipeline;
+-};
++#include "anv_hsw_variants.hpp"
+ 
+ void hsw_free_variants(VkDevice dev, hsw_variants *list)
+ {
+-   while (list) {
+-      auto *next=list->next;
+-      anv_DestroyPipeline(dev,list->pipeline,nullptr);
+-      list->~hsw_variants();
+-      vk_free(hsw_allocator(dev),list);
+-      list=next;
++   if (!list)
++      return;
++   for (auto *bin : list->bins) {
++      while (bin) {
++         auto *next = bin->next;
++         anv_DestroyPipeline(dev, bin->pipeline, nullptr);
++         if (bin != &list->first) {
++            bin->~hsw_variant_node();
++            vk_free(hsw_allocator(dev), bin);
++         }
++         bin = next;
++      }
+    }
++   list->~hsw_variants();
++   vk_free(hsw_allocator(dev), list);
+ }
+ 
+ VkResult hsw_resolve_variant(VkDevice dev, hsw_variants **list, const hsw_draw_key *key, VkPipeline *out)
+ {
+-   for (auto **slot=list; *slot; slot=&(*slot)->next) {
+-      auto *node=*slot;
+-      if (!memcmp(&node->key,key,sizeof(*key))) {
+-         *out=node->pipeline;
+-         if (slot!=list) { *slot=node->next; node->next=*list; *list=node; }
++   if (*list) {
++      if (auto *hit = (*list)->find(*key)) {
++         *out = hit->pipeline;
+          return VK_SUCCESS;
+       }
+    }
+@@ -310,15 +312,18 @@
+    dyn.dynamicStateCount=sizeof(states)/sizeof(*states);
+    dyn.pDynamicStates=states;
+    g.pDynamicState=&dyn;
+-   void *mem=vk_alloc(hsw_allocator(dev),sizeof(hsw_variants),alignof(hsw_variants),VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
++   const size_t bytes = *list ? sizeof(hsw_variant_node) : sizeof(hsw_variants);
++   static_assert(alignof(hsw_variant_node) <= alignof(hsw_variants));
++   void *mem = vk_alloc(hsw_allocator(dev), bytes, alignof(hsw_variants),
++                        VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
+    if (!mem) return VK_ERROR_OUT_OF_HOST_MEMORY;
+    VkResult r=anv_CreateGraphicsPipelines(dev,VK_NULL_HANDLE,1,&g,nullptr,out);
+    if (r!=VK_SUCCESS) { vk_free(hsw_allocator(dev),mem); return r; }
+-   auto *v=new(mem) hsw_variants{};
+-   memcpy(&v->key,key,sizeof(*key));
+-   v->next=*list;
+-   v->pipeline=*out;
+-   *list=v;
++   if (!*list) {
++      *list = new(mem) hsw_variants{};
++      (*list)->insert(&(*list)->first, *key, *out);
++   } else {
++      (*list)->insert(new(mem) hsw_variant_node{}, *key, *out);
++   }
+    return VK_SUCCESS;
+ }
+-
+diff -Nur before/src/intel/vulkan_hasvk/anv_hsw_variants.hpp after/src/intel/vulkan_hasvk/anv_hsw_variants.hpp
+--- before/src/intel/vulkan_hasvk/anv_hsw_variants.hpp	1969-12-31 19:00:00.000000000 -0500
++++ after/src/intel/vulkan_hasvk/anv_hsw_variants.hpp	2026-12-20 09:21:45.617802915 -0500
+@@ -0,0 +1,81 @@
++// SPDX-License-Identifier: MIT
++#pragma once
++#include "anv_hsw_shader.h"
++#include <cstdint>
++#include <cstring>
++
++// Per command buffer. The previous implementation scanned every variant on
++// a miss. Index larger sets by common draw changes.
++// The bucket is only a hint. Every hit still checks all bytes of the key.
++struct hsw_variant_node {
++   hsw_variant_node *next;
++   hsw_draw_key key;
++   VkPipeline pipeline;
++};
++
++struct hsw_variants {
++   hsw_variant_node first;
++   hsw_variant_node *bins[32];
++
++   static uint32_t bucket(const hsw_draw_key &k)
++   {
++      const auto vs = (uint64_t)k.stages[0];
++      const auto fs = (uint64_t)k.stages[4];
++      uint32_t x = uint32_t(vs >> 4) * 0x9e3779b1u ^ uint32_t(fs >> 4) * 0x85ebca6bu;
++      x ^= uint32_t(k.topology) + uint32_t(k.colors[0]) * 17u + k.view_mask;
++      x ^= k.attachments[0].colorWriteMask << 12;
++      x ^= k.locations[0] * 0x85ebca6bu;
++      x ^= k.mask * 0x165667b1u;
++      x ^= uint32_t(k.attachments[0].srcColorBlendFactor) << 18;
++      return (x * 0x27d4eb2du) >> 27;
++   }
++
++   // Most command buffers use only a few variants. Walk the original
++   // move-to-front chain until the fifth successful insert, then split it.
++   // Before promotion all nodes are owned by bin zero, including first.
++   unsigned small_count;
++
++   inline __attribute__((always_inline)) hsw_variant_node *find(const hsw_draw_key &key)
++   {
++      if (small_count == 1)
++         return std::memcmp(&first.key, &key, sizeof(key)) ? nullptr : &first;
++      auto &head = bins[small_count <= 4 ? 0 : bucket(key)];
++      for (auto **slot = &head; *slot; slot = &(*slot)->next) {
++         auto *n = *slot;
++         if (n->key.stages[0] != key.stages[0] ||
++             n->key.stages[4] != key.stages[4] ||
++             (small_count > 4 && std::memcmp(n->key.locations, key.locations, sizeof(key.locations))) ||
++             std::memcmp(&n->key, &key, sizeof(key)))
++            continue;
++         if (n != head) {
++            *slot = n->next;
++            n->next = head;
++            head = n;
++         }
++         return n;
++      }
++      return nullptr;
++   }
++
++   void insert(hsw_variant_node *node, const hsw_draw_key &key, VkPipeline pipeline)
++   {
++      std::memcpy(&node->key, &key, sizeof(key));
++      node->pipeline = pipeline;
++      if (small_count == 4) {
++         auto *p = bins[0];
++         bins[0] = nullptr;
++         while (p) {
++            auto *next = p->next;
++            auto &head = bins[bucket(p->key)];
++            p->next = head;
++            head = p;
++            p = next;
++         }
++      }
++      if (small_count <= 4)
++         ++small_count;
++      auto &head = bins[small_count <= 4 ? 0 : bucket(key)];
++      node->next = head;
++      head = node;
++   }
++};
+diff -Nur before/src/intel/vulkan_hasvk/anv_image.c after/src/intel/vulkan_hasvk/anv_image.c
+--- before/src/intel/vulkan_hasvk/anv_image.c	2026-12-20 09:21:45.621803901 -0500
++++ after/src/intel/vulkan_hasvk/anv_image.c	2026-12-20 09:21:45.621803901 -0500
+@@ -30,6 +30,7 @@
+ #include "drm-uapi/drm_fourcc.h"
+ 
+ #include "anv_command_host_copy.h"
++#include "anv_command_host_window.h"
+ #include "anv_private.h"
+ #include "util/u_debug.h"
+ #include "anv_hsw_video.h"
+@@ -2000,19 +2001,35 @@
+    if (addr.bo == NULL)
+       return false;
+ 
+-   uint8_t *map = anv_gem_mmap(device, addr.bo->gem_handle, 0, addr.bo->size, 0);
++   const bool has_shadow = anv_surface_is_valid(shadow);
++   const struct anv_image_memory_range *pr = &primary->memory_range;
++   const struct anv_image_memory_range *sr = &shadow->memory_range;
++   struct anv_host_window window = {0, addr.bo->size, addr.offset + pr->offset, 0};
++   struct anv_host_span secondary = {0};
++   if (has_shadow) {
++      const struct anv_address saddr = image->bindings[sr->binding].address;
++      if (saddr.bo != addr.bo || !sr->size)
++         return false;
++      secondary = (struct anv_host_span){saddr.offset, sr->offset, sr->size};
++      window.shadow = saddr.offset + sr->offset;
++   }
++   if (sizeof(void *) == 4 && addr.bo == device->command_arena &&
++       !anv_command_host_window(addr.bo->size,
++                                (struct anv_host_span){addr.offset, pr->offset, pr->size},
++                                secondary, &window))
++      return false;
++   uint8_t *map = anv_gem_mmap(device, addr.bo->gem_handle,
++                               window.offset, window.size, 0);
+    if (map == MAP_FAILED || map == NULL)
+       return false;
+ 
+    out->mapping = map;
+-   out->mapping_size = addr.bo->size;
++   out->mapping_size = window.size;
+    out->surf = &primary->isl;
+-   out->map = map + addr.offset + primary->memory_range.offset;
+-   if (anv_surface_is_valid(shadow)) {
+-      const struct anv_address saddr = image->bindings[shadow->memory_range.binding].address;
+-      assert(saddr.bo == addr.bo);
++   out->map = map + window.primary;
++   if (has_shadow) {
+       out->shadow = &shadow->isl;
+-      out->shadow_map = map + saddr.offset + shadow->memory_range.offset;
++      out->shadow_map = map + window.shadow;
+    }
+ 
+    VkFormat format = image->vk.format;
+diff -Nur before/src/intel/vulkan_hasvk/anv_private.h after/src/intel/vulkan_hasvk/anv_private.h
+--- before/src/intel/vulkan_hasvk/anv_private.h	2026-12-20 09:21:45.625804886 -0500
++++ after/src/intel/vulkan_hasvk/anv_private.h	2026-12-20 09:21:45.625804886 -0500
+@@ -88,6 +88,8 @@
+ #include "vk_sync.h"
+ #include "vk_util.h"
+ #include "vk_queue.h"
++#include "hsw_host.h"
++#include "hsw_packing.h"
+ #include "vk_log.h"
+ #include "vk_ycbcr_conversion.h"
+ #include "vk_video.h"
+@@ -1091,6 +1093,8 @@
+     struct intel_debug_block_frame              *debug_frame_desc;
+ 
+     struct intel_ds_device                       ds;
++    bool hsw_host_wait;
++    struct hsw_packing                         packing;
+ };
+ 
+ static inline bool
+@@ -2718,6 +2722,7 @@
+       struct anv_hsw_video_session *vid;
+       struct vk_video_session_parameters *params;
+    } video;
++   struct hsw_wait *hsw_waits;
+ };
+ 
+ extern const struct vk_command_buffer_ops anv_cmd_buffer_ops;
+diff -Nur before/src/intel/vulkan_hasvk/genX_cmd_buffer.c after/src/intel/vulkan_hasvk/genX_cmd_buffer.c
+--- before/src/intel/vulkan_hasvk/genX_cmd_buffer.c	2026-12-20 09:21:45.629805872 -0500
++++ after/src/intel/vulkan_hasvk/genX_cmd_buffer.c	2026-12-20 09:21:45.629805872 -0500
+@@ -1577,6 +1577,13 @@
+ 
+       assert(secondary->vk.level == VK_COMMAND_BUFFER_LEVEL_SECONDARY);
+       assert(!anv_batch_has_error(&secondary->batch));
++#if GFX_VERx10 == 75
++      if (secondary->hsw_waits &&
++          !hsw_copy(&primary->hsw_waits, &primary->vk.pool->alloc, secondary->hsw_waits)) {
++         anv_batch_set_error(&primary->batch, VK_ERROR_OUT_OF_HOST_MEMORY);
++         return;
++      }
++#endif
+ 
+ #if GFX_VERx10 >= 75
+       if (secondary->state.conditional_render_enabled) {
+@@ -6481,7 +6488,22 @@
+       }
+    }
+ #else
+-   anv_finishme("Implement events on gfx7");
++#if GFX_VERx10 == 75
++   if (cmd_buffer->device->hsw_host_wait) {
++      for (uint32_t i = 0; i < eventCount; ++i) {
++         if (vk_collect_dependency_info_src_stages(&pDependencyInfos[i]) !=
++             VK_PIPELINE_STAGE_2_HOST_BIT)
++            continue;
++         ANV_FROM_HANDLE(anv_event, gate, pEvents[i]);
++         if (!hsw_append(&cmd_buffer->hsw_waits, &cmd_buffer->vk.pool->alloc,
++                         gate->state.map)) {
++            anv_batch_set_error(&cmd_buffer->batch, VK_ERROR_OUT_OF_HOST_MEMORY);
++            return;
++         }
++      }
++   } else
++#endif
++      anv_finishme("Implement events on gfx7");
+ #endif
+ 
+    cmd_buffer_barrier(cmd_buffer, eventCount, pDependencyInfos, "wait event");
+diff -Nur before/src/intel/vulkan_hasvk/hsw_host.cpp after/src/intel/vulkan_hasvk/hsw_host.cpp
+--- before/src/intel/vulkan_hasvk/hsw_host.cpp	1969-12-31 19:00:00.000000000 -0500
++++ after/src/intel/vulkan_hasvk/hsw_host.cpp	2026-12-20 09:21:45.629805872 -0500
+@@ -0,0 +1,108 @@
++// SPDX-License-Identifier: MIT
++#include <stdbool.h>
++#include "hsw_host.h"
++#include <new>
++#include <ctime>
++#include <sys/syscall.h>
++#include <unistd.h>
++#include <linux/futex.h>
++#include <cerrno>
++
++// A list belongs to one recorded command buffer. Never consume or edit it
++// during submit, including repeated submits and simultaneous secondary use.
++struct hsw_wait {
++   void *word;
++   hsw_wait *next;
++};
++
++bool hsw_append(hsw_wait **head, const VkAllocationCallbacks *alloc, void *word)
++{
++   if (*head && (*head)->word == word)
++      return true;
++   auto *memory = alloc->pfnAllocation(alloc->pUserData, sizeof(hsw_wait),
++                                      alignof(hsw_wait), VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
++   if (!memory)
++      return false;
++   *head = new (memory) hsw_wait{word, *head};
++   return true;
++}
++
++bool hsw_copy(hsw_wait **head, const VkAllocationCallbacks *alloc, const hsw_wait *src)
++{
++   for (; src; src = src->next)
++      if (!hsw_append(head, alloc, src->word))
++         return false;
++   return true;
++}
++
++void hsw_clear(hsw_wait **head, const VkAllocationCallbacks *alloc)
++{
++   while (*head) {
++      auto *entry = *head;
++      *head = entry->next;
++      alloc->pfnFree(alloc->pUserData, entry);
++   }
++}
++
++// Haswell's event is an aligned 64-bit PIPE_CONTROL write, with a zero
++// upper dword. Use its low word for Linux private futex compare-and-sleep.
++VkResult hsw_status(void *ptr)
++{
++   return VkResult(__atomic_load_n(static_cast<uint32_t *>(ptr), __ATOMIC_ACQUIRE));
++}
++
++void hsw_signal(void *ptr, VkResult result)
++{
++   __atomic_store_n(static_cast<uint32_t *>(ptr), uint32_t(result), __ATOMIC_RELEASE);
++   if (result == VK_EVENT_SET)
++      syscall(SYS_futex, ptr, FUTEX_WAKE_PRIVATE, INT32_MAX, nullptr, nullptr, 0);
++}
++
++bool hsw_pending(const hsw_wait *head)
++{
++   for (; head; head = head->next)
++      if (hsw_status(head->word) != VK_EVENT_SET)
++         return true;
++   return false;
++}
++
++// Sleep only on a submission worker, without the device mutex. Periodically
++// return to the caller for device loss checks. Recheck after every wake.
++bool hsw_sleep(const hsw_wait *head)
++{
++   for (; head; head = head->next) {
++      if (hsw_status(head->word) == VK_EVENT_SET)
++         continue;
++      const timespec timeout{0, 100000000};
++      const long r = syscall(SYS_futex, head->word, FUTEX_WAIT_PRIVATE,
++                             VK_EVENT_RESET, &timeout, nullptr, 0);
++      return r == 0 || errno == EAGAIN || errno == EINTR || errno == ETIMEDOUT;
++   }
++   return true;
++}
++
++// Emit maximal ready ranges. A host may use a GPU marker from an earlier
++// primary to decide when to release a later one in the same submission.
++VkResult hsw_submit_groups(void *ctx, uint32_t count, hsw_waits_at at,
++                           hsw_dispatch send, hsw_lost lost)
++{
++   uint32_t start = 0;
++   for (uint32_t i = 0; i < count; ++i) {
++      const auto *gates = at(ctx, i);
++      if (!gates || !hsw_pending(gates))
++         continue;
++      if (start != i) {
++         const auto result = send(ctx, start, i);
++         if (result != VK_SUCCESS)
++            return result;
++         start = i;
++      }
++      while (hsw_pending(gates)) {
++         if (lost(ctx))
++            return VK_ERROR_DEVICE_LOST;
++         if (!hsw_sleep(gates))
++            return VK_ERROR_UNKNOWN;
++      }
++   }
++   return send(ctx, start, count);
++}
+diff -Nur before/src/intel/vulkan_hasvk/hsw_host.h after/src/intel/vulkan_hasvk/hsw_host.h
+--- before/src/intel/vulkan_hasvk/hsw_host.h	1969-12-31 19:00:00.000000000 -0500
++++ after/src/intel/vulkan_hasvk/hsw_host.h	2026-12-20 09:21:45.629805872 -0500
+@@ -0,0 +1,22 @@
++// SPDX-License-Identifier: MIT
++#pragma once
++#include <vulkan/vulkan_core.h>
++#ifdef __cplusplus
++extern "C" {
++#endif
++struct hsw_wait;
++bool hsw_append(struct hsw_wait **head, const VkAllocationCallbacks *alloc, void *word);
++bool hsw_copy(struct hsw_wait **head, const VkAllocationCallbacks *alloc, const struct hsw_wait *src);
++void hsw_clear(struct hsw_wait **head, const VkAllocationCallbacks *alloc);
++void hsw_signal(void *ptr, VkResult result);
++VkResult hsw_status(void *ptr);
++bool hsw_pending(const struct hsw_wait *head);
++bool hsw_sleep(const struct hsw_wait *head);
++typedef const struct hsw_wait *(*hsw_waits_at)(void *, uint32_t);
++typedef VkResult (*hsw_dispatch)(void *, uint32_t, uint32_t);
++typedef bool (*hsw_lost)(void *);
++VkResult hsw_submit_groups(void *ctx, uint32_t count, hsw_waits_at at,
++                           hsw_dispatch send, hsw_lost lost);
++#ifdef __cplusplus
++}
++#endif
+diff -Nur before/src/intel/vulkan_hasvk/hsw_packing.cpp after/src/intel/vulkan_hasvk/hsw_packing.cpp
+--- before/src/intel/vulkan_hasvk/hsw_packing.cpp	1969-12-31 19:00:00.000000000 -0500
++++ after/src/intel/vulkan_hasvk/hsw_packing.cpp	2026-12-20 09:21:45.633806857 -0500
+@@ -0,0 +1,42 @@
++// SPDX-License-Identifier: MIT
++#include "hsw_packing.h"
++#include <algorithm>
++#include <cinttypes>
++#include <cstdio>
++
++// Haswell has no aux map or Tile64. Normal X/Y/W tiles, linear surfaces
++// and buffers fit the 4 KiB page alignment. Leave large objects, explicit
++// image allocations and replay placement at the original granularity.
++// The caller disables packing for sparse and descriptor heap devices.
++uint64_t hsw_alignment(const hsw_packing *p, uint64_t size,
++                       bool image, bool replay)
++{
++   return p->enabled && size && size < 65536 && !(size % 4096) &&
++          !image && !replay ? 4096 : 65536;
++}
++
++// Called under the existing heap mutex. No walks of the free list or
++// atomic counters in the allocation path. pos includes the VMA bias.
++void hsw_record(hsw_packing *p, uint64_t capacity, uint64_t remaining,
++                uint64_t pos, uint64_t size, uint64_t alignment)
++{
++   ++p->attempts;
++   if (!pos) {
++      if (!p->failures++)
++         std::fprintf(stderr, "HSW_FIRST_MISS request=%" PRIu64 " free=%" PRIu64
++                      " alignment=%" PRIu64 "\n", size, remaining, alignment);
++      return;
++   }
++   p->packed += (pos % 65536 != 0);
++   p->peak_live = std::max(p->peak_live, capacity - 65536 - remaining);
++   p->peak_end = std::max(p->peak_end, pos - 65536 + size);
++}
++
++void hsw_report(const hsw_packing *p)
++{
++   if (p->trace)
++      std::fprintf(stderr, "HSW_PACK enabled=%d attempts=%u packed=%u failures=%u"
++                   " peak_live=%" PRIu64 " peak_end=%" PRIu64 "\n",
++                   int(p->enabled), p->attempts, p->packed, p->failures,
++                   p->peak_live, p->peak_end);
++}
+diff -Nur before/src/intel/vulkan_hasvk/hsw_packing.h after/src/intel/vulkan_hasvk/hsw_packing.h
+--- before/src/intel/vulkan_hasvk/hsw_packing.h	1969-12-31 19:00:00.000000000 -0500
++++ after/src/intel/vulkan_hasvk/hsw_packing.h	2026-12-20 09:21:45.633806857 -0500
+@@ -0,0 +1,20 @@
++// SPDX-License-Identifier: MIT
++#pragma once
++#include <stdint.h>
++#include <stdbool.h>
++#ifdef __cplusplus
++extern "C" {
++#endif
++struct hsw_packing {
++   uint64_t peak_live, peak_end;
++   uint32_t attempts, packed, failures;
++   bool enabled, trace;
++};
++uint64_t hsw_alignment(const struct hsw_packing *policy, uint64_t size,
++                       bool dedicated_image, bool replay);
++void hsw_record(struct hsw_packing *policy, uint64_t capacity, uint64_t remaining,
++                uint64_t pos, uint64_t size, uint64_t alignment);
++void hsw_report(const struct hsw_packing *policy);
++#ifdef __cplusplus
++}
++#endif
+diff -Nur before/src/intel/vulkan_hasvk/meson.build after/src/intel/vulkan_hasvk/meson.build
+--- before/src/intel/vulkan_hasvk/meson.build	2026-12-20 09:21:45.629805872 -0500
++++ after/src/intel/vulkan_hasvk/meson.build	2026-12-20 09:21:45.633806857 -0500
+@@ -149,6 +149,8 @@
+   'anv_command_border.cpp',
+   'anv_command_pipeline_binary.cpp',
+   'anv_command_host_copy.cpp',
++  'hsw_host.cpp',
++  'hsw_packing.cpp',
+   'anv_command_fsr.cpp',
+   'anv_command_copy_indirect.cpp',
+   'anv_command_check.cpp',
+diff -Nur before/src/vulkan/runtime/vk_command_buffer.h after/src/vulkan/runtime/vk_command_buffer.h
+--- before/src/vulkan/runtime/vk_command_buffer.h	2026-12-20 09:21:45.633806857 -0500
++++ after/src/vulkan/runtime/vk_command_buffer.h	2026-12-20 09:21:45.633806857 -0500
+@@ -88,6 +88,11 @@
+     * call `vk_command_buffer_finish()`.
+     */
+    void (*destroy)(struct vk_command_buffer *);
++
++   /** Optional. The driver will wait on an external host signal during
++    * submission, so the calling thread must stay free to signal it.
++    */
++   bool (*needs_submit_worker)(const struct vk_command_buffer *);
+ };
+ 
+ enum mesa_vk_command_buffer_state {
+diff -Nur before/src/vulkan/runtime/vk_queue.c after/src/vulkan/runtime/vk_queue.c
+--- before/src/vulkan/runtime/vk_queue.c	2026-12-20 09:21:45.637807842 -0500
++++ after/src/vulkan/runtime/vk_queue.c	2026-12-20 09:21:45.637807842 -0500
+@@ -394,6 +394,9 @@
+    cmd_buffer->state = MESA_VK_COMMAND_BUFFER_STATE_PENDING;
+ 
+    submit->command_buffers[submit->command_buffer_count++] = cmd_buffer;
++   if (cmd_buffer->ops && cmd_buffer->ops->needs_submit_worker &&
++       cmd_buffer->ops->needs_submit_worker(cmd_buffer))
++      submit->_needs_worker = true;
+ }
+ 
+ static void
+@@ -455,6 +458,10 @@
+                        struct vk_queue_submit *first,
+                        struct vk_queue_submit *second)
+ {
++   /* A host gate in a later submit must not defer an earlier one. */
++   if (first->_needs_worker || second->_needs_worker)
++      return NULL;
++
+    /* Don't merge if there are signals in between: see 'Signal operation order' */
+    if (first->signal_count > 0 &&
+        (second->command_buffer_count ||
+@@ -1106,7 +1113,7 @@
+       result = vk_sync_wait_many(queue->base.device,
+                                  submit->wait_count, submit->waits,
+                                  VK_SYNC_WAIT_PENDING, 0);
+-      if (result == VK_TIMEOUT)
++      if (result == VK_TIMEOUT || (result == VK_SUCCESS && submit->_needs_worker))
+          result = vk_queue_enable_submit_thread(queue);
+       if (unlikely(result != VK_SUCCESS))
+          goto fail;
+@@ -1185,6 +1192,7 @@
+        */
+       if (device->submit_mode == VK_QUEUE_SUBMIT_MODE_THREADED_ON_DEMAND &&
+           !queue->internally_synchronized && !queue->real_queue &&
++          !submit->_needs_worker &&
+           submit->command_buffer_count && submit->wait_count == 0 &&
+           device->physical->properties.vendorID == 0x8086 &&
+           device->physical->properties.deviceID == 0x0a2e) {
+diff -Nur before/src/vulkan/runtime/vk_queue.h after/src/vulkan/runtime/vk_queue.h
+--- before/src/vulkan/runtime/vk_queue.h	2026-12-20 09:21:45.637807842 -0500
++++ after/src/vulkan/runtime/vk_queue.h	2026-12-20 09:21:45.637807842 -0500
+@@ -302,6 +302,7 @@
+    struct vk_sync_timeline_point **_wait_points;
+    struct vk_sync_timeline_point **_signal_points;
+    bool is_protected;
++   bool _needs_worker;
+ };
+ 
+ static inline bool

@@ -1,0 +1,650 @@
+== VP_D3D12_FL_11_0_baseline (api 1.3.204): 13 own gaps (13 open, 0 hardware/platform), +0 from none
+  baseline_features  extension  VK_EXT_dynamic_rendering_unused_attachments  missing
+  baseline_features  feature  VkPhysicalDeviceCustomBorderColorFeaturesEXT::customBorderColorWithoutFormat  false
+  baseline_features  feature  VkPhysicalDeviceTransformFeedbackFeaturesEXT::geometryStreams  false
+  baseline_features  feature  VkPhysicalDeviceVertexAttributeDivisorFeaturesEXT::vertexAttributeInstanceRateZeroDivisor  false
+  baseline_features  feature  VkPhysicalDeviceFeatures::tessellationShader  false
+  baseline_features  feature  VkPhysicalDeviceFeatures::textureCompressionBC  false
+  baseline_features  feature  VkPhysicalDeviceFeatures::pipelineStatisticsQuery  false
+  baseline_features  feature  VkPhysicalDeviceFeatures::shaderStorageImageWriteWithoutFormat  false
+  baseline_features  feature  VkPhysicalDeviceDynamicRenderingUnusedAttachmentsFeaturesEXT::dynamicRenderingUnusedAttachments  not reported
+  baseline_features  property  VkPhysicalDeviceCustomBorderColorPropertiesEXT.maxCustomBorderColorSamplers  have=24 need>=2048
+  baseline_features  property  VkPhysicalDeviceTransformFeedbackPropertiesEXT.transformFeedbackQueries  have=false need=true
+  baseline_features  property  VkPhysicalDeviceVulkan13Properties.storageTexelBufferOffsetSingleTexelAlignment  have=false need=true
+  baseline_features  property  VkPhysicalDeviceVulkan13Properties.uniformTexelBufferOffsetSingleTexelAlignment  have=false need=true
+== VP_D3D12_FL_11_1_baseline (api 1.3.204): 13 own gaps (13 open, 0 hardware/platform), +0 from none
+  baseline_features  extension  VK_EXT_dynamic_rendering_unused_attachments  missing
+  baseline_features  feature  VkPhysicalDeviceCustomBorderColorFeaturesEXT::customBorderColorWithoutFormat  false
+  baseline_features  feature  VkPhysicalDeviceTransformFeedbackFeaturesEXT::geometryStreams  false
+  baseline_features  feature  VkPhysicalDeviceVertexAttributeDivisorFeaturesEXT::vertexAttributeInstanceRateZeroDivisor  false
+  baseline_features  feature  VkPhysicalDeviceFeatures::tessellationShader  false
+  baseline_features  feature  VkPhysicalDeviceFeatures::textureCompressionBC  false
+  baseline_features  feature  VkPhysicalDeviceFeatures::pipelineStatisticsQuery  false
+  baseline_features  feature  VkPhysicalDeviceFeatures::shaderStorageImageWriteWithoutFormat  false
+  baseline_features  feature  VkPhysicalDeviceDynamicRenderingUnusedAttachmentsFeaturesEXT::dynamicRenderingUnusedAttachments  not reported
+  baseline_features  property  VkPhysicalDeviceCustomBorderColorPropertiesEXT.maxCustomBorderColorSamplers  have=24 need>=2048
+  baseline_features  property  VkPhysicalDeviceTransformFeedbackPropertiesEXT.transformFeedbackQueries  have=false need=true
+  baseline_features  property  VkPhysicalDeviceVulkan13Properties.storageTexelBufferOffsetSingleTexelAlignment  have=false need=true
+  baseline_features  property  VkPhysicalDeviceVulkan13Properties.uniformTexelBufferOffsetSingleTexelAlignment  have=false need=true
+== VP_D3D12_FL_12_0_baseline (api 1.3.204): 23 own gaps (23 open, 0 hardware/platform), +0 from none
+  baseline_features  extension  VK_EXT_dynamic_rendering_unused_attachments  missing
+  baseline_features  feature  VkPhysicalDeviceCustomBorderColorFeaturesEXT::customBorderColorWithoutFormat  false
+  baseline_features  feature  VkPhysicalDeviceTransformFeedbackFeaturesEXT::geometryStreams  false
+  baseline_features  feature  VkPhysicalDeviceVertexAttributeDivisorFeaturesEXT::vertexAttributeInstanceRateZeroDivisor  false
+  baseline_features  feature  VkPhysicalDeviceFeatures::tessellationShader  false
+  baseline_features  feature  VkPhysicalDeviceFeatures::textureCompressionBC  false
+  baseline_features  feature  VkPhysicalDeviceFeatures::pipelineStatisticsQuery  false
+  baseline_features  feature  VkPhysicalDeviceFeatures::shaderStorageImageWriteWithoutFormat  false
+  baseline_features  feature  VkPhysicalDeviceDynamicRenderingUnusedAttachmentsFeaturesEXT::dynamicRenderingUnusedAttachments  not reported
+  baseline_features  property  VkPhysicalDeviceCustomBorderColorPropertiesEXT.maxCustomBorderColorSamplers  have=24 need>=2048
+  baseline_features  property  VkPhysicalDeviceTransformFeedbackPropertiesEXT.transformFeedbackQueries  have=false need=true
+  baseline_features  property  VkPhysicalDeviceVulkan13Properties.storageTexelBufferOffsetSingleTexelAlignment  have=false need=true
+  baseline_features  property  VkPhysicalDeviceVulkan13Properties.uniformTexelBufferOffsetSingleTexelAlignment  have=false need=true
+  fl_12_0_properties  limit  VkPhysicalDeviceProperties.sparseProperties.residencyStandard2DBlockShape  have=false need=true
+  fl_12_0_properties  limit  VkPhysicalDeviceProperties.sparseProperties.residencyNonResidentStrict  have=false need=true
+  fl_12_0_properties  property  VkPhysicalDeviceVulkan12Properties.filterMinmaxSingleComponentFormats  have=false need=true
+  fl_12_0_features  feature  VkPhysicalDeviceFeatures::sparseBinding  false
+  fl_12_0_features  feature  VkPhysicalDeviceFeatures::sparseResidencyAliased  false
+  fl_12_0_features  feature  VkPhysicalDeviceFeatures::sparseResidencyBuffer  false
+  fl_12_0_features  feature  VkPhysicalDeviceFeatures::sparseResidencyImage2D  false
+  fl_12_0_features  feature  VkPhysicalDeviceFeatures::shaderResourceResidency  false
+  fl_12_0_features  feature  VkPhysicalDeviceFeatures::shaderResourceMinLod  false
+  fl_12_0_features  feature  VkPhysicalDeviceVulkan12Features::samplerFilterMinmax  false
+== VP_D3D12_FL_12_0_optimal (api 1.3.204): 41 own gaps (41 open, 0 hardware/platform), +0 from none
+  baseline_features  extension  VK_EXT_dynamic_rendering_unused_attachments  missing
+  baseline_features  feature  VkPhysicalDeviceCustomBorderColorFeaturesEXT::customBorderColorWithoutFormat  false
+  baseline_features  feature  VkPhysicalDeviceTransformFeedbackFeaturesEXT::geometryStreams  false
+  baseline_features  feature  VkPhysicalDeviceVertexAttributeDivisorFeaturesEXT::vertexAttributeInstanceRateZeroDivisor  false
+  baseline_features  feature  VkPhysicalDeviceFeatures::tessellationShader  false
+  baseline_features  feature  VkPhysicalDeviceFeatures::textureCompressionBC  false
+  baseline_features  feature  VkPhysicalDeviceFeatures::pipelineStatisticsQuery  false
+  baseline_features  feature  VkPhysicalDeviceFeatures::shaderStorageImageWriteWithoutFormat  false
+  baseline_features  feature  VkPhysicalDeviceDynamicRenderingUnusedAttachmentsFeaturesEXT::dynamicRenderingUnusedAttachments  not reported
+  baseline_features  property  VkPhysicalDeviceCustomBorderColorPropertiesEXT.maxCustomBorderColorSamplers  have=24 need>=2048
+  baseline_features  property  VkPhysicalDeviceTransformFeedbackPropertiesEXT.transformFeedbackQueries  have=false need=true
+  baseline_features  property  VkPhysicalDeviceVulkan13Properties.storageTexelBufferOffsetSingleTexelAlignment  have=false need=true
+  baseline_features  property  VkPhysicalDeviceVulkan13Properties.uniformTexelBufferOffsetSingleTexelAlignment  have=false need=true
+  fl_12_0_optimal_properties  limit  VkPhysicalDeviceProperties.sparseProperties.residencyStandard2DBlockShape  have=false need=true
+  fl_12_0_optimal_properties  limit  VkPhysicalDeviceProperties.sparseProperties.residencyNonResidentStrict  have=false need=true
+  fl_12_0_optimal_properties  property  VkPhysicalDeviceVulkan12Properties.filterMinmaxSingleComponentFormats  have=false need=true
+  fl_12_0_features  feature  VkPhysicalDeviceFeatures::sparseBinding  false
+  fl_12_0_features  feature  VkPhysicalDeviceFeatures::sparseResidencyAliased  false
+  fl_12_0_features  feature  VkPhysicalDeviceFeatures::sparseResidencyBuffer  false
+  fl_12_0_features  feature  VkPhysicalDeviceFeatures::sparseResidencyImage2D  false
+  fl_12_0_features  feature  VkPhysicalDeviceFeatures::shaderResourceResidency  false
+  fl_12_0_features  feature  VkPhysicalDeviceFeatures::shaderResourceMinLod  false
+  fl_12_0_features  feature  VkPhysicalDeviceVulkan12Features::samplerFilterMinmax  false
+  shader_model_66  extension  VK_EXT_shader_image_atomic_int64  missing
+  shader_model_66  feature  VkPhysicalDeviceVulkan12Features::shaderBufferInt64Atomics  false
+  shader_model_66  feature  VkPhysicalDeviceVulkan12Features::shaderSharedInt64Atomics  false
+  shader_model_66  feature  VkPhysicalDeviceShaderImageAtomicInt64FeaturesEXT::shaderImageInt64Atomics  not reported
+  optimal_performance  extension  VK_EXT_descriptor_buffer  missing
+  optimal_performance  extension  VK_EXT_mutable_descriptor_type  missing
+  optimal_performance  extension  VK_EXT_graphics_pipeline_library  missing
+  optimal_performance  extension  VK_KHR_pipeline_library  missing
+  optimal_performance  extension  VK_AMD_buffer_marker  missing
+  optimal_performance  extension  VK_KHR_maintenance10  missing
+  optimal_performance  feature  VkPhysicalDeviceDescriptorBufferFeaturesEXT::descriptorBuffer  not reported
+  optimal_performance  feature  VkPhysicalDeviceDescriptorBufferFeaturesEXT::descriptorBufferPushDescriptors  not reported
+  optimal_performance  feature  VkPhysicalDeviceMutableDescriptorTypeFeaturesEXT::mutableDescriptorType  not reported
+  optimal_performance  feature  VkPhysicalDeviceExtendedDynamicState2FeaturesEXT::extendedDynamicState2PatchControlPoints  false
+  optimal_performance  feature  VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT::graphicsPipelineLibrary  not reported
+  optimal_performance  feature  VkPhysicalDeviceMaintenance10FeaturesKHR::maintenance10  not reported
+  optimal_performance  property  VkPhysicalDeviceGraphicsPipelineLibraryPropertiesEXT.graphicsPipelineLibraryFastLinking  not reported
+  optimal_performance  property  VkPhysicalDeviceGraphicsPipelineLibraryPropertiesEXT.graphicsPipelineLibraryIndependentInterpolationDecoration  not reported
+== VP_D3D12_FL_12_1_baseline (api 1.3.204): 27 own gaps (27 open, 0 hardware/platform), +0 from none
+  baseline_features  extension  VK_EXT_dynamic_rendering_unused_attachments  missing
+  baseline_features  feature  VkPhysicalDeviceCustomBorderColorFeaturesEXT::customBorderColorWithoutFormat  false
+  baseline_features  feature  VkPhysicalDeviceTransformFeedbackFeaturesEXT::geometryStreams  false
+  baseline_features  feature  VkPhysicalDeviceVertexAttributeDivisorFeaturesEXT::vertexAttributeInstanceRateZeroDivisor  false
+  baseline_features  feature  VkPhysicalDeviceFeatures::tessellationShader  false
+  baseline_features  feature  VkPhysicalDeviceFeatures::textureCompressionBC  false
+  baseline_features  feature  VkPhysicalDeviceFeatures::pipelineStatisticsQuery  false
+  baseline_features  feature  VkPhysicalDeviceFeatures::shaderStorageImageWriteWithoutFormat  false
+  baseline_features  feature  VkPhysicalDeviceDynamicRenderingUnusedAttachmentsFeaturesEXT::dynamicRenderingUnusedAttachments  not reported
+  baseline_features  property  VkPhysicalDeviceCustomBorderColorPropertiesEXT.maxCustomBorderColorSamplers  have=24 need>=2048
+  baseline_features  property  VkPhysicalDeviceTransformFeedbackPropertiesEXT.transformFeedbackQueries  have=false need=true
+  baseline_features  property  VkPhysicalDeviceVulkan13Properties.storageTexelBufferOffsetSingleTexelAlignment  have=false need=true
+  baseline_features  property  VkPhysicalDeviceVulkan13Properties.uniformTexelBufferOffsetSingleTexelAlignment  have=false need=true
+  fl_12_0_properties  limit  VkPhysicalDeviceProperties.sparseProperties.residencyStandard2DBlockShape  have=false need=true
+  fl_12_0_properties  limit  VkPhysicalDeviceProperties.sparseProperties.residencyNonResidentStrict  have=false need=true
+  fl_12_0_properties  property  VkPhysicalDeviceVulkan12Properties.filterMinmaxSingleComponentFormats  have=false need=true
+  fl_12_0_features  feature  VkPhysicalDeviceFeatures::sparseBinding  false
+  fl_12_0_features  feature  VkPhysicalDeviceFeatures::sparseResidencyAliased  false
+  fl_12_0_features  feature  VkPhysicalDeviceFeatures::sparseResidencyBuffer  false
+  fl_12_0_features  feature  VkPhysicalDeviceFeatures::sparseResidencyImage2D  false
+  fl_12_0_features  feature  VkPhysicalDeviceFeatures::shaderResourceResidency  false
+  fl_12_0_features  feature  VkPhysicalDeviceFeatures::shaderResourceMinLod  false
+  fl_12_0_features  feature  VkPhysicalDeviceVulkan12Features::samplerFilterMinmax  false
+  fl_12_1_features  extension  VK_EXT_conservative_rasterization  missing
+  fl_12_1_features_rov  extension  VK_EXT_fragment_shader_interlock  missing
+  fl_12_1_features_rov  feature  VkPhysicalDeviceFragmentShaderInterlockFeaturesEXT::fragmentShaderSampleInterlock  not reported
+  fl_12_1_features_rov  feature  VkPhysicalDeviceFragmentShaderInterlockFeaturesEXT::fragmentShaderPixelInterlock  not reported
+== VP_D3D12_FL_12_2_baseline (api 1.3.204): 71 own gaps (71 open, 0 hardware/platform), +0 from none
+  baseline_features  extension  VK_EXT_dynamic_rendering_unused_attachments  missing
+  baseline_features  feature  VkPhysicalDeviceCustomBorderColorFeaturesEXT::customBorderColorWithoutFormat  false
+  baseline_features  feature  VkPhysicalDeviceTransformFeedbackFeaturesEXT::geometryStreams  false
+  baseline_features  feature  VkPhysicalDeviceVertexAttributeDivisorFeaturesEXT::vertexAttributeInstanceRateZeroDivisor  false
+  baseline_features  feature  VkPhysicalDeviceFeatures::tessellationShader  false
+  baseline_features  feature  VkPhysicalDeviceFeatures::textureCompressionBC  false
+  baseline_features  feature  VkPhysicalDeviceFeatures::pipelineStatisticsQuery  false
+  baseline_features  feature  VkPhysicalDeviceFeatures::shaderStorageImageWriteWithoutFormat  false
+  baseline_features  feature  VkPhysicalDeviceDynamicRenderingUnusedAttachmentsFeaturesEXT::dynamicRenderingUnusedAttachments  not reported
+  baseline_features  property  VkPhysicalDeviceCustomBorderColorPropertiesEXT.maxCustomBorderColorSamplers  have=24 need>=2048
+  baseline_features  property  VkPhysicalDeviceTransformFeedbackPropertiesEXT.transformFeedbackQueries  have=false need=true
+  baseline_features  property  VkPhysicalDeviceVulkan13Properties.storageTexelBufferOffsetSingleTexelAlignment  have=false need=true
+  baseline_features  property  VkPhysicalDeviceVulkan13Properties.uniformTexelBufferOffsetSingleTexelAlignment  have=false need=true
+  fl_12_0_features  feature  VkPhysicalDeviceFeatures::sparseBinding  false
+  fl_12_0_features  feature  VkPhysicalDeviceFeatures::sparseResidencyAliased  false
+  fl_12_0_features  feature  VkPhysicalDeviceFeatures::sparseResidencyBuffer  false
+  fl_12_0_features  feature  VkPhysicalDeviceFeatures::sparseResidencyImage2D  false
+  fl_12_0_features  feature  VkPhysicalDeviceFeatures::shaderResourceResidency  false
+  fl_12_0_features  feature  VkPhysicalDeviceFeatures::shaderResourceMinLod  false
+  fl_12_0_features  feature  VkPhysicalDeviceVulkan12Features::samplerFilterMinmax  false
+  fl_12_1_features  extension  VK_EXT_conservative_rasterization  missing
+  fl_12_1_features_rov  extension  VK_EXT_fragment_shader_interlock  missing
+  fl_12_1_features_rov  feature  VkPhysicalDeviceFragmentShaderInterlockFeaturesEXT::fragmentShaderSampleInterlock  not reported
+  fl_12_1_features_rov  feature  VkPhysicalDeviceFragmentShaderInterlockFeaturesEXT::fragmentShaderPixelInterlock  not reported
+  fl_12_2_features  extension  VK_KHR_ray_tracing_pipeline  missing
+  fl_12_2_features  extension  VK_KHR_acceleration_structure  missing
+  fl_12_2_features  extension  VK_KHR_deferred_host_operations  missing
+  fl_12_2_features  extension  VK_KHR_ray_query  missing
+  fl_12_2_features  extension  VK_KHR_pipeline_library  missing
+  fl_12_2_features  extension  VK_KHR_fragment_shading_rate  missing
+  fl_12_2_features  extension  VK_EXT_pipeline_library_group_handles  missing
+  fl_12_2_features  extension  VK_KHR_ray_tracing_maintenance1  missing
+  fl_12_2_features  extension  VK_EXT_mesh_shader  missing
+  fl_12_2_features  extension  VK_EXT_conservative_rasterization  missing
+  fl_12_2_features  feature  VkPhysicalDeviceAccelerationStructureFeaturesKHR::accelerationStructure  not reported
+  fl_12_2_features  feature  VkPhysicalDeviceRayTracingPipelineFeaturesKHR::rayTracingPipeline  not reported
+  fl_12_2_features  feature  VkPhysicalDeviceRayTracingPipelineFeaturesKHR::rayTracingPipelineTraceRaysIndirect  not reported
+  fl_12_2_features  feature  VkPhysicalDeviceRayTracingPipelineFeaturesKHR::rayTraversalPrimitiveCulling  not reported
+  fl_12_2_features  feature  VkPhysicalDeviceRayQueryFeaturesKHR::rayQuery  not reported
+  fl_12_2_features  feature  VkPhysicalDeviceRayTracingMaintenance1FeaturesKHR::rayTracingMaintenance1  not reported
+  fl_12_2_features  feature  VkPhysicalDeviceRayTracingMaintenance1FeaturesKHR::rayTracingPipelineTraceRaysIndirect2  not reported
+  fl_12_2_features  feature  VkPhysicalDevicePipelineLibraryGroupHandlesFeaturesEXT::pipelineLibraryGroupHandles  not reported
+  fl_12_2_features  feature  VkPhysicalDeviceMeshShaderFeaturesEXT::taskShader  not reported
+  fl_12_2_features  feature  VkPhysicalDeviceMeshShaderFeaturesEXT::meshShader  not reported
+  fl_12_2_features  feature  VkPhysicalDeviceMeshShaderFeaturesEXT::primitiveFragmentShadingRateMeshShader  not reported
+  fl_12_2_features  feature  VkPhysicalDeviceFragmentShadingRateFeaturesKHR::pipelineFragmentShadingRate  not reported
+  fl_12_2_features  feature  VkPhysicalDeviceFragmentShadingRateFeaturesKHR::primitiveFragmentShadingRate  not reported
+  fl_12_2_features  feature  VkPhysicalDeviceFragmentShadingRateFeaturesKHR::attachmentFragmentShadingRate  not reported
+  fl_12_2_features  feature  VkPhysicalDeviceFeatures::sparseResidencyImage3D  false
+  fl_12_2_features  feature  VkPhysicalDeviceVulkan12Features::shaderOutputViewportIndex  false
+  fl_12_2_features  feature  VkPhysicalDeviceVulkan12Features::shaderOutputLayer  false
+  fl_12_2_features  property  VkPhysicalDeviceConservativeRasterizationPropertiesEXT.degenerateTrianglesRasterized  not reported
+  fl_12_2_features  property  VkPhysicalDeviceConservativeRasterizationPropertiesEXT.fullyCoveredFragmentShaderInputVariable  not reported
+  fl_12_2_features  property  VkPhysicalDeviceFragmentShadingRatePropertiesKHR.fragmentShadingRateNonTrivialCombinerOps  not reported
+  fl_12_2_features  format  VK_FORMAT_R32G32_SFLOAT.bufferFeatures  missing ACCELERATION_STRUCTURE_VERTEX_BUFFER_BIT_KHR
+  fl_12_2_features  format  VK_FORMAT_R32G32B32_SFLOAT.bufferFeatures  missing ACCELERATION_STRUCTURE_VERTEX_BUFFER_BIT_KHR
+  fl_12_2_features  format  VK_FORMAT_R16G16_SFLOAT.bufferFeatures  missing ACCELERATION_STRUCTURE_VERTEX_BUFFER_BIT_KHR
+  fl_12_2_features  format  VK_FORMAT_R16G16_SNORM.bufferFeatures  missing ACCELERATION_STRUCTURE_VERTEX_BUFFER_BIT_KHR
+  fl_12_2_features  format  VK_FORMAT_R16G16B16A16_SFLOAT.bufferFeatures  missing ACCELERATION_STRUCTURE_VERTEX_BUFFER_BIT_KHR
+  fl_12_2_features  format  VK_FORMAT_R16G16B16A16_SNORM.bufferFeatures  missing ACCELERATION_STRUCTURE_VERTEX_BUFFER_BIT_KHR
+  fl_12_2_features  format  VK_FORMAT_R16G16B16A16_UNORM.bufferFeatures  missing ACCELERATION_STRUCTURE_VERTEX_BUFFER_BIT_KHR
+  fl_12_2_features  format  VK_FORMAT_R16G16_UNORM.bufferFeatures  missing ACCELERATION_STRUCTURE_VERTEX_BUFFER_BIT_KHR
+  fl_12_2_features  format  VK_FORMAT_A2B10G10R10_UNORM_PACK32.bufferFeatures  missing ACCELERATION_STRUCTURE_VERTEX_BUFFER_BIT_KHR
+  fl_12_2_features  format  VK_FORMAT_R8G8B8A8_UNORM.bufferFeatures  missing ACCELERATION_STRUCTURE_VERTEX_BUFFER_BIT_KHR
+  fl_12_2_features  format  VK_FORMAT_R8G8_UNORM.bufferFeatures  missing ACCELERATION_STRUCTURE_VERTEX_BUFFER_BIT_KHR
+  fl_12_2_features  format  VK_FORMAT_R8G8B8A8_SNORM.bufferFeatures  missing ACCELERATION_STRUCTURE_VERTEX_BUFFER_BIT_KHR
+  fl_12_2_features  format  VK_FORMAT_R8G8_SNORM.bufferFeatures  missing ACCELERATION_STRUCTURE_VERTEX_BUFFER_BIT_KHR
+  fl_12_2_properties  limit  VkPhysicalDeviceProperties.sparseProperties.residencyStandard2DBlockShape  have=false need=true
+  fl_12_2_properties  limit  VkPhysicalDeviceProperties.sparseProperties.residencyStandard3DBlockShape  have=false need=true
+  fl_12_2_properties  limit  VkPhysicalDeviceProperties.sparseProperties.residencyNonResidentStrict  have=false need=true
+  fl_12_2_properties  property  VkPhysicalDeviceVulkan12Properties.filterMinmaxSingleComponentFormats  have=false need=true
+== VP_D3D12_FL_12_2_optimal (api 1.3.204): 89 own gaps (89 open, 0 hardware/platform), +0 from none
+  baseline_features  extension  VK_EXT_dynamic_rendering_unused_attachments  missing
+  baseline_features  feature  VkPhysicalDeviceCustomBorderColorFeaturesEXT::customBorderColorWithoutFormat  false
+  baseline_features  feature  VkPhysicalDeviceTransformFeedbackFeaturesEXT::geometryStreams  false
+  baseline_features  feature  VkPhysicalDeviceVertexAttributeDivisorFeaturesEXT::vertexAttributeInstanceRateZeroDivisor  false
+  baseline_features  feature  VkPhysicalDeviceFeatures::tessellationShader  false
+  baseline_features  feature  VkPhysicalDeviceFeatures::textureCompressionBC  false
+  baseline_features  feature  VkPhysicalDeviceFeatures::pipelineStatisticsQuery  false
+  baseline_features  feature  VkPhysicalDeviceFeatures::shaderStorageImageWriteWithoutFormat  false
+  baseline_features  feature  VkPhysicalDeviceDynamicRenderingUnusedAttachmentsFeaturesEXT::dynamicRenderingUnusedAttachments  not reported
+  baseline_features  property  VkPhysicalDeviceCustomBorderColorPropertiesEXT.maxCustomBorderColorSamplers  have=24 need>=2048
+  baseline_features  property  VkPhysicalDeviceTransformFeedbackPropertiesEXT.transformFeedbackQueries  have=false need=true
+  baseline_features  property  VkPhysicalDeviceVulkan13Properties.storageTexelBufferOffsetSingleTexelAlignment  have=false need=true
+  baseline_features  property  VkPhysicalDeviceVulkan13Properties.uniformTexelBufferOffsetSingleTexelAlignment  have=false need=true
+  fl_12_0_features  feature  VkPhysicalDeviceFeatures::sparseBinding  false
+  fl_12_0_features  feature  VkPhysicalDeviceFeatures::sparseResidencyAliased  false
+  fl_12_0_features  feature  VkPhysicalDeviceFeatures::sparseResidencyBuffer  false
+  fl_12_0_features  feature  VkPhysicalDeviceFeatures::sparseResidencyImage2D  false
+  fl_12_0_features  feature  VkPhysicalDeviceFeatures::shaderResourceResidency  false
+  fl_12_0_features  feature  VkPhysicalDeviceFeatures::shaderResourceMinLod  false
+  fl_12_0_features  feature  VkPhysicalDeviceVulkan12Features::samplerFilterMinmax  false
+  fl_12_1_features  extension  VK_EXT_conservative_rasterization  missing
+  fl_12_1_features_rov  extension  VK_EXT_fragment_shader_interlock  missing
+  fl_12_1_features_rov  feature  VkPhysicalDeviceFragmentShaderInterlockFeaturesEXT::fragmentShaderSampleInterlock  not reported
+  fl_12_1_features_rov  feature  VkPhysicalDeviceFragmentShaderInterlockFeaturesEXT::fragmentShaderPixelInterlock  not reported
+  fl_12_2_features  extension  VK_KHR_ray_tracing_pipeline  missing
+  fl_12_2_features  extension  VK_KHR_acceleration_structure  missing
+  fl_12_2_features  extension  VK_KHR_deferred_host_operations  missing
+  fl_12_2_features  extension  VK_KHR_ray_query  missing
+  fl_12_2_features  extension  VK_KHR_pipeline_library  missing
+  fl_12_2_features  extension  VK_KHR_fragment_shading_rate  missing
+  fl_12_2_features  extension  VK_EXT_pipeline_library_group_handles  missing
+  fl_12_2_features  extension  VK_KHR_ray_tracing_maintenance1  missing
+  fl_12_2_features  extension  VK_EXT_mesh_shader  missing
+  fl_12_2_features  extension  VK_EXT_conservative_rasterization  missing
+  fl_12_2_features  feature  VkPhysicalDeviceAccelerationStructureFeaturesKHR::accelerationStructure  not reported
+  fl_12_2_features  feature  VkPhysicalDeviceRayTracingPipelineFeaturesKHR::rayTracingPipeline  not reported
+  fl_12_2_features  feature  VkPhysicalDeviceRayTracingPipelineFeaturesKHR::rayTracingPipelineTraceRaysIndirect  not reported
+  fl_12_2_features  feature  VkPhysicalDeviceRayTracingPipelineFeaturesKHR::rayTraversalPrimitiveCulling  not reported
+  fl_12_2_features  feature  VkPhysicalDeviceRayQueryFeaturesKHR::rayQuery  not reported
+  fl_12_2_features  feature  VkPhysicalDeviceRayTracingMaintenance1FeaturesKHR::rayTracingMaintenance1  not reported
+  fl_12_2_features  feature  VkPhysicalDeviceRayTracingMaintenance1FeaturesKHR::rayTracingPipelineTraceRaysIndirect2  not reported
+  fl_12_2_features  feature  VkPhysicalDevicePipelineLibraryGroupHandlesFeaturesEXT::pipelineLibraryGroupHandles  not reported
+  fl_12_2_features  feature  VkPhysicalDeviceMeshShaderFeaturesEXT::taskShader  not reported
+  fl_12_2_features  feature  VkPhysicalDeviceMeshShaderFeaturesEXT::meshShader  not reported
+  fl_12_2_features  feature  VkPhysicalDeviceMeshShaderFeaturesEXT::primitiveFragmentShadingRateMeshShader  not reported
+  fl_12_2_features  feature  VkPhysicalDeviceFragmentShadingRateFeaturesKHR::pipelineFragmentShadingRate  not reported
+  fl_12_2_features  feature  VkPhysicalDeviceFragmentShadingRateFeaturesKHR::primitiveFragmentShadingRate  not reported
+  fl_12_2_features  feature  VkPhysicalDeviceFragmentShadingRateFeaturesKHR::attachmentFragmentShadingRate  not reported
+  fl_12_2_features  feature  VkPhysicalDeviceFeatures::sparseResidencyImage3D  false
+  fl_12_2_features  feature  VkPhysicalDeviceVulkan12Features::shaderOutputViewportIndex  false
+  fl_12_2_features  feature  VkPhysicalDeviceVulkan12Features::shaderOutputLayer  false
+  fl_12_2_features  property  VkPhysicalDeviceConservativeRasterizationPropertiesEXT.degenerateTrianglesRasterized  not reported
+  fl_12_2_features  property  VkPhysicalDeviceConservativeRasterizationPropertiesEXT.fullyCoveredFragmentShaderInputVariable  not reported
+  fl_12_2_features  property  VkPhysicalDeviceFragmentShadingRatePropertiesKHR.fragmentShadingRateNonTrivialCombinerOps  not reported
+  fl_12_2_features  format  VK_FORMAT_R32G32_SFLOAT.bufferFeatures  missing ACCELERATION_STRUCTURE_VERTEX_BUFFER_BIT_KHR
+  fl_12_2_features  format  VK_FORMAT_R32G32B32_SFLOAT.bufferFeatures  missing ACCELERATION_STRUCTURE_VERTEX_BUFFER_BIT_KHR
+  fl_12_2_features  format  VK_FORMAT_R16G16_SFLOAT.bufferFeatures  missing ACCELERATION_STRUCTURE_VERTEX_BUFFER_BIT_KHR
+  fl_12_2_features  format  VK_FORMAT_R16G16_SNORM.bufferFeatures  missing ACCELERATION_STRUCTURE_VERTEX_BUFFER_BIT_KHR
+  fl_12_2_features  format  VK_FORMAT_R16G16B16A16_SFLOAT.bufferFeatures  missing ACCELERATION_STRUCTURE_VERTEX_BUFFER_BIT_KHR
+  fl_12_2_features  format  VK_FORMAT_R16G16B16A16_SNORM.bufferFeatures  missing ACCELERATION_STRUCTURE_VERTEX_BUFFER_BIT_KHR
+  fl_12_2_features  format  VK_FORMAT_R16G16B16A16_UNORM.bufferFeatures  missing ACCELERATION_STRUCTURE_VERTEX_BUFFER_BIT_KHR
+  fl_12_2_features  format  VK_FORMAT_R16G16_UNORM.bufferFeatures  missing ACCELERATION_STRUCTURE_VERTEX_BUFFER_BIT_KHR
+  fl_12_2_features  format  VK_FORMAT_A2B10G10R10_UNORM_PACK32.bufferFeatures  missing ACCELERATION_STRUCTURE_VERTEX_BUFFER_BIT_KHR
+  fl_12_2_features  format  VK_FORMAT_R8G8B8A8_UNORM.bufferFeatures  missing ACCELERATION_STRUCTURE_VERTEX_BUFFER_BIT_KHR
+  fl_12_2_features  format  VK_FORMAT_R8G8_UNORM.bufferFeatures  missing ACCELERATION_STRUCTURE_VERTEX_BUFFER_BIT_KHR
+  fl_12_2_features  format  VK_FORMAT_R8G8B8A8_SNORM.bufferFeatures  missing ACCELERATION_STRUCTURE_VERTEX_BUFFER_BIT_KHR
+  fl_12_2_features  format  VK_FORMAT_R8G8_SNORM.bufferFeatures  missing ACCELERATION_STRUCTURE_VERTEX_BUFFER_BIT_KHR
+  fl_12_2_properties  limit  VkPhysicalDeviceProperties.sparseProperties.residencyStandard2DBlockShape  have=false need=true
+  fl_12_2_properties  limit  VkPhysicalDeviceProperties.sparseProperties.residencyStandard3DBlockShape  have=false need=true
+  fl_12_2_properties  limit  VkPhysicalDeviceProperties.sparseProperties.residencyNonResidentStrict  have=false need=true
+  fl_12_2_properties  property  VkPhysicalDeviceVulkan12Properties.filterMinmaxSingleComponentFormats  have=false need=true
+  shader_model_66  extension  VK_EXT_shader_image_atomic_int64  missing
+  shader_model_66  feature  VkPhysicalDeviceVulkan12Features::shaderBufferInt64Atomics  false
+  shader_model_66  feature  VkPhysicalDeviceVulkan12Features::shaderSharedInt64Atomics  false
+  shader_model_66  feature  VkPhysicalDeviceShaderImageAtomicInt64FeaturesEXT::shaderImageInt64Atomics  not reported
+  optimal_performance  extension  VK_EXT_descriptor_buffer  missing
+  optimal_performance  extension  VK_EXT_mutable_descriptor_type  missing
+  optimal_performance  extension  VK_EXT_graphics_pipeline_library  missing
+  optimal_performance  extension  VK_KHR_pipeline_library  missing
+  optimal_performance  extension  VK_AMD_buffer_marker  missing
+  optimal_performance  extension  VK_KHR_maintenance10  missing
+  optimal_performance  feature  VkPhysicalDeviceDescriptorBufferFeaturesEXT::descriptorBuffer  not reported
+  optimal_performance  feature  VkPhysicalDeviceDescriptorBufferFeaturesEXT::descriptorBufferPushDescriptors  not reported
+  optimal_performance  feature  VkPhysicalDeviceMutableDescriptorTypeFeaturesEXT::mutableDescriptorType  not reported
+  optimal_performance  feature  VkPhysicalDeviceExtendedDynamicState2FeaturesEXT::extendedDynamicState2PatchControlPoints  false
+  optimal_performance  feature  VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT::graphicsPipelineLibrary  not reported
+  optimal_performance  feature  VkPhysicalDeviceMaintenance10FeaturesKHR::maintenance10  not reported
+  optimal_performance  property  VkPhysicalDeviceGraphicsPipelineLibraryPropertiesEXT.graphicsPipelineLibraryFastLinking  not reported
+  optimal_performance  property  VkPhysicalDeviceGraphicsPipelineLibraryPropertiesEXT.graphicsPipelineLibraryIndependentInterpolationDecoration  not reported
+== VP_D3D12_maximum_radv (api 1.3.204): 113 own gaps (113 open, 0 hardware/platform), +0 from none
+  baseline_features  extension  VK_EXT_dynamic_rendering_unused_attachments  missing
+  baseline_features  feature  VkPhysicalDeviceCustomBorderColorFeaturesEXT::customBorderColorWithoutFormat  false
+  baseline_features  feature  VkPhysicalDeviceTransformFeedbackFeaturesEXT::geometryStreams  false
+  baseline_features  feature  VkPhysicalDeviceVertexAttributeDivisorFeaturesEXT::vertexAttributeInstanceRateZeroDivisor  false
+  baseline_features  feature  VkPhysicalDeviceFeatures::tessellationShader  false
+  baseline_features  feature  VkPhysicalDeviceFeatures::textureCompressionBC  false
+  baseline_features  feature  VkPhysicalDeviceFeatures::pipelineStatisticsQuery  false
+  baseline_features  feature  VkPhysicalDeviceFeatures::shaderStorageImageWriteWithoutFormat  false
+  baseline_features  feature  VkPhysicalDeviceDynamicRenderingUnusedAttachmentsFeaturesEXT::dynamicRenderingUnusedAttachments  not reported
+  baseline_features  property  VkPhysicalDeviceCustomBorderColorPropertiesEXT.maxCustomBorderColorSamplers  have=24 need>=2048
+  baseline_features  property  VkPhysicalDeviceTransformFeedbackPropertiesEXT.transformFeedbackQueries  have=false need=true
+  baseline_features  property  VkPhysicalDeviceVulkan13Properties.storageTexelBufferOffsetSingleTexelAlignment  have=false need=true
+  baseline_features  property  VkPhysicalDeviceVulkan13Properties.uniformTexelBufferOffsetSingleTexelAlignment  have=false need=true
+  fl_12_0_features  feature  VkPhysicalDeviceFeatures::sparseBinding  false
+  fl_12_0_features  feature  VkPhysicalDeviceFeatures::sparseResidencyAliased  false
+  fl_12_0_features  feature  VkPhysicalDeviceFeatures::sparseResidencyBuffer  false
+  fl_12_0_features  feature  VkPhysicalDeviceFeatures::sparseResidencyImage2D  false
+  fl_12_0_features  feature  VkPhysicalDeviceFeatures::shaderResourceResidency  false
+  fl_12_0_features  feature  VkPhysicalDeviceFeatures::shaderResourceMinLod  false
+  fl_12_0_features  feature  VkPhysicalDeviceVulkan12Features::samplerFilterMinmax  false
+  fl_12_1_features  extension  VK_EXT_conservative_rasterization  missing
+  fl_12_2_features  extension  VK_KHR_ray_tracing_pipeline  missing
+  fl_12_2_features  extension  VK_KHR_acceleration_structure  missing
+  fl_12_2_features  extension  VK_KHR_deferred_host_operations  missing
+  fl_12_2_features  extension  VK_KHR_ray_query  missing
+  fl_12_2_features  extension  VK_KHR_pipeline_library  missing
+  fl_12_2_features  extension  VK_KHR_fragment_shading_rate  missing
+  fl_12_2_features  extension  VK_EXT_pipeline_library_group_handles  missing
+  fl_12_2_features  extension  VK_KHR_ray_tracing_maintenance1  missing
+  fl_12_2_features  extension  VK_EXT_mesh_shader  missing
+  fl_12_2_features  extension  VK_EXT_conservative_rasterization  missing
+  fl_12_2_features  feature  VkPhysicalDeviceAccelerationStructureFeaturesKHR::accelerationStructure  not reported
+  fl_12_2_features  feature  VkPhysicalDeviceRayTracingPipelineFeaturesKHR::rayTracingPipeline  not reported
+  fl_12_2_features  feature  VkPhysicalDeviceRayTracingPipelineFeaturesKHR::rayTracingPipelineTraceRaysIndirect  not reported
+  fl_12_2_features  feature  VkPhysicalDeviceRayTracingPipelineFeaturesKHR::rayTraversalPrimitiveCulling  not reported
+  fl_12_2_features  feature  VkPhysicalDeviceRayQueryFeaturesKHR::rayQuery  not reported
+  fl_12_2_features  feature  VkPhysicalDeviceRayTracingMaintenance1FeaturesKHR::rayTracingMaintenance1  not reported
+  fl_12_2_features  feature  VkPhysicalDeviceRayTracingMaintenance1FeaturesKHR::rayTracingPipelineTraceRaysIndirect2  not reported
+  fl_12_2_features  feature  VkPhysicalDevicePipelineLibraryGroupHandlesFeaturesEXT::pipelineLibraryGroupHandles  not reported
+  fl_12_2_features  feature  VkPhysicalDeviceMeshShaderFeaturesEXT::taskShader  not reported
+  fl_12_2_features  feature  VkPhysicalDeviceMeshShaderFeaturesEXT::meshShader  not reported
+  fl_12_2_features  feature  VkPhysicalDeviceMeshShaderFeaturesEXT::primitiveFragmentShadingRateMeshShader  not reported
+  fl_12_2_features  feature  VkPhysicalDeviceFragmentShadingRateFeaturesKHR::pipelineFragmentShadingRate  not reported
+  fl_12_2_features  feature  VkPhysicalDeviceFragmentShadingRateFeaturesKHR::primitiveFragmentShadingRate  not reported
+  fl_12_2_features  feature  VkPhysicalDeviceFragmentShadingRateFeaturesKHR::attachmentFragmentShadingRate  not reported
+  fl_12_2_features  feature  VkPhysicalDeviceFeatures::sparseResidencyImage3D  false
+  fl_12_2_features  feature  VkPhysicalDeviceVulkan12Features::shaderOutputViewportIndex  false
+  fl_12_2_features  feature  VkPhysicalDeviceVulkan12Features::shaderOutputLayer  false
+  fl_12_2_features  property  VkPhysicalDeviceConservativeRasterizationPropertiesEXT.degenerateTrianglesRasterized  not reported
+  fl_12_2_features  property  VkPhysicalDeviceConservativeRasterizationPropertiesEXT.fullyCoveredFragmentShaderInputVariable  not reported
+  fl_12_2_features  property  VkPhysicalDeviceFragmentShadingRatePropertiesKHR.fragmentShadingRateNonTrivialCombinerOps  not reported
+  fl_12_2_features  format  VK_FORMAT_R32G32_SFLOAT.bufferFeatures  missing ACCELERATION_STRUCTURE_VERTEX_BUFFER_BIT_KHR
+  fl_12_2_features  format  VK_FORMAT_R32G32B32_SFLOAT.bufferFeatures  missing ACCELERATION_STRUCTURE_VERTEX_BUFFER_BIT_KHR
+  fl_12_2_features  format  VK_FORMAT_R16G16_SFLOAT.bufferFeatures  missing ACCELERATION_STRUCTURE_VERTEX_BUFFER_BIT_KHR
+  fl_12_2_features  format  VK_FORMAT_R16G16_SNORM.bufferFeatures  missing ACCELERATION_STRUCTURE_VERTEX_BUFFER_BIT_KHR
+  fl_12_2_features  format  VK_FORMAT_R16G16B16A16_SFLOAT.bufferFeatures  missing ACCELERATION_STRUCTURE_VERTEX_BUFFER_BIT_KHR
+  fl_12_2_features  format  VK_FORMAT_R16G16B16A16_SNORM.bufferFeatures  missing ACCELERATION_STRUCTURE_VERTEX_BUFFER_BIT_KHR
+  fl_12_2_features  format  VK_FORMAT_R16G16B16A16_UNORM.bufferFeatures  missing ACCELERATION_STRUCTURE_VERTEX_BUFFER_BIT_KHR
+  fl_12_2_features  format  VK_FORMAT_R16G16_UNORM.bufferFeatures  missing ACCELERATION_STRUCTURE_VERTEX_BUFFER_BIT_KHR
+  fl_12_2_features  format  VK_FORMAT_A2B10G10R10_UNORM_PACK32.bufferFeatures  missing ACCELERATION_STRUCTURE_VERTEX_BUFFER_BIT_KHR
+  fl_12_2_features  format  VK_FORMAT_R8G8B8A8_UNORM.bufferFeatures  missing ACCELERATION_STRUCTURE_VERTEX_BUFFER_BIT_KHR
+  fl_12_2_features  format  VK_FORMAT_R8G8_UNORM.bufferFeatures  missing ACCELERATION_STRUCTURE_VERTEX_BUFFER_BIT_KHR
+  fl_12_2_features  format  VK_FORMAT_R8G8B8A8_SNORM.bufferFeatures  missing ACCELERATION_STRUCTURE_VERTEX_BUFFER_BIT_KHR
+  fl_12_2_features  format  VK_FORMAT_R8G8_SNORM.bufferFeatures  missing ACCELERATION_STRUCTURE_VERTEX_BUFFER_BIT_KHR
+  fl_12_2_properties  limit  VkPhysicalDeviceProperties.sparseProperties.residencyStandard2DBlockShape  have=false need=true
+  fl_12_2_properties  limit  VkPhysicalDeviceProperties.sparseProperties.residencyStandard3DBlockShape  have=false need=true
+  fl_12_2_properties  limit  VkPhysicalDeviceProperties.sparseProperties.residencyNonResidentStrict  have=false need=true
+  fl_12_2_properties  property  VkPhysicalDeviceVulkan12Properties.filterMinmaxSingleComponentFormats  have=false need=true
+  shader_model_66  extension  VK_EXT_shader_image_atomic_int64  missing
+  shader_model_66  feature  VkPhysicalDeviceVulkan12Features::shaderBufferInt64Atomics  false
+  shader_model_66  feature  VkPhysicalDeviceVulkan12Features::shaderSharedInt64Atomics  false
+  shader_model_66  feature  VkPhysicalDeviceShaderImageAtomicInt64FeaturesEXT::shaderImageInt64Atomics  not reported
+  optimal_performance  extension  VK_EXT_descriptor_buffer  missing
+  optimal_performance  extension  VK_EXT_mutable_descriptor_type  missing
+  optimal_performance  extension  VK_EXT_graphics_pipeline_library  missing
+  optimal_performance  extension  VK_KHR_pipeline_library  missing
+  optimal_performance  extension  VK_AMD_buffer_marker  missing
+  optimal_performance  extension  VK_KHR_maintenance10  missing
+  optimal_performance  feature  VkPhysicalDeviceDescriptorBufferFeaturesEXT::descriptorBuffer  not reported
+  optimal_performance  feature  VkPhysicalDeviceDescriptorBufferFeaturesEXT::descriptorBufferPushDescriptors  not reported
+  optimal_performance  feature  VkPhysicalDeviceMutableDescriptorTypeFeaturesEXT::mutableDescriptorType  not reported
+  optimal_performance  feature  VkPhysicalDeviceExtendedDynamicState2FeaturesEXT::extendedDynamicState2PatchControlPoints  false
+  optimal_performance  feature  VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT::graphicsPipelineLibrary  not reported
+  optimal_performance  feature  VkPhysicalDeviceMaintenance10FeaturesKHR::maintenance10  not reported
+  optimal_performance  property  VkPhysicalDeviceGraphicsPipelineLibraryPropertiesEXT.graphicsPipelineLibraryFastLinking  not reported
+  optimal_performance  property  VkPhysicalDeviceGraphicsPipelineLibraryPropertiesEXT.graphicsPipelineLibraryIndependentInterpolationDecoration  not reported
+  optional  extension  VK_KHR_fragment_shader_barycentric  missing
+  optional  extension  VK_EXT_external_memory_host  missing
+  optional  extension  VK_EXT_image_view_min_lod  missing
+  optional  extension  VK_EXT_image_sliced_view_of_3d  missing
+  optional  extension  VK_EXT_device_generated_commands  missing
+  optional  extension  VK_EXT_depth_bias_control  missing
+  optional  feature  VkPhysicalDeviceFragmentShaderBarycentricFeaturesKHR::fragmentShaderBarycentric  not reported
+  optional  feature  VkPhysicalDeviceImageViewMinLodFeaturesEXT::minLod  not reported
+  optional  feature  VkPhysicalDeviceImageSlicedViewOf3DFeaturesEXT::imageSlicedViewOf3D  not reported
+  optional  feature  VkPhysicalDeviceDeviceGeneratedCommandsFeaturesEXT::deviceGeneratedCommands  not reported
+  optional  feature  VkPhysicalDeviceDepthBiasControlFeaturesEXT::depthBiasControl  not reported
+  optional  feature  VkPhysicalDeviceDepthBiasControlFeaturesEXT::leastRepresentableValueForceUnormRepresentation  not reported
+  optional_amd  extension  VK_EXT_shader_stencil_export  missing
+  optional_amd  extension  VK_AMD_device_coherent_memory  missing
+  optional_amd  extension  VK_AMD_shader_core_properties  missing
+  optional_amd  extension  VK_AMD_shader_core_properties2  missing
+  optional_amd  extension  VK_EXT_image_compression_control  missing
+  optional_amd  extension  VK_MESA_image_alignment_control  missing
+  optional_amd  extension  VK_VALVE_shader_mixed_float_dot_product  missing
+  optional_amd  feature  VkPhysicalDeviceCoherentMemoryFeaturesAMD::deviceCoherentMemory  not reported
+  optional_amd  feature  VkPhysicalDeviceImageCompressionControlFeaturesEXT::imageCompressionControl  not reported
+  optional_amd  feature  VkPhysicalDeviceImageAlignmentControlFeaturesMESA::imageAlignmentControl  not reported
+  optional_amd  feature  VkPhysicalDeviceShaderMixedFloatDotProductFeaturesVALVE::shaderMixedFloatDotProductFloat16AccFloat32  not reported
+  optional_amd  property  VkPhysicalDeviceProperties.vendorID  have=5348 need=4098 (exact)
+  optional_amd  property  VkPhysicalDeviceVulkan12Properties.denormBehaviorIndependence  have=1 need=VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_32_BIT_ONLY (exact)
+  optional_amd  property  VkPhysicalDeviceVulkan12Properties.shaderDenormFlushToZeroFloat32  have=false need=true
+  optional_amd  property  VkPhysicalDeviceVulkan12Properties.shaderDenormPreserveFloat64  have=false need=true
+== VP_D3D12_maximum_nv (api 1.3.204): 108 own gaps (108 open, 0 hardware/platform), +0 from none
+  baseline_features  extension  VK_EXT_dynamic_rendering_unused_attachments  missing
+  baseline_features  feature  VkPhysicalDeviceCustomBorderColorFeaturesEXT::customBorderColorWithoutFormat  false
+  baseline_features  feature  VkPhysicalDeviceTransformFeedbackFeaturesEXT::geometryStreams  false
+  baseline_features  feature  VkPhysicalDeviceVertexAttributeDivisorFeaturesEXT::vertexAttributeInstanceRateZeroDivisor  false
+  baseline_features  feature  VkPhysicalDeviceFeatures::tessellationShader  false
+  baseline_features  feature  VkPhysicalDeviceFeatures::textureCompressionBC  false
+  baseline_features  feature  VkPhysicalDeviceFeatures::pipelineStatisticsQuery  false
+  baseline_features  feature  VkPhysicalDeviceFeatures::shaderStorageImageWriteWithoutFormat  false
+  baseline_features  feature  VkPhysicalDeviceDynamicRenderingUnusedAttachmentsFeaturesEXT::dynamicRenderingUnusedAttachments  not reported
+  baseline_features  property  VkPhysicalDeviceCustomBorderColorPropertiesEXT.maxCustomBorderColorSamplers  have=24 need>=2048
+  baseline_features  property  VkPhysicalDeviceTransformFeedbackPropertiesEXT.transformFeedbackQueries  have=false need=true
+  baseline_features  property  VkPhysicalDeviceVulkan13Properties.storageTexelBufferOffsetSingleTexelAlignment  have=false need=true
+  baseline_features  property  VkPhysicalDeviceVulkan13Properties.uniformTexelBufferOffsetSingleTexelAlignment  have=false need=true
+  fl_12_0_features  feature  VkPhysicalDeviceFeatures::sparseBinding  false
+  fl_12_0_features  feature  VkPhysicalDeviceFeatures::sparseResidencyAliased  false
+  fl_12_0_features  feature  VkPhysicalDeviceFeatures::sparseResidencyBuffer  false
+  fl_12_0_features  feature  VkPhysicalDeviceFeatures::sparseResidencyImage2D  false
+  fl_12_0_features  feature  VkPhysicalDeviceFeatures::shaderResourceResidency  false
+  fl_12_0_features  feature  VkPhysicalDeviceFeatures::shaderResourceMinLod  false
+  fl_12_0_features  feature  VkPhysicalDeviceVulkan12Features::samplerFilterMinmax  false
+  fl_12_1_features  extension  VK_EXT_conservative_rasterization  missing
+  fl_12_1_features_rov  extension  VK_EXT_fragment_shader_interlock  missing
+  fl_12_1_features_rov  feature  VkPhysicalDeviceFragmentShaderInterlockFeaturesEXT::fragmentShaderSampleInterlock  not reported
+  fl_12_1_features_rov  feature  VkPhysicalDeviceFragmentShaderInterlockFeaturesEXT::fragmentShaderPixelInterlock  not reported
+  fl_12_2_features  extension  VK_KHR_ray_tracing_pipeline  missing
+  fl_12_2_features  extension  VK_KHR_acceleration_structure  missing
+  fl_12_2_features  extension  VK_KHR_deferred_host_operations  missing
+  fl_12_2_features  extension  VK_KHR_ray_query  missing
+  fl_12_2_features  extension  VK_KHR_pipeline_library  missing
+  fl_12_2_features  extension  VK_KHR_fragment_shading_rate  missing
+  fl_12_2_features  extension  VK_EXT_pipeline_library_group_handles  missing
+  fl_12_2_features  extension  VK_KHR_ray_tracing_maintenance1  missing
+  fl_12_2_features  extension  VK_EXT_mesh_shader  missing
+  fl_12_2_features  extension  VK_EXT_conservative_rasterization  missing
+  fl_12_2_features  feature  VkPhysicalDeviceAccelerationStructureFeaturesKHR::accelerationStructure  not reported
+  fl_12_2_features  feature  VkPhysicalDeviceRayTracingPipelineFeaturesKHR::rayTracingPipeline  not reported
+  fl_12_2_features  feature  VkPhysicalDeviceRayTracingPipelineFeaturesKHR::rayTracingPipelineTraceRaysIndirect  not reported
+  fl_12_2_features  feature  VkPhysicalDeviceRayTracingPipelineFeaturesKHR::rayTraversalPrimitiveCulling  not reported
+  fl_12_2_features  feature  VkPhysicalDeviceRayQueryFeaturesKHR::rayQuery  not reported
+  fl_12_2_features  feature  VkPhysicalDeviceRayTracingMaintenance1FeaturesKHR::rayTracingMaintenance1  not reported
+  fl_12_2_features  feature  VkPhysicalDeviceRayTracingMaintenance1FeaturesKHR::rayTracingPipelineTraceRaysIndirect2  not reported
+  fl_12_2_features  feature  VkPhysicalDevicePipelineLibraryGroupHandlesFeaturesEXT::pipelineLibraryGroupHandles  not reported
+  fl_12_2_features  feature  VkPhysicalDeviceMeshShaderFeaturesEXT::taskShader  not reported
+  fl_12_2_features  feature  VkPhysicalDeviceMeshShaderFeaturesEXT::meshShader  not reported
+  fl_12_2_features  feature  VkPhysicalDeviceMeshShaderFeaturesEXT::primitiveFragmentShadingRateMeshShader  not reported
+  fl_12_2_features  feature  VkPhysicalDeviceFragmentShadingRateFeaturesKHR::pipelineFragmentShadingRate  not reported
+  fl_12_2_features  feature  VkPhysicalDeviceFragmentShadingRateFeaturesKHR::primitiveFragmentShadingRate  not reported
+  fl_12_2_features  feature  VkPhysicalDeviceFragmentShadingRateFeaturesKHR::attachmentFragmentShadingRate  not reported
+  fl_12_2_features  feature  VkPhysicalDeviceFeatures::sparseResidencyImage3D  false
+  fl_12_2_features  feature  VkPhysicalDeviceVulkan12Features::shaderOutputViewportIndex  false
+  fl_12_2_features  feature  VkPhysicalDeviceVulkan12Features::shaderOutputLayer  false
+  fl_12_2_features  property  VkPhysicalDeviceConservativeRasterizationPropertiesEXT.degenerateTrianglesRasterized  not reported
+  fl_12_2_features  property  VkPhysicalDeviceConservativeRasterizationPropertiesEXT.fullyCoveredFragmentShaderInputVariable  not reported
+  fl_12_2_features  property  VkPhysicalDeviceFragmentShadingRatePropertiesKHR.fragmentShadingRateNonTrivialCombinerOps  not reported
+  fl_12_2_features  format  VK_FORMAT_R32G32_SFLOAT.bufferFeatures  missing ACCELERATION_STRUCTURE_VERTEX_BUFFER_BIT_KHR
+  fl_12_2_features  format  VK_FORMAT_R32G32B32_SFLOAT.bufferFeatures  missing ACCELERATION_STRUCTURE_VERTEX_BUFFER_BIT_KHR
+  fl_12_2_features  format  VK_FORMAT_R16G16_SFLOAT.bufferFeatures  missing ACCELERATION_STRUCTURE_VERTEX_BUFFER_BIT_KHR
+  fl_12_2_features  format  VK_FORMAT_R16G16_SNORM.bufferFeatures  missing ACCELERATION_STRUCTURE_VERTEX_BUFFER_BIT_KHR
+  fl_12_2_features  format  VK_FORMAT_R16G16B16A16_SFLOAT.bufferFeatures  missing ACCELERATION_STRUCTURE_VERTEX_BUFFER_BIT_KHR
+  fl_12_2_features  format  VK_FORMAT_R16G16B16A16_SNORM.bufferFeatures  missing ACCELERATION_STRUCTURE_VERTEX_BUFFER_BIT_KHR
+  fl_12_2_features  format  VK_FORMAT_R16G16B16A16_UNORM.bufferFeatures  missing ACCELERATION_STRUCTURE_VERTEX_BUFFER_BIT_KHR
+  fl_12_2_features  format  VK_FORMAT_R16G16_UNORM.bufferFeatures  missing ACCELERATION_STRUCTURE_VERTEX_BUFFER_BIT_KHR
+  fl_12_2_features  format  VK_FORMAT_A2B10G10R10_UNORM_PACK32.bufferFeatures  missing ACCELERATION_STRUCTURE_VERTEX_BUFFER_BIT_KHR
+  fl_12_2_features  format  VK_FORMAT_R8G8B8A8_UNORM.bufferFeatures  missing ACCELERATION_STRUCTURE_VERTEX_BUFFER_BIT_KHR
+  fl_12_2_features  format  VK_FORMAT_R8G8_UNORM.bufferFeatures  missing ACCELERATION_STRUCTURE_VERTEX_BUFFER_BIT_KHR
+  fl_12_2_features  format  VK_FORMAT_R8G8B8A8_SNORM.bufferFeatures  missing ACCELERATION_STRUCTURE_VERTEX_BUFFER_BIT_KHR
+  fl_12_2_features  format  VK_FORMAT_R8G8_SNORM.bufferFeatures  missing ACCELERATION_STRUCTURE_VERTEX_BUFFER_BIT_KHR
+  fl_12_2_properties  limit  VkPhysicalDeviceProperties.sparseProperties.residencyStandard2DBlockShape  have=false need=true
+  fl_12_2_properties  limit  VkPhysicalDeviceProperties.sparseProperties.residencyStandard3DBlockShape  have=false need=true
+  fl_12_2_properties  limit  VkPhysicalDeviceProperties.sparseProperties.residencyNonResidentStrict  have=false need=true
+  fl_12_2_properties  property  VkPhysicalDeviceVulkan12Properties.filterMinmaxSingleComponentFormats  have=false need=true
+  shader_model_66  extension  VK_EXT_shader_image_atomic_int64  missing
+  shader_model_66  feature  VkPhysicalDeviceVulkan12Features::shaderBufferInt64Atomics  false
+  shader_model_66  feature  VkPhysicalDeviceVulkan12Features::shaderSharedInt64Atomics  false
+  shader_model_66  feature  VkPhysicalDeviceShaderImageAtomicInt64FeaturesEXT::shaderImageInt64Atomics  not reported
+  optimal_performance  extension  VK_EXT_descriptor_buffer  missing
+  optimal_performance  extension  VK_EXT_mutable_descriptor_type  missing
+  optimal_performance  extension  VK_EXT_graphics_pipeline_library  missing
+  optimal_performance  extension  VK_KHR_pipeline_library  missing
+  optimal_performance  extension  VK_AMD_buffer_marker  missing
+  optimal_performance  extension  VK_KHR_maintenance10  missing
+  optimal_performance  feature  VkPhysicalDeviceDescriptorBufferFeaturesEXT::descriptorBuffer  not reported
+  optimal_performance  feature  VkPhysicalDeviceDescriptorBufferFeaturesEXT::descriptorBufferPushDescriptors  not reported
+  optimal_performance  feature  VkPhysicalDeviceMutableDescriptorTypeFeaturesEXT::mutableDescriptorType  not reported
+  optimal_performance  feature  VkPhysicalDeviceExtendedDynamicState2FeaturesEXT::extendedDynamicState2PatchControlPoints  false
+  optimal_performance  feature  VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT::graphicsPipelineLibrary  not reported
+  optimal_performance  feature  VkPhysicalDeviceMaintenance10FeaturesKHR::maintenance10  not reported
+  optimal_performance  property  VkPhysicalDeviceGraphicsPipelineLibraryPropertiesEXT.graphicsPipelineLibraryFastLinking  not reported
+  optimal_performance  property  VkPhysicalDeviceGraphicsPipelineLibraryPropertiesEXT.graphicsPipelineLibraryIndependentInterpolationDecoration  not reported
+  optional  extension  VK_KHR_fragment_shader_barycentric  missing
+  optional  extension  VK_EXT_external_memory_host  missing
+  optional  extension  VK_EXT_image_view_min_lod  missing
+  optional  extension  VK_EXT_image_sliced_view_of_3d  missing
+  optional  extension  VK_EXT_device_generated_commands  missing
+  optional  extension  VK_EXT_depth_bias_control  missing
+  optional  feature  VkPhysicalDeviceFragmentShaderBarycentricFeaturesKHR::fragmentShaderBarycentric  not reported
+  optional  feature  VkPhysicalDeviceImageViewMinLodFeaturesEXT::minLod  not reported
+  optional  feature  VkPhysicalDeviceImageSlicedViewOf3DFeaturesEXT::imageSlicedViewOf3D  not reported
+  optional  feature  VkPhysicalDeviceDeviceGeneratedCommandsFeaturesEXT::deviceGeneratedCommands  not reported
+  optional  feature  VkPhysicalDeviceDepthBiasControlFeaturesEXT::depthBiasControl  not reported
+  optional  feature  VkPhysicalDeviceDepthBiasControlFeaturesEXT::leastRepresentableValueForceUnormRepresentation  not reported
+  optional_nv  extension  VK_NV_shader_sm_builtins  missing
+  optional_nv  extension  VK_NVX_binary_import  missing
+  optional_nv  extension  VK_NVX_image_view_handle  missing
+  optional_nv  extension  VK_NV_device_diagnostic_checkpoints  missing
+  optional_nv  extension  VK_NV_raw_access_chains  missing
+  optional_nv  feature  VkPhysicalDeviceRawAccessChainsFeaturesNV::shaderRawAccessChains  not reported
+  optional_nv  property  VkPhysicalDeviceProperties.vendorID  have=5348 need=4318 (exact)
+== VP_DXVK_d3d9_baseline (api 1.3.204): 1 own gaps (1 open, 0 hardware/platform), +0 from none
+  d3d9_baseline  feature  VkPhysicalDeviceFeatures::textureCompressionBC  false
+== VP_DXVK_d3d9_optimal (api 1.3.224): 27 own gaps (27 open, 0 hardware/platform), +0 from none
+  dxvk_common_optional  extension  VK_KHR_maintenance10  missing
+  dxvk_common_optional  extension  VK_KHR_maintenance11  missing
+  dxvk_common_optional  extension  VK_EXT_descriptor_heap  missing
+  dxvk_common_optional  extension  VK_EXT_dynamic_rendering_unused_attachments  missing
+  dxvk_common_optional  extension  VK_EXT_extended_dynamic_state3  missing
+  dxvk_common_optional  feature  VkPhysicalDeviceMaintenance10FeaturesKHR::maintenance10  not reported
+  dxvk_common_optional  feature  VkPhysicalDeviceMaintenance11FeaturesKHR::maintenance11  not reported
+  dxvk_common_optional  feature  VkPhysicalDeviceDescriptorHeapFeaturesEXT::descriptorHeap  not reported
+  dxvk_common_optional  feature  VkPhysicalDeviceExtendedDynamicState3FeaturesEXT::extendedDynamicState3AlphaToCoverageEnable  not reported
+  dxvk_common_optional  feature  VkPhysicalDeviceExtendedDynamicState3FeaturesEXT::extendedDynamicState3DepthClipEnable  not reported
+  dxvk_common_optional  feature  VkPhysicalDeviceExtendedDynamicState3FeaturesEXT::extendedDynamicState3RasterizationSamples  not reported
+  dxvk_common_optional  feature  VkPhysicalDeviceExtendedDynamicState3FeaturesEXT::extendedDynamicState3SampleMask  not reported
+  dxvk_common_optional  feature  VkPhysicalDeviceExtendedDynamicState3FeaturesEXT::extendedDynamicState3LineRasterizationMode  not reported
+  dxvk_common_optional  feature  VkPhysicalDeviceExtendedDynamicState3FeaturesEXT::extendedDynamicState3SampleLocationsEnable  not reported
+  dxvk_common_optional  feature  VkPhysicalDeviceDynamicRenderingUnusedAttachmentsFeaturesEXT::dynamicRenderingUnusedAttachments  not reported
+  d3d9_baseline  feature  VkPhysicalDeviceFeatures::textureCompressionBC  false
+  d3d9_optional  extension  VK_EXT_depth_bias_control  missing
+  d3d9_optional  extension  VK_EXT_non_seamless_cube_map  missing
+  d3d9_optional  extension  VK_EXT_sample_locations  missing
+  d3d9_optional  feature  VkPhysicalDeviceFeatures::pipelineStatisticsQuery  false
+  d3d9_optional  feature  VkPhysicalDeviceVertexAttributeDivisorFeaturesEXT::vertexAttributeInstanceRateZeroDivisor  false
+  d3d9_optional  feature  VkPhysicalDeviceDepthBiasControlFeaturesEXT::depthBiasControl  not reported
+  d3d9_optional  feature  VkPhysicalDeviceDepthBiasControlFeaturesEXT::leastRepresentableValueForceUnormRepresentation  not reported
+  d3d9_optional  feature  VkPhysicalDeviceDepthBiasControlFeaturesEXT::floatRepresentation  not reported
+  d3d9_optional  feature  VkPhysicalDeviceDepthBiasControlFeaturesEXT::depthBiasExact  not reported
+  d3d9_optional  feature  VkPhysicalDeviceCustomBorderColorFeaturesEXT::customBorderColorWithoutFormat  false
+  d3d9_optional  feature  VkPhysicalDeviceNonSeamlessCubeMapFeaturesEXT::nonSeamlessCubeMap  not reported
+== VP_DXVK_d3d10_level_10_1_baseline (api 1.3.204): 2 own gaps (2 open, 0 hardware/platform), +0 from none
+  d3d11_baseline  feature  VkPhysicalDeviceFeatures::textureCompressionBC  false
+  d3d11_baseline  feature  VkPhysicalDeviceTransformFeedbackFeaturesEXT::geometryStreams  false
+== VP_DXVK_d3d11_level_11_0_baseline (api 1.3.204): 3 own gaps (3 open, 0 hardware/platform), +0 from none
+  d3d11_baseline  feature  VkPhysicalDeviceFeatures::textureCompressionBC  false
+  d3d11_baseline  feature  VkPhysicalDeviceTransformFeedbackFeaturesEXT::geometryStreams  false
+  d3d11_level11_0  feature  VkPhysicalDeviceFeatures::tessellationShader  false
+== VP_DXVK_d3d11_level_11_1_baseline (api 1.3.204): 3 own gaps (3 open, 0 hardware/platform), +0 from none
+  d3d11_baseline  feature  VkPhysicalDeviceFeatures::textureCompressionBC  false
+  d3d11_baseline  feature  VkPhysicalDeviceTransformFeedbackFeaturesEXT::geometryStreams  false
+  d3d11_level11_0  feature  VkPhysicalDeviceFeatures::tessellationShader  false
+== VP_DXVK_d3d11_level_11_1_optimal (api 1.3.204): 25 own gaps (25 open, 0 hardware/platform), +0 from none
+  dxvk_common_optional  extension  VK_KHR_maintenance10  missing
+  dxvk_common_optional  extension  VK_KHR_maintenance11  missing
+  dxvk_common_optional  extension  VK_EXT_descriptor_heap  missing
+  dxvk_common_optional  extension  VK_EXT_dynamic_rendering_unused_attachments  missing
+  dxvk_common_optional  extension  VK_EXT_extended_dynamic_state3  missing
+  dxvk_common_optional  feature  VkPhysicalDeviceMaintenance10FeaturesKHR::maintenance10  not reported
+  dxvk_common_optional  feature  VkPhysicalDeviceMaintenance11FeaturesKHR::maintenance11  not reported
+  dxvk_common_optional  feature  VkPhysicalDeviceDescriptorHeapFeaturesEXT::descriptorHeap  not reported
+  dxvk_common_optional  feature  VkPhysicalDeviceExtendedDynamicState3FeaturesEXT::extendedDynamicState3AlphaToCoverageEnable  not reported
+  dxvk_common_optional  feature  VkPhysicalDeviceExtendedDynamicState3FeaturesEXT::extendedDynamicState3DepthClipEnable  not reported
+  dxvk_common_optional  feature  VkPhysicalDeviceExtendedDynamicState3FeaturesEXT::extendedDynamicState3RasterizationSamples  not reported
+  dxvk_common_optional  feature  VkPhysicalDeviceExtendedDynamicState3FeaturesEXT::extendedDynamicState3SampleMask  not reported
+  dxvk_common_optional  feature  VkPhysicalDeviceExtendedDynamicState3FeaturesEXT::extendedDynamicState3LineRasterizationMode  not reported
+  dxvk_common_optional  feature  VkPhysicalDeviceExtendedDynamicState3FeaturesEXT::extendedDynamicState3SampleLocationsEnable  not reported
+  dxvk_common_optional  feature  VkPhysicalDeviceDynamicRenderingUnusedAttachmentsFeaturesEXT::dynamicRenderingUnusedAttachments  not reported
+  d3d11_baseline  feature  VkPhysicalDeviceFeatures::textureCompressionBC  false
+  d3d11_baseline  feature  VkPhysicalDeviceTransformFeedbackFeaturesEXT::geometryStreams  false
+  d3d11_baseline_optional  extension  VK_EXT_depth_bias_control  missing
+  d3d11_baseline_optional  feature  VkPhysicalDeviceFeatures::pipelineStatisticsQuery  false
+  d3d11_baseline_optional  feature  VkPhysicalDeviceVertexAttributeDivisorFeaturesEXT::vertexAttributeInstanceRateZeroDivisor  false
+  d3d11_baseline_optional  feature  VkPhysicalDeviceCustomBorderColorFeaturesEXT::customBorderColorWithoutFormat  false
+  d3d11_baseline_optional  feature  VkPhysicalDeviceDepthBiasControlFeaturesEXT::depthBiasControl  not reported
+  d3d11_baseline_optional  feature  VkPhysicalDeviceDepthBiasControlFeaturesEXT::leastRepresentableValueForceUnormRepresentation  not reported
+  d3d11_baseline_optional  feature  VkPhysicalDeviceDepthBiasControlFeaturesEXT::depthBiasExact  not reported
+  d3d11_level11_0  feature  VkPhysicalDeviceFeatures::tessellationShader  false
+== VP_DXVK_d3d11_level_12_0_optimal (api 1.3.204): 34 own gaps (34 open, 0 hardware/platform), +0 from none
+  dxvk_common_optional  extension  VK_KHR_maintenance10  missing
+  dxvk_common_optional  extension  VK_KHR_maintenance11  missing
+  dxvk_common_optional  extension  VK_EXT_descriptor_heap  missing
+  dxvk_common_optional  extension  VK_EXT_dynamic_rendering_unused_attachments  missing
+  dxvk_common_optional  extension  VK_EXT_extended_dynamic_state3  missing
+  dxvk_common_optional  feature  VkPhysicalDeviceMaintenance10FeaturesKHR::maintenance10  not reported
+  dxvk_common_optional  feature  VkPhysicalDeviceMaintenance11FeaturesKHR::maintenance11  not reported
+  dxvk_common_optional  feature  VkPhysicalDeviceDescriptorHeapFeaturesEXT::descriptorHeap  not reported
+  dxvk_common_optional  feature  VkPhysicalDeviceExtendedDynamicState3FeaturesEXT::extendedDynamicState3AlphaToCoverageEnable  not reported
+  dxvk_common_optional  feature  VkPhysicalDeviceExtendedDynamicState3FeaturesEXT::extendedDynamicState3DepthClipEnable  not reported
+  dxvk_common_optional  feature  VkPhysicalDeviceExtendedDynamicState3FeaturesEXT::extendedDynamicState3RasterizationSamples  not reported
+  dxvk_common_optional  feature  VkPhysicalDeviceExtendedDynamicState3FeaturesEXT::extendedDynamicState3SampleMask  not reported
+  dxvk_common_optional  feature  VkPhysicalDeviceExtendedDynamicState3FeaturesEXT::extendedDynamicState3LineRasterizationMode  not reported
+  dxvk_common_optional  feature  VkPhysicalDeviceExtendedDynamicState3FeaturesEXT::extendedDynamicState3SampleLocationsEnable  not reported
+  dxvk_common_optional  feature  VkPhysicalDeviceDynamicRenderingUnusedAttachmentsFeaturesEXT::dynamicRenderingUnusedAttachments  not reported
+  d3d11_baseline  feature  VkPhysicalDeviceFeatures::textureCompressionBC  false
+  d3d11_baseline  feature  VkPhysicalDeviceTransformFeedbackFeaturesEXT::geometryStreams  false
+  d3d11_baseline_optional  extension  VK_EXT_depth_bias_control  missing
+  d3d11_baseline_optional  feature  VkPhysicalDeviceFeatures::pipelineStatisticsQuery  false
+  d3d11_baseline_optional  feature  VkPhysicalDeviceVertexAttributeDivisorFeaturesEXT::vertexAttributeInstanceRateZeroDivisor  false
+  d3d11_baseline_optional  feature  VkPhysicalDeviceCustomBorderColorFeaturesEXT::customBorderColorWithoutFormat  false
+  d3d11_baseline_optional  feature  VkPhysicalDeviceDepthBiasControlFeaturesEXT::depthBiasControl  not reported
+  d3d11_baseline_optional  feature  VkPhysicalDeviceDepthBiasControlFeaturesEXT::leastRepresentableValueForceUnormRepresentation  not reported
+  d3d11_baseline_optional  feature  VkPhysicalDeviceDepthBiasControlFeaturesEXT::depthBiasExact  not reported
+  d3d11_level11_0  feature  VkPhysicalDeviceFeatures::tessellationShader  false
+  d3d11_level12_0  feature  VkPhysicalDeviceFeatures::shaderResourceResidency  false
+  d3d11_level12_0  feature  VkPhysicalDeviceFeatures::shaderResourceMinLod  false
+  d3d11_level12_0  feature  VkPhysicalDeviceFeatures::sparseBinding  false
+  d3d11_level12_0  feature  VkPhysicalDeviceFeatures::sparseResidencyBuffer  false
+  d3d11_level12_0  feature  VkPhysicalDeviceFeatures::sparseResidencyAliased  false
+  d3d11_level12_0  feature  VkPhysicalDeviceFeatures::sparseResidencyImage2D  false
+  d3d11_level12_0  feature  VkPhysicalDeviceVulkan12Features::samplerFilterMinmax  false
+  d3d11_level12_0  limit  VkPhysicalDeviceProperties.sparseProperties.residencyStandard2DBlockShape  have=false need=true
+  d3d11_level12_0  limit  VkPhysicalDeviceProperties.sparseProperties.residencyNonResidentStrict  have=false need=true
+== VP_DXVK_d3d11_level_12_1_optimal (api 1.3.204): 39 own gaps (39 open, 0 hardware/platform), +0 from none
+  dxvk_common_optional  extension  VK_KHR_maintenance10  missing
+  dxvk_common_optional  extension  VK_KHR_maintenance11  missing
+  dxvk_common_optional  extension  VK_EXT_descriptor_heap  missing
+  dxvk_common_optional  extension  VK_EXT_dynamic_rendering_unused_attachments  missing
+  dxvk_common_optional  extension  VK_EXT_extended_dynamic_state3  missing
+  dxvk_common_optional  feature  VkPhysicalDeviceMaintenance10FeaturesKHR::maintenance10  not reported
+  dxvk_common_optional  feature  VkPhysicalDeviceMaintenance11FeaturesKHR::maintenance11  not reported
+  dxvk_common_optional  feature  VkPhysicalDeviceDescriptorHeapFeaturesEXT::descriptorHeap  not reported
+  dxvk_common_optional  feature  VkPhysicalDeviceExtendedDynamicState3FeaturesEXT::extendedDynamicState3AlphaToCoverageEnable  not reported
+  dxvk_common_optional  feature  VkPhysicalDeviceExtendedDynamicState3FeaturesEXT::extendedDynamicState3DepthClipEnable  not reported
+  dxvk_common_optional  feature  VkPhysicalDeviceExtendedDynamicState3FeaturesEXT::extendedDynamicState3RasterizationSamples  not reported
+  dxvk_common_optional  feature  VkPhysicalDeviceExtendedDynamicState3FeaturesEXT::extendedDynamicState3SampleMask  not reported
+  dxvk_common_optional  feature  VkPhysicalDeviceExtendedDynamicState3FeaturesEXT::extendedDynamicState3LineRasterizationMode  not reported
+  dxvk_common_optional  feature  VkPhysicalDeviceExtendedDynamicState3FeaturesEXT::extendedDynamicState3SampleLocationsEnable  not reported
+  dxvk_common_optional  feature  VkPhysicalDeviceDynamicRenderingUnusedAttachmentsFeaturesEXT::dynamicRenderingUnusedAttachments  not reported
+  d3d11_baseline  feature  VkPhysicalDeviceFeatures::textureCompressionBC  false
+  d3d11_baseline  feature  VkPhysicalDeviceTransformFeedbackFeaturesEXT::geometryStreams  false
+  d3d11_baseline_optional  extension  VK_EXT_depth_bias_control  missing
+  d3d11_baseline_optional  feature  VkPhysicalDeviceFeatures::pipelineStatisticsQuery  false
+  d3d11_baseline_optional  feature  VkPhysicalDeviceVertexAttributeDivisorFeaturesEXT::vertexAttributeInstanceRateZeroDivisor  false
+  d3d11_baseline_optional  feature  VkPhysicalDeviceCustomBorderColorFeaturesEXT::customBorderColorWithoutFormat  false
+  d3d11_baseline_optional  feature  VkPhysicalDeviceDepthBiasControlFeaturesEXT::depthBiasControl  not reported
+  d3d11_baseline_optional  feature  VkPhysicalDeviceDepthBiasControlFeaturesEXT::leastRepresentableValueForceUnormRepresentation  not reported
+  d3d11_baseline_optional  feature  VkPhysicalDeviceDepthBiasControlFeaturesEXT::depthBiasExact  not reported
+  d3d11_level11_0  feature  VkPhysicalDeviceFeatures::tessellationShader  false
+  d3d11_level12_0  feature  VkPhysicalDeviceFeatures::shaderResourceResidency  false
+  d3d11_level12_0  feature  VkPhysicalDeviceFeatures::shaderResourceMinLod  false
+  d3d11_level12_0  feature  VkPhysicalDeviceFeatures::sparseBinding  false
+  d3d11_level12_0  feature  VkPhysicalDeviceFeatures::sparseResidencyBuffer  false
+  d3d11_level12_0  feature  VkPhysicalDeviceFeatures::sparseResidencyAliased  false
+  d3d11_level12_0  feature  VkPhysicalDeviceFeatures::sparseResidencyImage2D  false
+  d3d11_level12_0  feature  VkPhysicalDeviceVulkan12Features::samplerFilterMinmax  false
+  d3d11_level12_0  limit  VkPhysicalDeviceProperties.sparseProperties.residencyStandard2DBlockShape  have=false need=true
+  d3d11_level12_0  limit  VkPhysicalDeviceProperties.sparseProperties.residencyNonResidentStrict  have=false need=true
+  d3d11_level12_1  extension  VK_EXT_conservative_rasterization  missing
+  d3d11_level12_1  extension  VK_EXT_fragment_shader_interlock  missing
+  d3d11_level12_1  feature  VkPhysicalDeviceFragmentShaderInterlockFeaturesEXT::fragmentShaderPixelInterlock  not reported
+  d3d11_level12_1  property  VkPhysicalDeviceConservativeRasterizationPropertiesEXT.degenerateTrianglesRasterized  not reported
+  d3d11_level12_1  property  VkPhysicalDeviceConservativeRasterizationPropertiesEXT.fullyCoveredFragmentShaderInputVariable  not reported
+TOTAL gaps=632 open=632 blocked=0 device api=1.4.370 device extensions=152

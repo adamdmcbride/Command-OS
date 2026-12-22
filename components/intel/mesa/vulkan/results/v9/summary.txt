@@ -1,0 +1,18 @@
+fp16n: END fp16n checks=2561 fail=0 gpu=1 
+bsamp: END bsamp checks=400 fail=200 gpu=1 
+FAIL bsamp.c:120 VS sampler 0: 0 255 0 0 want 0 255 0 255
+FAIL bsamp.c:120 VS sampler 1: 0 0 255 0 want 0 0 255 255
+FAIL bsamp.c:120 VS sampler 2: 255 255 0 0 want 255 255 0 255
+FAIL bsamp.c:120 VS sampler 3: 255 255 255 0 want 255 255 255 255
+FAIL bsamp.c:120 VS sampler 4: 0 0 255 0 want 0 255 0 255
+vsamp8: END vsamp8 checks=16 fail=6 gpu=1 
+FAIL bsamp.c:120 VS sampler 1: 0 255 0 255 want 0 0 255 255
+FAIL bsamp.c:120 VS sampler 2: 0 255 0 255 want 255 255 0 255
+FAIL bsamp.c:120 VS sampler 3: 0 255 0 255 want 255 255 255 255
+FAIL bsamp.c:120 VS sampler 5: 0 255 0 255 want 0 0 255 255
+FAIL bsamp.c:120 VS sampler 6: 0 255 0 255 want 255 255 0 255
+dix: END dix checks=257 fail=0 gpu=1 
+fp16: END fp16 checks=3074 fail=0 gpu=1 
+subgrp: END subgrp checks=1281 fail=0 gpu=1 
+b1img: END b1img checks=19 fail=0 gpu=1 
+GPURUN rc=0 max=55C verdict=ok

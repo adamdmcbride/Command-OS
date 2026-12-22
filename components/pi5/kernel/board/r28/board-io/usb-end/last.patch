@@ -1,0 +1,35 @@
+--- a/drivers/usb/host/xhci-ring.c
++++ b/drivers/usb/host/xhci-ring.c
+@@ -3595,5 +3595,25 @@
+ 	return (total_packet_count - ((transferred + trb_buff_len) / maxp));
+ }
++
++/* Bulk queues compute more after resolving the final bounce length. */
++static u32 xhci_bulk_remainder(struct xhci_hcd *xhci, u32 queued, u32 bytes,
++			       u32 total, struct urb *urb, bool more)
++{
++	u32 end;
++	u32 maxp;
++
++	/* Keep the original byte count for pre-1.0 non-MTK hosts. */
++	if (xhci->hci_version < 0x100 && !(xhci->quirks & XHCI_MTK_HOST))
++		return (total - queued) >> 10;
++	if (!more || !(queued | bytes))
++		return 0;
+ 
++	/* Only legacy MTK reaches here below 1.0. */
++	end = queued + (xhci->hci_version < 0x100 ? 0 : bytes);
++
++	maxp = xhci_usb_endpoint_maxp(urb->dev, urb->ep);
++	/* A non-final TRB implies a non-empty TD. */
++	return (total - 1) / maxp - end / maxp + 1;
++}
+ 
+ static int xhci_align_td(struct xhci_hcd *xhci, struct urb *urb, u32 enqd_len,
+@@ -3776,5 +3796,5 @@
+ 
+ 		/* Set the TRB length, TD size, and interrupter fields. */
+-		remainder = xhci_td_remainder(xhci, enqd_len, trb_buff_len,
++		remainder = xhci_bulk_remainder(xhci, enqd_len, trb_buff_len,
+ 					      full_len, urb, more_trbs_coming);
+ 

@@ -1,0 +1,17 @@
+#!/bin/sh
+# Steam's "Switch to Desktop" and "Return to Gaming Mode" call this.
+if [ "${COMMAND_GAMING_SESSION:-}" = 1 ]; then
+    # Inside Gaming Mode on tty2: go back to the desktop it was opened from.
+    case "${1:-}" in
+        plasma|plasma-persistent|desktop|omarchy|steam)
+            exec /usr/bin/systemctl start --no-block command-desktop-switch@back.service ;;
+        gamescope|gamescope-persistent|gaming|big-picture) exit 0 ;;
+        *) exit 64 ;;
+    esac
+fi
+case "${1:-}" in
+    plasma|plasma-persistent|desktop|omarchy) exec /usr/local/bin/command-os-session switch desktop ;;
+    steam) exec /usr/local/bin/command-os-session switch steam ;;
+    gamescope|gamescope-persistent|gaming|big-picture) exec /usr/local/bin/command-os-session switch gaming ;;
+    *) exit 64 ;;
+esac

@@ -1,0 +1,160 @@
+--- a/src/gallium/auxiliary/meson.build
++++ b/src/gallium/auxiliary/meson.build
+@@ -99,6 +99,7 @@
+   'util/u_trace_gallium.c',
+   'util/u_trace_gallium.h',
+   'util/u_upload_mgr.c',
++  'util/u_hsw_indices.cpp',
+   'util/u_upload_mgr.h',
+   'util/u_vbuf.c',
+   'util/u_vbuf.h',
+--- a/src/gallium/auxiliary/util/u_upload_mgr.c
++++ b/src/gallium/auxiliary/util/u_upload_mgr.c
+@@ -36,9 +36,11 @@
+ #include "util/u_math.h"
+ 
+ #include "u_upload_mgr.h"
++#include "u_hsw_indices.h"
+ 
+ 
+ struct u_upload_mgr {
++   struct hsw_index_cache hsw;
+    struct pipe_context *pipe;
+ 
+    unsigned default_size;  /* Minimum size of the upload buffer, in bytes. */
+@@ -67,6 +69,10 @@
+    if (!upload)
+       return NULL;
+ 
++   upload->hsw.enabled = !clientptr_heap &&
++      pipe->screen->caps.vendor_id == 0x8086 &&
++      pipe->screen->caps.device_id == 0x0a2e &&
++      debug_get_bool_option("CROCUS_HSW_REUSE_INDICES", false);
+    upload->pipe = pipe;
+    upload->default_size = default_size;
+    upload->bind = bind;
+@@ -161,6 +167,7 @@
+ 
+    pipe_buffer_unmap(upload->pipe, upload->transfer);
+    upload->transfer = NULL;
++   upload->hsw.length = 0;
+    upload->map = NULL;
+ }
+ 
+@@ -177,6 +184,7 @@
+ {
+    /* Unmap and unreference the upload buffer. */
+    upload_unmap_internal(upload, true);
++   upload->hsw.length = 0;
+    upload->buffer_size = 0;
+ }
+ 
+@@ -416,3 +424,22 @@
+    pipe_resource_release(upload->pipe, releasebuf);
+    pipe_resource_reference(outbuf, pres);
+ }
++
++// Private to the threaded single-draw index path. Never reuse writable uploads.
++void
++u_upload_draw_indices(struct u_upload_mgr *upload, unsigned size,
++                      const void *data, unsigned *offset,
++                      struct pipe_resource **out, struct pipe_resource **release)
++{
++   const bool eligible = upload->hsw.enabled && upload->map_persistent &&
++      !force_reallocate() && size <= sizeof(upload->hsw.bytes);
++   if (eligible && upload->buffer && upload->map &&
++       hsw_match_indices(&upload->hsw, data, size, upload->offset, offset)) {
++      *out = upload->buffer;
++      *release = NULL;
++      return;
++   }
++   u_upload_data(upload, 0, size, 4, data, offset, out, release);
++   if (eligible && *out && upload->map)
++      hsw_store_indices(&upload->hsw, data, size, *offset);
++}
+--- a/src/gallium/auxiliary/util/u_threaded_context.c
++++ b/src/gallium/auxiliary/util/u_threaded_context.c
+@@ -31,6 +31,7 @@
+ #include "util/u_inlines.h"
+ #include "util/u_memory.h"
+ #include "util/u_upload_mgr.h"
++#include "u_hsw_indices.h"
+ #include "driver_trace/tr_context.h"
+ #include "util/log.h"
+ #include "util/perf/cpu_trace.h"
+@@ -4452,7 +4453,7 @@
+     * e.g. transfer_unmap and flush partially-uninitialized draw_vbo
+     * to the driver if it was done afterwards.
+     */
+-   u_upload_data(tc->base.stream_uploader, 0, size, 4,
++   u_upload_draw_indices(tc->base.stream_uploader, size,
+                  (uint8_t*)info->index.user + draws[0].start * index_size,
+                  &offset, &buffer, &releasebuf);
+    if (unlikely(!buffer))
+@@ -4493,7 +4494,7 @@
+     * e.g. transfer_unmap and flush partially-uninitialized draw_vbo
+     * to the driver if it was done afterwards.
+     */
+-   u_upload_data(tc->base.stream_uploader, 0, size, 4,
++   u_upload_draw_indices(tc->base.stream_uploader, size,
+                  (uint8_t*)info->index.user + draws[0].start * index_size,
+                  &offset, &buffer, &releasebuf);
+    if (unlikely(!buffer))
+--- /dev/null
++++ b/src/gallium/auxiliary/util/u_hsw_indices.h
+@@ -0,0 +1,23 @@
++// SPDX-License-Identifier: MIT
++#pragma once
++#include <stdbool.h>
++struct pipe_resource;
++struct u_upload_mgr;
++struct hsw_index_cache {
++   unsigned offset, length;
++   unsigned char bytes[32];
++   bool enabled;
++};
++#ifdef __cplusplus
++extern "C" {
++#endif
++void u_upload_draw_indices(struct u_upload_mgr *, unsigned size,
++                           const void *data, unsigned *offset,
++                           struct pipe_resource **buffer, struct pipe_resource **release);
++bool hsw_match_indices(const struct hsw_index_cache *, const void *, unsigned size,
++                       unsigned used, unsigned *offset);
++void hsw_store_indices(struct hsw_index_cache *, const void *, unsigned size,
++                       unsigned offset);
++#ifdef __cplusplus
++}
++#endif
+--- /dev/null
++++ b/src/gallium/auxiliary/util/u_hsw_indices.cpp
+@@ -0,0 +1,29 @@
++// SPDX-License-Identifier: MIT
++#include "u_hsw_indices.h"
++#include <cstring>
++
++// A client pointer may be reused with different contents. Compare the bytes,
++// never the pointer or GPU mapping. The owner invalidates on unmap or rollover.
++extern "C" bool
++hsw_match_indices(const hsw_index_cache *c, const void *data, unsigned size,
++                  unsigned used, unsigned *offset)
++{
++   if (!size || size > sizeof(c->bytes) || size != c->length ||
++       c->offset > used || size > used - c->offset ||
++       (c->offset & 3u) || std::memcmp(data, c->bytes, size))
++      return false;
++   *offset = c->offset;
++   return true;
++}
++
++extern "C" void
++hsw_store_indices(hsw_index_cache *c, const void *data, unsigned size,
++                  unsigned offset)
++{
++   c->length = 0;
++   if (!size || size > sizeof(c->bytes) || (offset & 3u))
++      return;
++   std::memcpy(c->bytes, data, size);
++   c->offset = offset;
++   c->length = size;
++}

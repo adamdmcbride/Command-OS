@@ -1,0 +1,179 @@
+#!/bin/bash
+# Keep the previous working Command OS system beside the current one, so a failed update can be undone by
+# booting the kept copy (R-0647 item 3). Needs the home folder split out first (split-home), so the copy
+# holds the system only. Run from Pi OS as root while Command OS is not running.
+#   keep-previous check           say what exists; change nothing
+#   keep-previous save [--replace] copy Command.img to Command-previous.img, verify it, record its boot folder
+#   keep-previous swap            exchange the two images and their boot folders; run it again to undo
+#   keep-previous set-boot FOLDER  record the card boot folder (os_prefix) that now goes with Command.img
+# Each image's boot folder is kept in IMAGE.boot beside it, tied to the image by its inode, so a swap
+# that is cut short is finished by running swap again; a third, temporary name means one of the two
+# images is always in place. Home.img, config.txt, cmdline.txt and tryboot.txt are never changed: tryboot.txt is only read, and the os_prefix line it needs is printed.
+set -euo pipefail
+base=${COMMAND_OS_DUAL_BOOT:-/var/lib/command-os/dual-boot}
+card=${COMMAND_OS_CARD_BOOT:-/boot/firmware}
+tryboot=${COMMAND_OS_TRYBOOT:-$card/tryboot.txt}
+keep=$(( ${COMMAND_OS_KEEP_FREE_GIB:-16} << 30 ))
+current=$base/Command.img previous=$base/Command-previous.img temp=$base/Command.img.swapping
+work=$(mktemp -d) loop=
+say() { printf '%s\n' "$*"; }
+stop() { say "keep-previous: $*" >&2; exit 1; }
+finish() {
+    mountpoint -q "$work/root" && umount "$work/root"
+    [[ -n $loop ]] && losetup -d "$loop"
+    rm -rf "$work"
+}
+trap finish EXIT
+
+(( EUID == 0 )) || stop "run as root"
+cmd=${1:-}
+case $cmd in
+check|swap) (( $# == 1 )) || stop "use: keep-previous $cmd" ;;
+save) [[ $# == 1 || ${2:-} == --replace ]] || stop "use: keep-previous save [--replace]" ;;
+set-boot) [[ $# == 2 && $2 =~ ^[A-Za-z0-9._-]+/?$ ]] || stop "use: keep-previous set-boot FOLDER (a folder on $card)" ;;
+*) stop "use: keep-previous check|save [--replace]|swap|set-boot FOLDER" ;;
+esac
+[[ -d $base ]] || stop "$base is missing; run this from Pi OS"
+
+inode() { stat -c %i "$1"; }
+in_use() { [[ -e $1 && -n $(losetup -j "$1") ]]; }
+gb() { say "$(( $1 / 1000000000 ))"; }
+used() { du -B1 "$1" | cut -f1; }
+# The boot folder recorded for an image: whichever record carries the image's inode. Records are only
+# ever renamed, never rewritten, during a swap, so a cut-short swap loses none of them.
+records=("$current.boot" "$previous.boot" "$temp.boot")
+record_inode() { sed -n 's/^inode=//p' "$1"; }
+folder_of() {
+    local r n
+    [[ -f $1 ]] || return 0
+    n=$(inode "$1")
+    for r in "${records[@]}"; do
+        [[ -f $r && $(record_inode "$r") == "$n" ]] && { sed -n 's/^os_prefix=//p' "$r"; return 0; }
+    done
+    return 0
+}
+write_record() { # image folder
+    printf 'os_prefix=%s\ninode=%s\n' "$2" "$(inode "$1")" > "$1.boot.new"
+    mv -f "$1.boot.new" "$1.boot"
+}
+# The record name an existing record belongs at, or nothing for a record whose image is gone.
+home_of() {
+    local n img; n=$(record_inode "$1")
+    for img in "$current" "$previous"; do [[ -f $img && $(inode "$img") == "$n" ]] && { say "$img.boot"; return 0; }; done
+    return 0
+}
+misplaced() { local r; for r in "${records[@]}"; do [[ -f $r && -n $(home_of "$r") && $(home_of "$r") != "$r" ]] && return 0; done; return 1; }
+# Move every record to its image's name. A record that belongs to no image is dropped only when it is in
+# the way. A crossed pair goes through the temporary name, one rename at a time.
+place_records() {
+    local r t moved
+    for _ in 1 2 3 4; do
+        misplaced || break
+        moved=no
+        for r in "${records[@]}"; do
+            [[ -f $r ]] || continue
+            t=$(home_of "$r"); [[ -n $t && $t != "$r" ]] || continue
+            if [[ -f $t && -z $(home_of "$t") ]]; then rm -f "$t"; fi
+            if [[ ! -e $t ]]; then mv -T "$r" "$t"; moved=yes; fi
+        done
+        if [[ $moved == no ]]; then
+            [[ ! -e $temp.boot ]] || stop "cannot place the boot-folder records; look at $base/*.boot"
+            mv -T "$current.boot" "$temp.boot"
+        fi
+    done
+    if misplaced; then stop "cannot place the boot-folder records; look at $base/*.boot"; fi
+    # A record left at the temporary name whose image is gone is of no use.
+    if [[ -f $temp.boot && -z $(home_of "$temp.boot") ]]; then rm -f "$temp.boot"; fi
+}
+tryboot_prefix() { [[ -r $tryboot ]] && sed -n 's/^[[:space:]]*os_prefix=\([^[:space:]#]*\).*/\1/p' "$tryboot" | tail -1; true; }
+# Look inside an image read-only and set state: Command OS or not, home split or not, and whether the old
+# home copy is still inside.
+inspect() {
+    loop=$(losetup --find --show --partscan --read-only "$1")
+    udevadm settle --timeout=15 2>/dev/null || true
+    mkdir -p "$work/root"
+    if ! mount -t ext4 -o ro,noload "${loop}p2" "$work/root" 2>/dev/null; then
+        losetup -d "$loop"; loop=; state=unreadable; return 0
+    fi
+    local r=$work/root
+    if grep -Eq '^ID="?steamos"?$' "$r/usr/lib/os-release" 2>/dev/null; then state=command-os; else state=not-command-os; fi
+    if grep -qF " /home ext4 " "$r/etc/fstab" 2>/dev/null; then state+=" split"; else state+=" not-split"; fi
+    if [[ -e $r/home.before-split ]]; then state+=" old-home-inside"; fi
+    umount "$work/root"; losetup -d "$loop"; loop=
+}
+show_boot() { # folder
+    local now; now=$(tryboot_prefix)
+    if [[ -z $1 ]]; then say "Command.img has no recorded boot folder; record it with: keep-previous set-boot FOLDER"
+    elif [[ $now == "$1" ]]; then say "tryboot.txt already has os_prefix=$1"
+    else say "the next one-time Command boot needs this line in tryboot.txt (now ${now:+os_prefix=}${now:-no os_prefix}): os_prefix=$1"
+    fi
+}
+# Finish a swap that was cut short: the image renames first, then the records. Sets resumed=yes.
+resumed=no
+resume() {
+    if [[ -e $temp ]]; then
+        [[ ! -e $current || ! -e $previous ]] || stop "$temp, Command.img and Command-previous.img all exist; look before going on"
+        [[ -e $current ]] || mv -T "$previous" "$current"
+        mv -T "$temp" "$previous"
+        resumed=yes
+    fi
+    if [[ -e $temp.boot ]] || misplaced; then place_records; resumed=yes; fi
+    return 0
+}
+
+case $cmd in
+check)
+    for img in "$current" "$previous"; do
+        name=$(basename "$img")
+        if [[ ! -f $img ]]; then say "$name: absent"; continue; fi
+        if in_use "$img"; then state="in use"; else inspect "$img"; fi
+        f=$(folder_of "$img")
+        say "$name: $(gb "$(used "$img")") GB used; $state; boot folder: ${f:-not recorded}"
+    done
+    if [[ -e $temp || -e $temp.boot ]] || misplaced; then say "a swap was cut short; run swap to finish it"; fi
+    say "free beside the images: $(gb "$(df -B1 --output=avail "$base" | tail -1)") GB"
+    if [[ -f $previous ]]; then say "to boot the previous system once: keep-previous swap, then the os_prefix line it prints"; fi ;;
+save)
+    [[ -f $current && ! -L $current ]] || stop "$current is missing"
+    if [[ -e $temp || -e $temp.boot ]] || misplaced; then stop "a swap was cut short; run swap to finish it first"; fi
+    [[ ! -e $previous || ${2:-} == --replace ]] || stop "$previous exists; keep it, or run save --replace to replace it with the current system"
+    for img in "$current" "$previous"; do ! in_use "$img" || stop "$img is in use; run this from Pi OS with Command OS off"; done
+    inspect "$current"
+    [[ $state == command-os* ]] || stop "$current does not hold Command OS ($state)"
+    [[ $state != *not-split* ]] || stop "the home folder is still inside $current: run split-home apply first, so the copy holds the system only"
+    [[ $state != *old-home-inside* ]] || stop "/home.before-split is still inside $current and would be copied too; remove it once Home.img is trusted"
+    folder=$(folder_of "$current"); [[ -n $folder ]] || folder=$(tryboot_prefix)
+    [[ -n $folder ]] || stop "no boot folder known for Command.img; record it with: keep-previous set-boot FOLDER"
+    [[ -d $card/${folder%/} ]] || stop "boot folder $card/${folder%/} is missing; record the right one with: keep-previous set-boot FOLDER"
+    need=$(used "$current") free=$(df -B1 --output=avail "$base" | tail -1)
+    (( need + keep < free )) || stop "not enough space: $((need >> 30)) GiB to copy, $((free >> 30)) GiB free, $((keep >> 30)) GiB kept free"
+    say "copying $((need >> 30)) GiB (sparse) to $(basename "$previous")"
+    rm -f "$previous.saving"
+    cp --sparse=always "$current" "$previous.saving"
+    cmp -s "$current" "$previous.saving" || { rm -f "$previous.saving"; stop "the copy differs; nothing changed"; }
+    sync -f "$previous.saving"
+    mv -f "$previous.saving" "$previous"
+    write_record "$current" "$folder"; write_record "$previous" "$folder"
+    sync -f "$base"
+    say "done: $(basename "$previous") is a checked copy of $(basename "$current"); boot folder $folder" ;;
+swap)
+    for img in "$current" "$previous" "$temp"; do ! in_use "$img" || stop "$img is in use; run this from Pi OS with Command OS off"; done
+    resume
+    if [[ $resumed == yes ]]; then
+        say "finished an interrupted swap; nothing else changed"
+    else
+        [[ -f $current && -f $previous ]] || stop "both $current and $previous are needed to swap"
+        mv -T "$current" "$temp"; mv -T "$previous" "$current"; mv -T "$temp" "$previous"
+        place_records
+        sync -f "$base"
+        say "swapped: Command.img is the other system now; run swap again to go back"
+    fi
+    show_boot "$(folder_of "$current")" ;;
+set-boot)
+    [[ -f $current ]] || stop "$current is missing"
+    if [[ -e $temp || -e $temp.boot ]] || misplaced; then stop "a swap was cut short; run swap to finish it first"; fi
+    [[ -d $card/${2%/} ]] || stop "$card/${2%/} is not a folder"
+    write_record "$current" "$2"; sync -f "$base"
+    say "recorded: Command.img boots from $2"
+    show_boot "$2" ;;
+esac

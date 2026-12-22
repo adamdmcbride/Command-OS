@@ -1,0 +1,10 @@
+[Unit]
+Description=Command OS native Omarchy desktop
+Requires=opt-commandos-omarchy-media.mount
+After=opt-commandos-omarchy-media.mount
+
+[Mount]
+What=/opt/commandos/omarchy/media/omarchy-root.img
+Where=/opt/commandos/omarchy/root
+Type=btrfs
+Options=ro,loop,nosuid,nodev,rescue=nologreplay,subvol=omarchy-root

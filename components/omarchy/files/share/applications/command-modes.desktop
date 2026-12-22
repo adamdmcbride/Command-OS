@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Command Modes
+Comment=Switch to KDE Plasma, or choose Desktop, Work or Play
+TryExec=/mnt/command-host/command-os-session
+Exec=/mnt/command-host/command-os-session launch modes
+Icon=preferences-desktop
+Categories=System;
+Keywords=Switch;Desktop;KDE;Plasma;Modes;
+Terminal=false

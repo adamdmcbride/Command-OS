@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Omarchy starts some apps with `systemd-run --user`. The user's service manager
+# runs outside this desktop's files, where those apps are not installed, so the
+# launch failed silently (the browser, LocalSend, reminders). Start them here.
+[[ ${1:-} == --user ]] || exec /usr/bin/systemd-run "$@"
+shift
+delay=0
+while (( $# )); do
+    case $1 in
+    --on-active=*) delay=${1#*=} ;;
+    --on-active) delay=$2; shift ;;
+    --unit | --property | -p | --description | --setenv | -E | --slice) shift ;;
+    --) shift; break ;;
+    -*) ;;
+    *) break ;;
+    esac
+    shift
+done
+(( $# )) || exit 2
+case $delay in
+*m) delay=$(( ${delay%m} * 60 )) ;;
+*h) delay=$(( ${delay%h} * 3600 )) ;;
+*s) delay=${delay%s} ;;
+esac
+setsid -f bash -c 'sleep "$0"; exec "$@"' "$delay" "$@" </dev/null >/dev/null 2>&1

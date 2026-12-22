@@ -1,0 +1,200 @@
+diff --git a/src/intel/vulkan_hasvk/anv_command_nir.cpp b/src/intel/vulkan_hasvk/anv_command_nir.cpp
+index 49b2872..5c7e3fa 100644
+--- a/src/intel/vulkan_hasvk/anv_command_nir.cpp
++++ b/src/intel/vulkan_hasvk/anv_command_nir.cpp
+@@ -2,6 +2,7 @@
+ #include "util/u_debug.h"
+ #include "anv_hsw_regions.h"
+ #include "anv_hsw_va_nir.hpp"
++#include "anv_hsw_grid_nir.hpp"
+ 
+ extern "C" uint64_t
+ anv_hsw_va_base(void)
+diff --git a/src/intel/vulkan_hasvk/anv_hsw_grid_nir.hpp b/src/intel/vulkan_hasvk/anv_hsw_grid_nir.hpp
+new file mode 100644
+index 0000000..1e7c868
+--- /dev/null
++++ b/src/intel/vulkan_hasvk/anv_hsw_grid_nir.hpp
+@@ -0,0 +1,145 @@
++// SPDX-License-Identifier: MIT
++#pragma once
++// One scalar SSBO store, no other observable effects. For robustBufferAccess2
++// a suffix of writes outside that binding is discarded. Stop the loop only
++// when the index cannot wrap back into the descriptor.
++extern "C" bool anv_hsw_grid_enabled(void) {
++   static const bool enabled = debug_get_bool_option("HASVK_HSW_ROBUST_GRID", false);
++   return enabled;
++}
++namespace hsw {
++static nir_deref_instr *unique_output(nir_function_impl *impl, nir_block *tail) {
++   nir_deref_instr *output = nullptr;
++   nir_foreach_block(block, impl) {
++      nir_foreach_instr(instr, block) {
++         switch (instr->type) {
++         case nir_instr_type_alu:
++         case nir_instr_type_deref:
++         case nir_instr_type_load_const:
++         case nir_instr_type_phi:
++         case nir_instr_type_undef:
++            continue;
++         case nir_instr_type_jump:
++            if (nir_instr_as_jump(instr)->type != nir_jump_break)
++               return nullptr;
++            continue;
++         case nir_instr_type_intrinsic:
++            break;
++         default:
++            return nullptr;
++         }
++         auto *op = nir_instr_as_intrinsic(instr);
++         if (nir_intrinsic_has_access(op) &&
++             (nir_intrinsic_access(op) & (ACCESS_VOLATILE | ACCESS_COHERENT)))
++            return nullptr;
++         switch (op->intrinsic) {
++         case nir_intrinsic_load_local_invocation_id:
++         case nir_intrinsic_load_workgroup_id:
++         case nir_intrinsic_load_base_workgroup_id:
++         case nir_intrinsic_vulkan_resource_index:
++         case nir_intrinsic_load_vulkan_descriptor:
++         case nir_intrinsic_rq_initialize:
++         case nir_intrinsic_rq_proceed:
++         case nir_intrinsic_rq_load:
++            break;
++         case nir_intrinsic_load_deref: {
++            auto *d = nir_src_as_deref(op->src[0]);
++            if (!d || !nir_deref_mode_is(d, nir_var_mem_ssbo))
++               return nullptr;
++            break;
++         }
++         case nir_intrinsic_store_deref:
++            if (output || block != tail || nir_intrinsic_write_mask(op) != 1)
++               return nullptr;
++            output = nir_src_as_deref(op->src[0]);
++            if (!output || !nir_deref_mode_is(output, nir_var_mem_ssbo) ||
++                output->deref_type != nir_deref_type_array ||
++                !glsl_type_is_scalar(output->type) || glsl_get_bit_size(output->type) != 32 ||
++                nir_deref_instr_array_stride(output) != 4)
++               return nullptr;
++            break;
++         default:
++            // Includes atomics, barriers, subgroup operations and image writes.
++            return nullptr;
++         }
++      }
++   }
++   return output;
++}
++
++static bool scalar(nir_alu_src s, nir_def *v) {
++   return s.src.ssa == v && v->num_components == 1 && s.swizzle[0] == 0;
++}
++
++static bool immediate(nir_alu_src s) {
++   return nir_src_is_const(s.src) && scalar(s, s.src.ssa) && s.src.ssa->bit_size == 32;
++}
++} // namespace hsw
++
++extern "C" void anv_hsw_prune_grid(nir_shader *nir) {
++   auto *impl = nir_shader_get_entrypoint(nir);
++   auto *entry = nir_start_block(impl);
++   auto *loop = nir_block_get_following_loop(entry);
++   if (!loop || nir_loop_has_continue_construct(loop))
++      return;
++   auto *head = nir_loop_first_block(loop);
++   auto *tail = nir_loop_last_block(loop);
++   auto *test = nir_block_get_following_if(head);
++   if (!test || !nir_block_ends_in_break(nir_if_first_then_block(test)))
++      return;
++   auto *cmp = nir_src_as_alu(test->condition);
++   if (!cmp || cmp->op != nir_op_uge || !hsw::immediate(cmp->src[1]) ||
++       cmp->instr.block != head)
++      return;
++   auto *index = nir_src_as_phi(cmp->src[0].src);
++   if (!index || index->instr.block != head || index->def.bit_size != 32 ||
++       !hsw::scalar(cmp->src[0], &index->def))
++      return;
++   nir_alu_instr *add = nullptr;
++   unsigned preds = 0;
++   nir_foreach_phi_src(src, index) {
++      ++preds;
++      if (src->pred == tail)
++         add = nir_src_as_alu(src->src);
++      else if (src->pred != entry)
++         return;
++   }
++   if (preds != 2 || !add || add->op != nir_op_iadd ||
++       !hsw::scalar(add->src[0], &index->def) || !hsw::immediate(add->src[1]))
++      return;
++   const uint32_t step = nir_src_as_uint(add->src[1].src);
++   const uint32_t limit = nir_src_as_uint(cmp->src[1].src);
++   if (!step || !limit || limit > (1u << 30) || step > UINT32_MAX - (limit - 1))
++      return;
++   auto *output = hsw::unique_output(impl, tail);
++   if (!output || output->arr.index.ssa != &index->def || output->instr.block != tail)
++      return;
++   auto *field = nir_deref_instr_parent(output);
++   if (!field || field->deref_type != nir_deref_type_struct ||
++       field->instr.block != entry || !glsl_type_is_unsized_array(field->type))
++      return;
++   auto *root = nir_deref_instr_parent(field);
++   if (!root || root->deref_type != nir_deref_type_cast ||
++       glsl_get_struct_field_offset(root->type, field->strct.index) != 0)
++      return;
++   auto *desc = nir_src_as_intrinsic(root->parent);
++   if (!desc || desc->intrinsic != nir_intrinsic_load_vulkan_descriptor)
++      return;
++   auto *res = nir_src_as_intrinsic(desc->src[0]);
++   if (!res || res->intrinsic != nir_intrinsic_vulkan_resource_index ||
++       !nir_src_is_const(res->src[0]) || nir_src_as_uint(res->src[0]) != 0)
++      return;
++
++   // Only change the break comparison. The original literal may also
++   // represent unrelated values (for instance, the float 2.0).
++   if (!list_is_singular(&cmp->def.uses))
++      return;
++   nir_builder b = nir_builder_at(nir_before_cf_node(&loop->cf_node));
++   auto *words = _nir_build_deref_buffer_array_length(&b, 32, &field->def, {});
++   auto *end = nir_umin(&b, words, nir_imm_int(&b, limit));
++   nir_src_rewrite(&cmp->src[1].src, end);
++   nir_progress(true, impl, nir_metadata_control_flow);
++   if (debug_get_bool_option("HASVK_HSW_GRID_TRACE", false))
++      fprintf(stderr, "hasvk robust grid set=%u binding=%u stride=%u limit=%u\n",
++              nir_intrinsic_desc_set(res), nir_intrinsic_binding(res), step, limit);
++}
+diff --git a/src/intel/vulkan_hasvk/anv_pipeline.c b/src/intel/vulkan_hasvk/anv_pipeline.c
+index 4d26435..55a31b3 100644
+--- a/src/intel/vulkan_hasvk/anv_pipeline.c
++++ b/src/intel/vulkan_hasvk/anv_pipeline.c
+@@ -2107,6 +2107,21 @@ anv_pipeline_compile_cs(struct anv_compute_pipeline *pipeline,
+       (pipeline->base.flags & VK_PIPELINE_CREATE_CAPTURE_INTERNAL_REPRESENTATIONS_BIT_KHR);
+ 
+    anv_pipeline_hash_compute(pipeline, layout, &stage, stage.cache_key.blake3);
++   extern bool anv_hsw_grid_enabled(void);
++   const bool grid = !rt && device->physical->info.platform == INTEL_PLATFORM_HSW &&
++                     device->vk.enabled_features.robustBufferAccess2 &&
++                     !device->vk.enabled_features.descriptorBindingPartiallyBound &&
++                     !vk_find_struct_const(info->pNext, PIPELINE_ROBUSTNESS_CREATE_INFO) &&
++                     !vk_find_struct_const(info->stage.pNext, PIPELINE_ROBUSTNESS_CREATE_INFO) &&
++                     anv_hsw_grid_enabled();
++   if (grid) {
++      static const char key[] = "hsw-robust-grid-v1";
++      blake3_hasher ctx;
++      _mesa_blake3_init(&ctx);
++      _mesa_blake3_update(&ctx, stage.cache_key.blake3, sizeof(stage.cache_key.blake3));
++      _mesa_blake3_update(&ctx, key, sizeof(key));
++      _mesa_blake3_final(&ctx, stage.cache_key.blake3);
++   }
+ 
+    /* vkGetPipelineKeyKHR stops here. */
+    if (anv_command_key_capture(stage.cache_key.blake3))
+@@ -2161,6 +2176,10 @@ anv_pipeline_compile_cs(struct anv_compute_pipeline *pipeline,
+          return vk_error(pipeline, VK_ERROR_UNKNOWN);
+       }
+ 
++      if (grid && !unaligned_dispatch) {
++         extern void anv_hsw_prune_grid(nir_shader *);
++         anv_hsw_prune_grid(stage.nir);
++      }
+       if (unaligned_dispatch) {
+          anv_hsw_lower_unaligned_dispatch(stage.nir,
+             offsetof(struct anv_push_constants, cs.unaligned_invocations_x));

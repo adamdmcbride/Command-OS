@@ -1,0 +1,12 @@
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Operation = Remove
+Type = Package
+Target = *
+
+[Action]
+Description = Checking no other system change is running...
+When = PreTransaction
+Exec = /usr/local/lib/command-os/system-lock --check pacman
+AbortOnFail

@@ -1,0 +1,4 @@
+TESTS fail=0
+G1 PASS gl46 probe compiles, links and draws every program: END checks=53 failed=0 (no GPU: pixels not checked)
+VERDICT rc=0
+PROF g52 inverse_dmat4: TIME fp64time.inverse_dmat4 link_ms=2294 first_draw_ms=44240 rc=0  SAMPLES 9292 RSS peak 5132 MB, last 735 MB 

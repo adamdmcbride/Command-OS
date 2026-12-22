@@ -1,0 +1,18 @@
+[Unit]
+Description=Command OS VM late service check
+ConditionKernelCommandLine=command.vmtest=1
+ConditionVirtualization=qemu
+After=multi-user.target
+
+[Service]
+Type=oneshot
+StandardOutput=journal+console
+StandardError=journal+console
+ExecStart=/usr/bin/systemctl --failed --no-pager
+ExecStart=/usr/bin/systemctl is-system-running
+ExecStart=/usr/bin/systemctl is-active command-seat.service
+ExecStart=/usr/bin/systemctl is-active command-graphics.service
+ExecStart=/usr/bin/systemctl show -p Result command-graphics.service
+ExecStart=/usr/bin/runuser -u deck -- /usr/bin/cat /run/user/1000/command-omarchy/cube.log
+ExecStart=/usr/bin/runuser -u deck -- /usr/bin/grep -q "COMMAND CUBE PASS" /run/user/1000/command-omarchy/cube.log
+ExecStart=/usr/bin/echo COMMAND LATE PASS

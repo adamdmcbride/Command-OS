@@ -1,0 +1,25 @@
+--- a/drivers/usb/host/xhci-ring.c
++++ b/drivers/usb/host/xhci-ring.c
+@@ -3723,8 +3723,7 @@
+ 	send_addr = addr;
+ 
+ 	/* Queue the TRBs, even if they are zero-length */
+-	for (enqd_len = 0; first_trb || enqd_len < full_len;
+-			enqd_len += trb_buff_len) {
++	for (enqd_len = 0; ; ) {
+ 		field = TRB_TYPE(TRB_NORMAL);
+ 
+ 		/* TRB buffer should not cross 64KB boundaries */
+@@ -3787,6 +3786,12 @@
+ 				upper_32_bits(send_addr),
+ 				length_field,
+ 				field);
++
++		/* No next DMA address is needed after the last data TRB. */
++		enqd_len += trb_buff_len;
++		if (!more_trbs_coming)
++			break;
++
+ 		addr += trb_buff_len;
+ 		sent_len = trb_buff_len;
+ 

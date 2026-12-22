@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+echo $$ >>"$FAKE/procs"
+case ${1:-} in
+-shutdown)
+    echo "shutdown display=${DISPLAY:-} wayland=${WAYLAND_DISPLAY:-}" >>"$FAKE/calls"
+    if [[ -e $FAKE/desktop-steam ]]; then rm -f "$FAKE/desktop-steam"; else : >"$FAKE/steam-quit"; fi ;;
+-gamepadui)
+    echo "steam -gamepadui COMMAND_GAMING_SESSION=${COMMAND_GAMING_SESSION:-}" >>"$FAKE/calls"
+    until [[ -e $FAKE/steam-quit ]]; do sleep 0.05; done
+    rm -f "$FAKE/steam-quit" ;;
+esac

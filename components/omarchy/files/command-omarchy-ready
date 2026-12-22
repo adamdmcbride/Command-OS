@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+set -euo pipefail
+[[ ${DISPLAY:-} =~ ^:([0-9]+)(\.0)?$ ]] || { echo 'Hyprland did not publish its X display' >&2; exit 1; }
+x_socket="/tmp/.X11-unix/X${BASH_REMATCH[1]}"
+[[ ${WAYLAND_DISPLAY:-} != */* && -n ${WAYLAND_DISPLAY:-} ]] || exit 1
+for ((i=0; i<100; i++)); do
+    if [[ -S $x_socket && -S $XDG_RUNTIME_DIR/$WAYLAND_DISPLAY ]]; then
+        # The bundled Hyprland uses the seat user's protected X socket. Other
+        # compositor configurations may additionally provide a real cookie.
+        if [[ -n ${XAUTHORITY:-} && $XAUTHORITY != "$XDG_RUNTIME_DIR/"* ]]; then
+            [[ -O $XAUTHORITY && -f $XAUTHORITY && ! -L $XAUTHORITY ]] || exit 1
+            dest=$(mktemp "$XDG_RUNTIME_DIR/command-omarchy/.Xauthority.XXXXXX")
+            trap 'rm -f -- "$dest"' EXIT
+            cat -- "$XAUTHORITY" > "$dest"
+            mv -fT "$dest" "$XDG_RUNTIME_DIR/command-omarchy/Xauthority"
+            export XAUTHORITY="$XDG_RUNTIME_DIR/command-omarchy/Xauthority"
+        fi
+        exec /mnt/command-host/command-os-session ready
+    fi
+    sleep 0.1
+done
+echo 'The Omarchy display sockets did not appear.' >&2
+exit 1

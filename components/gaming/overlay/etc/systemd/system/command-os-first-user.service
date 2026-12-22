@@ -1,0 +1,16 @@
+[Unit]
+Description=Set up the local Command OS account on the first boot
+After=local-fs.target systemd-sysusers.service systemd-vconsole-setup.service
+Before=getty@tty1.service
+ConditionPathExists=!/var/lib/command-os/user
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/command-os/first-user
+StandardInput=tty-force
+StandardOutput=tty
+StandardError=tty
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+TimeoutStartSec=infinity

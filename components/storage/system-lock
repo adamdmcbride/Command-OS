@@ -1,0 +1,36 @@
+#!/bin/bash
+# One system change at a time. Anything that changes the live system (pacman, the graphics
+# switch, kernel and Mesa installers) runs under this lock, so two updaters never change
+# the graphics stack together.
+#   system-lock WHAT -- COMMAND...   hold the lock while COMMAND runs
+#   system-lock --check WHAT         exit 1 if a change is already running (for pacman's hook)
+set -uo pipefail
+dir=${COMMAND_OS_LOCK_DIR:-/run/lock}
+pacman_lock=${COMMAND_OS_PACMAN_LOCK:-/var/lib/pacman/db.lck}
+lock=$dir/command-os-system.lock who=$dir/command-os-system.who
+
+busy() {
+    echo "another system change is running: $(cat "$who" 2>/dev/null || echo unknown). Wait for it to finish, then run this again." >&2
+    exit 75
+}
+
+case ${1:-} in
+--check)
+    [[ -n ${2:-} ]] || { echo "use: system-lock --check WHAT" >&2; exit 2; }
+    [[ -n ${COMMAND_OS_SYSTEM_LOCKED:-} ]] && exit 0  # pacman started by a change that already holds the lock
+    exec 7>>"$lock" || exit 1
+    flock -n 7 || busy
+    exit 0 ;;
+''|--*)
+    echo "use: system-lock WHAT -- COMMAND..." >&2; exit 2 ;;
+esac
+what=$1; shift
+[[ ${1:-} == -- && $# -ge 2 ]] || { echo "use: system-lock WHAT -- COMMAND..." >&2; exit 2; }
+shift
+exec 7>>"$lock" || exit 1
+flock -n 7 || busy
+# pacman takes its own lock before its hook asks for ours; seeing its lock here means it got there first.
+[[ -e $pacman_lock ]] && { echo "pacman is running; let it finish, then run this again." >&2; exit 75; }
+echo "$what (pid $$, since $(date '+%F %T'))" > "$who"
+trap 'rm -f "$who"' EXIT
+COMMAND_OS_SYSTEM_LOCKED=1 "$@"

@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: MIT
+// Adjacent lanes access different surfaces. Include both ends of each
+// complete region and a final partial region. No out-of-range accesses.
+#version 450
+layout(local_size_x=80) in;
+layout(set=0, binding=0, std430) readonly buffer Input { uvec4 values[]; } src;
+layout(set=0, binding=1, std430) writeonly buffer Output { uint values[]; } dst;
+
+uint element(uint lane, uint span) {
+    uint group = lane % 5u;
+    return ((group + 1u) / 2u) * span + lane / 5u - (group % 2u) * 16u;
+}
+void main() {
+    uint lane = gl_GlobalInvocationID.x;
+    uvec4 v = src.values[element(lane, 1u << 22)];
+    dst.values[element(lane, 1u << 24)] = (v.x ^ v.y) + (v.z ^ v.w) + lane;
+}

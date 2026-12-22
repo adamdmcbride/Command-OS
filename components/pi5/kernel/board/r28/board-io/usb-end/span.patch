@@ -1,0 +1,68 @@
+--- a/drivers/usb/host/xhci-ring.c
++++ b/drivers/usb/host/xhci-ring.c
+@@ -3723,8 +3723,8 @@
+ 	send_addr = addr;
+ 
+ 	/* Queue the TRBs, even if they are zero-length */
+-	for (enqd_len = 0; first_trb || enqd_len < full_len;
+-			enqd_len += trb_buff_len) {
++	enqd_len = 0;
++	for (;;) {
+ 		field = TRB_TYPE(TRB_NORMAL);
+ 
+ 		/* TRB buffer should not cross 64KB boundaries */
+@@ -3742,24 +3742,20 @@
+ 		} else
+ 			field |= ring->cycle_state;
+ 
+-		/* Chain all the TRBs together; clear the chain bit in the last
+-		 * TRB to indicate it's the last TRB in the chain.
+-		 */
+-		if (enqd_len + trb_buff_len < full_len) {
+-			field |= TRB_CHAIN;
+-			if (trb_is_link(ring->enqueue + 1)) {
+-				if (xhci_align_td(xhci, urb, enqd_len, &trb_buff_len,
+-						ring->enq_seg, ring->bounce_buf_len)) {
+-					send_addr = ring->enq_seg->bounce_dma;
+-					/* TD bounced at least, and last on this seg */
+-					td->bounce_seg = ring->enq_seg;
+-				}
+-			}
++		/* A bounce may consume the rest of this transfer. */
++		if (trb_buff_len < full_len - enqd_len &&
++		    trb_is_link(ring->enqueue + 1) &&
++		    xhci_align_td(xhci, urb, enqd_len, &trb_buff_len,
++				  ring->enq_seg, ring->bounce_buf_len)) {
++			send_addr = ring->enq_seg->bounce_dma;
++			td->bounce_seg = ring->enq_seg;
+ 		}
+-		if (enqd_len + trb_buff_len >= full_len) {
+-			field &= ~TRB_CHAIN;
++
++		more_trbs_coming = trb_buff_len < full_len - enqd_len;
++		if (more_trbs_coming) {
++			field |= TRB_CHAIN;
++		} else {
+ 			field |= TRB_IOC;
+-			more_trbs_coming = false;
+ 			td->end_trb = ring->enqueue;
+ 			td->end_seg = ring->enq_seg;
+ 			if (xhci_urb_suitable_for_idt(urb)) {
+@@ -3787,10 +3783,16 @@
+ 				upper_32_bits(send_addr),
+ 				length_field,
+ 				field);
++
++		/* No next DMA address is needed after the last data TRB. */
++		enqd_len += trb_buff_len;
++		if (!more_trbs_coming)
++			break;
++
+ 		addr += trb_buff_len;
+ 		sent_len = trb_buff_len;
+ 
+-		while (sg && sent_len >= block_len) {
++		while (sent_len >= block_len && sg) {
+ 			/* New sg entry */
+ 			--num_sgs;
+ 			sent_len -= block_len;

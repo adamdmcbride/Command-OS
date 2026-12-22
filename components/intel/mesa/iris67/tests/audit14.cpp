@@ -1,0 +1,133 @@
+#include <vulkan/vulkan.h>
+#include <cstdio>
+#include <vector>
+
+int main() {
+    VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
+    app.apiVersion=VK_API_VERSION_1_4;
+    VkInstanceCreateInfo ci{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+    ci.pApplicationInfo=&app;
+    VkInstance instance{};
+    if(vkCreateInstance(&ci, nullptr, &instance)!=VK_SUCCESS) return 2;
+    struct Cleanup { VkInstance handle; ~Cleanup(){vkDestroyInstance(handle,nullptr);} } cleanup{instance};
+    uint32_t count=1;
+    VkPhysicalDevice gpu{};
+    if(vkEnumeratePhysicalDevices(instance, &count, &gpu)!=VK_SUCCESS || count!=1) return 3;
+    VkPhysicalDeviceVulkan14Features v14{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_FEATURES};
+    VkPhysicalDeviceVulkan13Features v13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,&v14};
+    VkPhysicalDeviceVulkan12Features v12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,&v13};
+    VkPhysicalDeviceVulkan11Features v11{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES,&v12};
+    VkPhysicalDeviceFeatures2 f{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,&v11};
+    vkGetPhysicalDeviceFeatures2(gpu,&f);
+    auto& v10=f.features;
+    VkPhysicalDeviceVulkan13Properties p13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES};
+    VkPhysicalDeviceVulkan12Properties p12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES,&p13};
+    VkPhysicalDeviceProperties2 p{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,&p12};
+    vkGetPhysicalDeviceProperties2(gpu,&p);
+    auto& d=p.properties;
+    auto& l=d.limits;
+    if(d.vendorID!=0x8086 || d.deviceID!=0x0a2e || d.apiVersion<VK_API_VERSION_1_4) return 4;
+    std::printf("%zu-bit %s %s %u.%u.%u\n",sizeof(void*)*8,d.deviceName,p12.driverInfo,
+                VK_API_VERSION_MAJOR(d.apiVersion),VK_API_VERSION_MINOR(d.apiVersion),VK_API_VERSION_PATCH(d.apiVersion));
+    unsigned tests=0, failures=0;
+    auto verify=[&](bool ok,const char* name) {
+        ++tests;
+        if(!ok) ++failures;
+        std::printf("%s\t%s\n",ok?"PASS":"FAIL",name);
+    };
+#define VERIFY(expr) verify((expr),#expr)
+    VERIFY(v13.shaderTerminateInvocation);
+    VERIFY(v13.shaderDemoteToHelperInvocation);
+    VERIFY(v13.privateData);
+    VERIFY(v13.pipelineCreationCacheControl);
+    VERIFY(v13.synchronization2);
+    VERIFY(v13.shaderZeroInitializeWorkgroupMemory);
+    VERIFY(v13.robustImageAccess);
+    VERIFY(v13.subgroupSizeControl);
+    VERIFY(v13.computeFullSubgroups);
+    VERIFY(v13.dynamicRendering);
+    VERIFY(v13.shaderIntegerDotProduct);
+    VERIFY(v13.maintenance4);
+    VERIFY(v12.vulkanMemoryModel);
+    VERIFY(v12.vulkanMemoryModelDeviceScope);
+    VERIFY(v13.inlineUniformBlock);
+    VERIFY(v12.bufferDeviceAddress);
+    VERIFY(v10.fullDrawIndexUint32);
+    VERIFY(v10.imageCubeArray);
+    VERIFY(v10.independentBlend);
+    VERIFY(v10.sampleRateShading);
+    VERIFY(v10.drawIndirectFirstInstance);
+    VERIFY(v10.depthClamp);
+    VERIFY(v10.depthBiasClamp);
+    VERIFY(v10.samplerAnisotropy);
+    VERIFY(v10.fragmentStoresAndAtomics);
+    VERIFY(v10.shaderStorageImageExtendedFormats);
+    VERIFY(v10.shaderUniformBufferArrayDynamicIndexing);
+    VERIFY(v10.shaderSampledImageArrayDynamicIndexing);
+    VERIFY(v10.shaderStorageBufferArrayDynamicIndexing);
+    VERIFY(v10.shaderStorageImageArrayDynamicIndexing);
+    VERIFY(v10.shaderImageGatherExtended);
+    VERIFY(v10.shaderInt16);
+    VERIFY(v10.largePoints);
+    VERIFY(v11.samplerYcbcrConversion);
+    VERIFY(v11.storageBuffer16BitAccess);
+    VERIFY(v11.variablePointers);
+    VERIFY(v11.variablePointersStorageBuffer);
+    VERIFY(v12.samplerMirrorClampToEdge);
+    VERIFY(v12.scalarBlockLayout);
+    VERIFY(v12.shaderUniformTexelBufferArrayDynamicIndexing);
+    VERIFY(v12.shaderStorageTexelBufferArrayDynamicIndexing);
+    VERIFY(v12.shaderInt8);
+    VERIFY(v12.storageBuffer8BitAccess);
+    VERIFY(v14.globalPriorityQuery);
+    VERIFY(v14.shaderSubgroupRotate);
+    VERIFY(v14.shaderSubgroupRotateClustered);
+    VERIFY(v14.shaderFloatControls2);
+    VERIFY(v14.shaderExpectAssume);
+    VERIFY(v14.bresenhamLines);
+    VERIFY(v14.vertexAttributeInstanceRateDivisor);
+    VERIFY(v14.indexTypeUint8);
+    VERIFY(v14.maintenance5);
+    VERIFY(v14.pushDescriptor);
+    VERIFY(v14.dynamicRenderingLocalRead);
+    VERIFY(v14.maintenance6);
+    VERIFY(v14.pipelineRobustness);
+    VERIFY(v10.vertexPipelineStoresAndAtomics);
+    VERIFY(v10.shaderInt64);
+    VERIFY(v11.uniformAndStorageBuffer16BitAccess);
+    VERIFY(v11.storagePushConstant16);
+    VERIFY(v12.uniformAndStorageBuffer8BitAccess);
+    VERIFY(v12.storagePushConstant8);
+    VERIFY(v12.bufferDeviceAddressCaptureReplay);
+    VERIFY(l.maxPerStageResources>=200);
+    VERIFY(l.maxPushConstantsSize>=256);
+    VERIFY(l.bufferImageGranularity<=4096);
+    VERIFY(l.maxDescriptorSetUniformBuffers>=90 && l.maxDescriptorSetStorageBuffers>=96);
+    VERIFY(l.maxDescriptorSetStorageImages>=144 && l.maxFragmentCombinedOutputResources>=16);
+    VERIFY(l.maxComputeWorkGroupInvocations>=256);
+    VERIFY(l.maxComputeWorkGroupSize[0]>=256 && l.maxComputeWorkGroupSize[1]>=256 && l.maxComputeWorkGroupSize[2]>=64);
+    VERIFY(l.maxViewportDimensions[0]>=7680 && l.maxViewportDimensions[1]>=7680);
+    VERIFY(l.viewportBoundsRange[0]<=-15360 && l.viewportBoundsRange[1]>=15359);
+    VERIFY(l.maxFramebufferWidth>=7680 && l.maxFramebufferHeight>=7680);
+    VERIFY(l.subTexelPrecisionBits>=8 && l.mipmapPrecisionBits>=6 && l.maxSamplerLodBias>=14);
+    VERIFY(l.maxColorAttachments>=8 && l.timestampComputeAndGraphics && l.standardSampleLocations);
+    VERIFY(l.pointSizeGranularity<=0.125f && l.lineWidthGranularity<=0.5f);
+    VERIFY(l.pointSizeRange[0]<=1 && l.pointSizeRange[1]>=256-l.pointSizeGranularity);
+    VERIFY(p12.shaderSignedZeroInfNanPreserveFloat32);
+    VERIFY(p13.maxBufferSize>=(1ull<<30));
+    vkGetPhysicalDeviceQueueFamilyProperties(gpu,&count,nullptr);
+    std::vector<VkQueueFamilyProperties> queues(count);
+    vkGetPhysicalDeviceQueueFamilyProperties(gpu,&count,queues.data());
+    unsigned graphics=0, transfers=0;
+    for(auto q:queues) {
+        graphics+=(q.queueFlags&VK_QUEUE_GRAPHICS_BIT)!=0;
+        transfers+=(q.queueFlags&VK_QUEUE_TRANSFER_BIT)!=0;
+    }
+    VERIFY(graphics && (v14.hostImageCopy || transfers>=2));
+    VkPhysicalDeviceMemoryProperties mem{};
+    vkGetPhysicalDeviceMemoryProperties(gpu,&mem);
+    VERIFY(mem.memoryHeapCount && mem.memoryHeaps[0].size>=1536ull*1024*1024);
+    std::printf("%u checks, %u failures, %u transfer-capable families, %llu MiB heap\n",
+                tests, failures, transfers,(unsigned long long)(mem.memoryHeaps[0].size>>20));
+    return failures!=0;
+}

@@ -1,0 +1,20 @@
+--- a/queues.cpp
++++ b/queues.cpp
+@@ -11,10 +11,13 @@
+ // If the upper bound does not fit, use the exact original count.
+ static bool fits(macb *m, sk_buff *s, bool fcs, bool lso, unsigned header,
+                  unsigned bytes, unsigned space) {
+-    unsigned limit = m->max_tx_length;
+-    unsigned bound = 1 + (bytes ? (bytes - 1) / limit : 0);
+-    if (!fcs) bound += s->nr_frags + unsigned(lso);
+-    return space >= bound || original::tx_parts(m, s, fcs, lso, header, bytes) <= space;
++    // Near a full ring an exact answer is usually needed anyway.
++    if (space >= 8) {
++        unsigned splits = fcs ? 0 : s->nr_frags + unsigned(lso);
++        if (space > splits && u64(space - splits) * m->max_tx_length >= bytes)
++            return true;
++    }
++    return original::tx_parts(m, s, fcs, lso, header, bytes) <= space;
+ }
+ 
+ // Compute invariants once for a bulk TD with multiple TRBs. Use

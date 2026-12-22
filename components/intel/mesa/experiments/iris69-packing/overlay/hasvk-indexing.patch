@@ -1,0 +1,28 @@
+--- a/src/intel/vulkan_hasvk/anv_device.c
++++ b/src/intel/vulkan_hasvk/anv_device.c
+@@ -2369,3 +2369,25 @@
+    get_device_extensions(device, &device->vk.supported_extensions);
+    get_features(device, &device->vk.supported_features);
++   /* Keep the promoted capability and the legacy extension in sync.
++    * Vulkan 1.2 requires this subset. Inline uniform blocks add a
++    * further condition in 1.3. UBO update-after-bind is independent. */
++   struct vk_features *hsw = &device->vk.supported_features;
++   hsw->descriptorIndexing = device->info.platform == INTEL_PLATFORM_HSW &&
++      hsw->shaderSampledImageArrayDynamicIndexing &&
++      hsw->shaderStorageBufferArrayDynamicIndexing &&
++      hsw->shaderUniformTexelBufferArrayDynamicIndexing &&
++      hsw->shaderStorageTexelBufferArrayDynamicIndexing &&
++      hsw->shaderSampledImageArrayNonUniformIndexing &&
++      hsw->shaderStorageBufferArrayNonUniformIndexing &&
++      hsw->shaderUniformTexelBufferArrayNonUniformIndexing &&
++      hsw->descriptorBindingSampledImageUpdateAfterBind &&
++      hsw->descriptorBindingStorageImageUpdateAfterBind &&
++      hsw->descriptorBindingStorageBufferUpdateAfterBind &&
++      hsw->descriptorBindingUniformTexelBufferUpdateAfterBind &&
++      hsw->descriptorBindingStorageTexelBufferUpdateAfterBind &&
++      hsw->descriptorBindingUpdateUnusedWhilePending &&
++      hsw->descriptorBindingPartiallyBound &&
++      hsw->runtimeDescriptorArray &&
++      hsw->descriptorBindingInlineUniformBlockUpdateAfterBind;
++   device->vk.supported_extensions.EXT_descriptor_indexing = hsw->descriptorIndexing;
+    get_properties(device, &device->vk.properties);

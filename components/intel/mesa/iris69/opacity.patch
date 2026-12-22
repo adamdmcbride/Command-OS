@@ -1,0 +1,506 @@
+diff --git a/src/compiler/spirv/spirv_to_nir.c b/src/compiler/spirv/spirv_to_nir.c
+index 71b7151..a8400c9 100644
+--- a/src/compiler/spirv/spirv_to_nir.c
++++ b/src/compiler/spirv/spirv_to_nir.c
+@@ -146,6 +146,9 @@ static const struct spirv_capabilities implemented_capabilities = {
+    .RayQueryKHR = true,
+    .RayQueryPositionFetchKHR = true,
+    .RayTracingKHR = true,
++   /* EXT and KHR share capability 5381. The two-state flag travels
++    * through the ordinary ray flags to the driver traversal. */
++   .RayTracingOpacityMicromapKHR = true,
+    .RayTracingPositionFetchKHR = true,
+    .RayTraversalPrimitiveCullingKHR = true,
+    .ReplicatedCompositesEXT = true,
+diff --git a/src/intel/vulkan_hasvk/anv_device.c b/src/intel/vulkan_hasvk/anv_device.c
+index 94ba9b7..8eafcc1 100644
+--- a/src/intel/vulkan_hasvk/anv_device.c
++++ b/src/intel/vulkan_hasvk/anv_device.c
+@@ -240,6 +240,7 @@ get_device_extensions(const struct anv_physical_device *device,
+       .KHR_ray_query                         = device->info.platform == INTEL_PLATFORM_HSW,
+       /* Command HasVK: opt-in (HASVK_RT_PIPELINE=1) until it passes on the Iris */
+       .KHR_ray_tracing_pipeline              = hsw_rt_pipeline,
++      .EXT_opacity_micromap = hsw_rt_pipeline && debug_get_bool_option("HASVK_OPACITY_MAPS", false),
+       /* Library groups keep their handles when linked (anv_pipeline.c). */
+       .EXT_pipeline_library_group_handles    = hsw_rt_pipeline,
+       .KHR_ray_tracing_maintenance1          = hsw_rt_pipeline,
+@@ -583,6 +584,7 @@ get_features(const struct anv_physical_device *pdevice,
+        */
+       .accelerationStructure = pdevice->info.platform == INTEL_PLATFORM_HSW,
+       .accelerationStructureCaptureReplay = false,
++      .micromapEXT = pdevice->vk.supported_extensions.EXT_opacity_micromap,
+       .accelerationStructureIndirectBuild = false,
+       .accelerationStructureHostCommands = pdevice->info.platform == INTEL_PLATFORM_HSW &&
+                                            pdevice->info.has_llc &&
+@@ -1517,6 +1519,10 @@ get_properties(const struct anv_physical_device *pdevice,
+       props->maxGeometryCount = (1 << 24) - 1;
+       props->maxInstanceCount = (1 << 24) - 1;
+       props->maxPrimitiveCount = (1 << 29) - 1;
++      if (pdevice->vk.supported_extensions.EXT_opacity_micromap) {
++         props->maxOpacity2StateSubdivisionLevel = 8;
++         props->maxOpacity4StateSubdivisionLevel = 8;
++      }
+       props->maxPerStageDescriptorAccelerationStructures = max_bt_per_type;
+       props->maxPerStageDescriptorUpdateAfterBindAccelerationStructures = max_bt_per_type;
+       props->maxDescriptorSetAccelerationStructures = max_bt_per_type;
+diff --git a/src/intel/vulkan_hasvk/anv_hsw_micromap.hpp b/src/intel/vulkan_hasvk/anv_hsw_micromap.hpp
+new file mode 100644
+index 0000000..5daf231
+--- /dev/null
++++ b/src/intel/vulkan_hasvk/anv_hsw_micromap.hpp
+@@ -0,0 +1,185 @@
++/* SPDX-License-Identifier: MIT */
++/* Haswell GPU opacity micromap experiment. No host commands or capture
++ * replay. Raw addresses are confined to command recording, never read
++ * on the CPU. */
++struct hsw_micromap {
++   vk_object_base base;
++   VkDeviceAddress address;
++   VkDeviceSize capacity;
++};
++VK_DEFINE_NONDISP_HANDLE_CASTS(hsw_micromap, base, VkMicromapEXT, VK_OBJECT_TYPE_MICROMAP_EXT)
++
++struct hsw_map_layout {
++   uint32_t count = 0;
++   uint32_t stride = 8;
++
++   template<class Info> explicit hsw_map_layout(const Info &info) {
++      for (unsigned i = 0; i < info.usageCountsCount; i++) {
++         const auto &u = info.pUsageCounts ? info.pUsageCounts[i] : *info.ppUsageCounts[i];
++         if (u.subdivisionLevel > 8 || (u.format != 1 && u.format != 2) ||
++             u.count > UINT32_MAX - count) {
++            count = stride = 0;
++            return;
++         }
++         count += u.count;
++         uint32_t words = DIV_ROUND_UP((1u << (2 * u.subdivisionLevel)) * u.format, 32);
++         stride = MAX2(stride, 4 + words * 4);
++      }
++   }
++   VkDeviceSize size() const { return 16 + uint64_t(stride) * count; }
++};
++
++extern "C" VKAPI_ATTR VkResult VKAPI_CALL
++anv_CreateMicromapEXT(VkDevice dev, const VkMicromapCreateInfoEXT *info,
++                      const VkAllocationCallbacks *alloc, VkMicromapEXT *out)
++{
++   VK_FROM_HANDLE(vk_device, d, dev);
++   VK_FROM_HANDLE(vk_buffer, buffer, info->buffer);
++   if (info->type != VK_MICROMAP_TYPE_OPACITY_MICROMAP_EXT || !buffer ||
++       info->offset > buffer->size || info->size > buffer->size - info->offset ||
++       !buffer->device_address || info->deviceAddress)
++      return VK_ERROR_FEATURE_NOT_PRESENT;
++   auto *obj = static_cast<hsw_micromap *>(
++      vk_object_zalloc(d, alloc, sizeof(hsw_micromap), VK_OBJECT_TYPE_MICROMAP_EXT));
++   if (!obj)
++      return VK_ERROR_OUT_OF_HOST_MEMORY;
++   obj->address = vk_buffer_address(buffer, info->offset);
++   obj->capacity = info->size;
++   *out = hsw_micromap_to_handle(obj);
++   return VK_SUCCESS;
++}
++
++extern "C" VKAPI_ATTR void VKAPI_CALL
++anv_DestroyMicromapEXT(VkDevice dev, VkMicromapEXT handle, const VkAllocationCallbacks *alloc)
++{
++   VK_FROM_HANDLE(vk_device, d, dev);
++   if (handle)
++      vk_object_free(d, alloc, hsw_micromap_from_handle(handle));
++}
++
++extern "C" VKAPI_ATTR void VKAPI_CALL
++anv_GetMicromapBuildSizesEXT(VkDevice dev, VkAccelerationStructureBuildTypeKHR type,
++                             const VkMicromapBuildInfoEXT *info, VkMicromapBuildSizesInfoEXT *sizes)
++{
++   const hsw_map_layout m(*info);
++   sizes->micromapSize = align64(m.size(), 256);
++   sizes->buildScratchSize = 256;
++   sizes->discardable = VK_FALSE;
++}
++
++static void
++store_va(uint32_t *words, VkDeviceAddress va)
++{
++   words[0] = uint32_t(va);
++   words[1] = uint32_t(va >> 32);
++}
++
++static void
++dispatch_map(VkCommandBuffer cb, const hasvk_fill_args &a)
++{
++   if (!a.count)
++      return;
++   VK_FROM_HANDLE(vk_command_buffer, cmd, cb);
++   auto *d = cmd_device(cb);
++   VkPipeline pipeline;
++   VkPipelineLayout layout;
++   VkResult r = get_pipeline(d, HASVK_META_KEY_FILL, fill_spv, sizeof(fill_spv), sizeof(a),
++                             &pipeline, &layout);
++   if (r != VK_SUCCESS) {
++      vk_command_buffer_set_error(cmd, r);
++      return;
++   }
++   d->dispatch_table.CmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
++   d->dispatch_table.CmdPushConstants(cb, layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(a), &a);
++   d->dispatch_table.CmdDispatch(cb, MIN2(a.count, 1024u), 1, 1);
++}
++
++extern "C" VKAPI_ATTR void VKAPI_CALL
++anv_CmdBuildMicromapsEXT(VkCommandBuffer cb, uint32_t count, const VkMicromapBuildInfoEXT *infos)
++{
++   VK_FROM_HANDLE(vk_command_buffer, cmd, cb);
++   anv_hsw_saved_compute saved;
++   anv_hsw_rt_save_compute(cmd, &saved);
++   compute_barrier(cb);
++   for (uint32_t i = 0; i < count; i++) {
++      const auto &info = infos[i];
++      auto *dst = hsw_micromap_from_handle(info.dstMicromap);
++      const hsw_map_layout m(info);
++      if (!m.stride || m.size() > dst->capacity || info.triangleArrayStride > UINT32_MAX) {
++         vk_command_buffer_set_error(cmd, VK_ERROR_OUT_OF_DEVICE_MEMORY);
++         break;
++      }
++      hasvk_fill_args a = {};
++      a.addr = dst->address;
++      a.mode = 2;
++      a.count = m.count;
++      a.value = m.stride;
++      store_va(a.data, info.triangleArray.deviceAddress);
++      store_va(a.data + 2, info.data.deviceAddress);
++      a.data[4] = info.triangleArrayStride;
++      dispatch_map(cb, a);
++   }
++   compute_barrier(cb);
++   anv_hsw_rt_restore_compute(cmd, &saved);
++}
++
++static const VkAccelerationStructureTrianglesOpacityMicromapEXT *
++opacity_data(const VkAccelerationStructureBuildGeometryInfoKHR &info, unsigned i)
++{
++   const auto &g = info.pGeometries ? info.pGeometries[i] : *info.ppGeometries[i];
++   if (g.geometryType != VK_GEOMETRY_TYPE_TRIANGLES_KHR)
++      return nullptr;
++   for (auto *p = static_cast<const VkBaseInStructure *>(g.geometry.triangles.pNext); p; p = p->pNext)
++      if (p->sType == VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_TRIANGLES_OPACITY_MICROMAP_EXT)
++         return reinterpret_cast<const VkAccelerationStructureTrianglesOpacityMicromapEXT *>(p);
++   return nullptr;
++}
++
++static void
++attach_opacity(VkCommandBuffer cb, const VkAccelerationStructureBuildGeometryInfoKHR &info,
++               const VkAccelerationStructureBuildRangeInfoKHR *ranges)
++{
++   if (vk_get_as_geometry_type(&info) != VK_GEOMETRY_TYPE_TRIANGLES_KHR)
++      return;
++   VK_FROM_HANDLE(vk_command_buffer, cmd, cb);
++   VK_FROM_HANDLE(vk_acceleration_structure, dst, info.dstAccelerationStructure);
++   const VkDeviceAddress base = vk_acceleration_structure_get_va(dst);
++   uint32_t n = 0;
++   for (uint32_t i = 0; i < info.geometryCount; i++)
++      n += ranges[i].primitiveCount;
++   const auto layout = get_layout(VK_GEOMETRY_TYPE_TRIANGLES_KHR, n);
++   uint64_t extra = layout.size;
++   uint32_t start = 0;
++   for (uint32_t i = 0; i < info.geometryCount; start += ranges[i++].primitiveCount) {
++      const auto *ext = opacity_data(info, i);
++      if (!ext)
++         continue;
++      const hsw_map_layout m(*ext);
++      uint64_t end = align64(extra + uint64_t(ranges[i].primitiveCount) * m.stride, 16);
++      if (!m.stride || end > dst->size || end > UINT32_MAX - 64 || ext->indexStride > UINT32_MAX) {
++         vk_command_buffer_set_error(cmd, VK_ERROR_OUT_OF_DEVICE_MEMORY);
++         return;
++      }
++      hasvk_fill_args a = {};
++      a.mode = 3;
++      a.addr = base + layout.leaf_nodes_offset + start * HASVK_BVH_TRIANGLE_SIZE;
++      a.count = ranges[i].primitiveCount;
++      a.value = m.stride;
++      store_va(a.data, base + extra);
++      if (ext->micromap)
++         store_va(a.data + 2, hsw_micromap_from_handle(ext->micromap)->address);
++      store_va(a.data + 4, ext->indexBuffer.deviceAddress);
++      a.data[6] = ext->indexStride;
++      a.data[7] = ext->indexType == VK_INDEX_TYPE_UINT32 ? 4 :
++                  ext->indexType == VK_INDEX_TYPE_UINT16 ? 2 :
++                  ext->indexType == VK_INDEX_TYPE_UINT8 ? 1 : 0;
++      a.data[8] = ext->baseTriangle;
++      dispatch_map(cb, a);
++      extra = end;
++   }
++   if (extra != layout.size) {
++      uint32_t sizes[2] = {uint32_t(extra), uint32_t(extra + sizeof(vk_accel_struct_serialization_header))};
++      cmd_write_dwords(cb, base + offsetof(hasvk_bvh_header, compacted_size), 2, sizes, 0);
++      compute_barrier(cb);
++   }
++}
+diff --git a/src/intel/vulkan_hasvk/anv_hsw_rt_as.cpp b/src/intel/vulkan_hasvk/anv_hsw_rt_as.cpp
+index e87ec27..0fdb34f 100644
+--- a/src/intel/vulkan_hasvk/anv_hsw_rt_as.cpp
++++ b/src/intel/vulkan_hasvk/anv_hsw_rt_as.cpp
+@@ -363,6 +363,8 @@ build_args(void)
+    return args;
+ }
+ 
++#include "anv_hsw_micromap.hpp"
++
+ extern "C" VKAPI_ATTR void VKAPI_CALL
+ anv_CmdBuildAccelerationStructuresKHR(VkCommandBuffer commandBuffer, uint32_t infoCount,
+                                       const VkAccelerationStructureBuildGeometryInfoKHR *pInfos,
+@@ -377,6 +379,9 @@ anv_CmdBuildAccelerationStructuresKHR(VkCommandBuffer commandBuffer, uint32_t in
+    vk_cmd_build_acceleration_structures(commandBuffer, device, &rt_dev(device)->meta,
+                                         infoCount, pInfos, ppBuildRangeInfos, &args);
+    compute_barrier(commandBuffer);
++   if (device->enabled_features.micromapEXT)
++      for (uint32_t i = 0; i < infoCount; i++)
++         attach_opacity(commandBuffer, pInfos[i], ppBuildRangeInfos[i]);
+    anv_hsw_rt_restore_compute(cmd, &saved);
+ }
+ 
+@@ -451,6 +456,12 @@ anv_GetAccelerationStructureBuildSizesKHR(VkDevice device, VkAccelerationStructu
+ {
+    struct vk_acceleration_structure_build_args args = build_args();
+    vk_get_as_build_sizes(device, buildType, pBuildInfo, pMaxPrimitiveCounts, pSizeInfo, &args);
++   for (unsigned i = 0; i < pBuildInfo->geometryCount; i++) {
++      if (auto *ext = opacity_data(*pBuildInfo, i)) {
++         const hsw_map_layout m(*ext);
++         pSizeInfo->accelerationStructureSize += align64(uint64_t(m.stride) * pMaxPrimitiveCounts[i], 16);
++      }
++   }
+    if (buildType != VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR) {
+       VkDeviceSize bytes = 0;
+       for (uint32_t i = 0; i < pBuildInfo->geometryCount; i++)
+diff --git a/src/intel/vulkan_hasvk/anv_hsw_rt_query.cpp b/src/intel/vulkan_hasvk/anv_hsw_rt_query.cpp
+index bdc9521..4b736cf 100644
+--- a/src/intel/vulkan_hasvk/anv_hsw_rt_query.cpp
++++ b/src/intel/vulkan_hasvk/anv_hsw_rt_query.cpp
+@@ -19,6 +19,7 @@
+ #include "compiler/spirv/spirv.h"
+ #include "util/hash_table.h"
+ #include "util/ralloc.h"
++#include "util/u_debug.h"
+ 
+ #include <float.h>
+ #include <math.h>
+@@ -383,6 +384,48 @@ hrt_build_intersect_ray_tri(nir_builder *b, nir_def **node_data, nir_def *ray_tm
+    return nir_load_var(b, result);
+ }
+ 
++/* Spatial index of a microtriangle. See VK_EXT_opacity_micromap,
++ * Vulkan reference mapping. Clamp the last cell on the outer edge. */
++static nir_def *
++hsw_spread(nir_builder *b, nir_def *bits)
++{
++   for (unsigned shift = 8; shift; shift >>= 1) {
++      const uint32_t stripes = UINT32_MAX / ((1u << shift) + 1);
++      bits = nir_iand_imm(b, nir_ior(b, bits, nir_ishl_imm(b, bits, shift)), stripes);
++   }
++   return bits;
++}
++
++static nir_def *
++hsw_opacity_value(nir_builder *b, nir_def *base, nir_def *uv)
++{
++   nir_def *desc = nir_load_global(b, 1, 32, base);
++   nir_def *level = nir_iand_imm(b, desc, 0xffff);
++   nir_def *width = nir_ushr_imm(b, desc, 16);
++   nir_def *side = nir_ishl(b, nir_imm_int(b, 1), level);
++   nir_def *last = nir_iadd_imm(b, side, -1);
++   nir_def *xy = nir_fmul(b, nir_fsat(b, uv), nir_u2f32(b, side));
++   nir_def *v = nir_umin(b, nir_f2u32(b, nir_channel(b, xy, 1)), last);
++   nir_def *u = nir_umin(b, nir_f2u32(b, nir_channel(b, xy, 0)), nir_isub(b, last, v));
++   nir_def *sum = nir_iadd(b, u, v);
++   nir_def *frac = nir_ffract(b, xy);
++   nir_def *down = nir_iand(b, nir_ult(b, sum, last),
++      nir_fge(b, nir_fadd(b, nir_channel(b, frac, 0), nir_channel(b, frac, 1)), nir_imm_float(b, 1.0f)));
++   nir_def *low = nir_iand(b, nir_ixor(b, u, nir_iadd(b, sum, nir_b2i32(b, down))), last);
++   nir_def *turn = nir_iand(b, low, nir_ixor(b, u, v));
++   nir_def *flip = turn;
++   for (unsigned k = 1; k < 16; k *= 2)
++      flip = nir_ixor(b, flip, nir_ushr_imm(b, flip, k));
++   nir_def *high = nir_ior(b, turn, nir_iand(b, nir_inot(b, low), nir_ixor(b, flip, u)));
++   nir_def *index = nir_ior(b, hsw_spread(b, low), nir_ishl_imm(b, hsw_spread(b, high), 1));
++   nir_def *bit = nir_imul(b, index, width);
++   nir_def *byte = nir_iadd_imm(b, nir_ishl_imm(b, nir_ushr_imm(b, bit, 5), 2), 4);
++   nir_def *word = nir_load_global(b, 1, 32, nir_iadd(b, base, nir_u2u64(b, byte)));
++   nir_def *mask = nir_bcsel(b, nir_ieq_imm(b, width, 2), nir_imm_int(b, 3), nir_imm_int(b, 1));
++   return nir_iand(b, nir_ushr(b, word, nir_iand_imm(b, bit, 31)), mask);
++}
++
++
+ static nir_def *
+ hrt_build_hit_is_opaque(nir_builder *b, nir_def *sbt_offset_and_flags,
+                         const struct hrt_ray_flags *ray_flags, nir_def *geometry_id_and_flags)
+@@ -430,12 +473,30 @@ hrt_build_triangle_case(nir_builder *b, const struct hrt_ray_traversal_args *arg
+             hrt_load_node_data(b, node_addr, node_data, offsetof(struct hasvk_bvh_triangle_node, primitive_id));
+          intersection.base.geometry_id_and_flags =
+             hrt_load_node_data(b, node_addr, node_data, offsetof(struct hasvk_bvh_triangle_node, geometry_id_and_flags));
+-         intersection.base.opaque =
+-            hrt_build_hit_is_opaque(b, nir_load_deref(b, args->vars.sbt_offset_and_flags), ray_flags,
+-                                    intersection.base.geometry_id_and_flags);
+-
+-         not_cull = nir_bcsel(b, intersection.base.opaque, ray_flags->no_cull_opaque,
+-                              ray_flags->no_cull_no_opaque);
++         nir_def *instance = nir_load_deref(b, args->vars.sbt_offset_and_flags);
++         nir_def *opacity = intersection.base.geometry_id_and_flags;
++         nir_def *visible = nir_imm_true(b);
++         if (debug_get_bool_option("HASVK_OPACITY_MAPS", false)) {
++            nir_def *delta = hrt_load_node_data(b, node_addr, node_data,
++               offsetof(struct hasvk_bvh_triangle_node, padding));
++            nir_def *mapped = nir_iand(b, nir_ine_imm(b, delta, 0),
++               nir_inot(b, nir_test_mask(b, instance, HASVK_INSTANCE_DISABLE_OMM)));
++            nir_push_if(b, mapped);
++            nir_def *addr = nir_iadd(b, node_addr, nir_u2u64(b, delta));
++            nir_def *state = hsw_opacity_value(b, addr, intersection.barycentrics);
++            nir_def *force_two = nir_ior(b, nir_test_mask(b, instance, HASVK_INSTANCE_FORCE_TWO),
++               nir_test_mask(b, args->flags, SpvRayFlagsForceOpacityMicromap2StateEXTMask));
++            state = nir_bcsel(b, force_two, nir_iand_imm(b, state, 1), state);
++            nir_def *keep = nir_ine_imm(b, state, 0);
++            nir_def *classified = nir_bcsel(b, nir_ieq_imm(b, state, 1),
++               nir_imm_int(b, HASVK_GEOMETRY_OPAQUE), nir_imm_int(b, 0));
++            nir_pop_if(b, NULL);
++            opacity = nir_if_phi(b, classified, opacity);
++            visible = nir_if_phi(b, keep, visible);
++         }
++         intersection.base.opaque = hrt_build_hit_is_opaque(b, instance, ray_flags, opacity);
++         not_cull = nir_iand(b, visible,
++            nir_bcsel(b, intersection.base.opaque, ray_flags->no_cull_opaque, ray_flags->no_cull_no_opaque));
+          nir_push_if(b, not_cull);
+          {
+             args->triangle_cb(b, &intersection, args, ray_flags);
+diff --git a/src/intel/vulkan_hasvk/bvh/encode.comp b/src/intel/vulkan_hasvk/bvh/encode.comp
+index e9135e0..65383eb 100644
+--- a/src/intel/vulkan_hasvk/bvh/encode.comp
++++ b/src/intel/vulkan_hasvk/bvh/encode.comp
+@@ -25,6 +25,8 @@ uint32_t
+ pack_sbt_offset_and_flags(uint32_t sbt_offset, uint32_t flags)
+ {
+    uint32_t ret = sbt_offset;
++   if ((flags & 0x10u) != 0) ret |= HASVK_INSTANCE_FORCE_TWO;
++   if ((flags & 0x20u) != 0) ret |= HASVK_INSTANCE_DISABLE_OMM;
+    if ((flags & VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR) != 0)
+       ret |= HASVK_INSTANCE_FORCE_OPAQUE;
+    if ((flags & VK_GEOMETRY_INSTANCE_FORCE_NO_OPAQUE_BIT_KHR) == 0)
+diff --git a/src/intel/vulkan_hasvk/bvh/fill.comp b/src/intel/vulkan_hasvk/bvh/fill.comp
+index d5905a1..4119eb7 100644
+--- a/src/intel/vulkan_hasvk/bvh/fill.comp
++++ b/src/intel/vulkan_hasvk/bvh/fill.comp
+@@ -15,10 +15,105 @@ layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+ layout(push_constant) uniform CONSTS {
+    hasvk_fill_args args;
+ };
++/* Build independent fixed-stride records, then copy just the selected
++ * triangle's payload into its BLAS. The relative reference in the leaf
++ * survives compaction, copies and relocation. */
++uint64_t
++address(uint i)
++{
++   return uint64_t(args.data[i]) | (uint64_t(args.data[i + 1]) << 32);
++}
++
++uint
++read_word(uint64_t base, uint i)
++{
++   return DEREF(INDEX(uint32_t, base, i));
++}
++
++void
++store_word(uint64_t base, uint i, uint x)
++{
++   DEREF(INDEX(uint32_t, base, i)) = x;
++}
++
++uint
++payload_bytes(uint meta)
++{
++   uint level = meta & 65535;
++   uint bits = meta >> 16;
++   return ((1u << (2 * level)) * bits + 7) >> 3;
++}
++
++void
++build_map(uint i, uint lane)
++{
++   uint64_t tri = address(0) + uint64_t(i) * args.data[4];
++   uint64_t data = address(2) + read_word(tri, 0);
++   uint meta = read_word(tri, 1);
++   uint64_t dst = args.addr + 16 + uint64_t(i) * args.value;
++   if (lane == 0) {
++      if (i == 0) {
++         store_word(args.addr, 0, args.count);
++         store_word(args.addr, 1, args.value);
++      }
++      store_word(dst, 0, meta);
++   }
++   uint n = min(args.value - 4, payload_bytes(meta));
++   for (uint off = 4 * lane; off < n; off += 256) {
++      uint word = 0;
++      for (uint k = 0; k < 4 && off + k < n; ++k)
++         word |= uint(DEREF(INDEX(uint8_t, data, off + k))) << (8 * k);
++      store_word(dst, 1 + (off >> 2), word);
++   }
++}
++
++void
++attach_map(uint i, uint lane)
++{
++   uint64_t leaf = args.addr + uint64_t(i) * HASVK_BVH_TRIANGLE_SIZE;
++   uint64_t dst = address(0) + uint64_t(i) * args.value;
++   uint64_t buf = address(2);
++   uint64_t elem = address(4) + uint64_t(i) * args.data[6];
++   uint width = args.data[7];
++   uint id = i;
++   if (width == 4)
++      id = read_word(elem, 0);
++   else if (width == 2)
++      id = uint(DEREF(INDEX(uint16_t, elem, 0)));
++   else if (width == 1)
++      id = uint(DEREF(INDEX(uint8_t, elem, 0)));
++   uint mask = width == 1 ? 255 : width == 2 ? 65535 : 0xffffffffu;
++   bool special = width != 0 && id >= mask - 3;
++   if (special) {
++      if (lane == 0) {
++         store_word(dst, 0, 2u << 16);
++         store_word(dst, 1, mask - id);
++      }
++   } else {
++      if (buf == 0 || id + args.data[8] >= read_word(buf, 0))
++         return;
++      uint stride = read_word(buf, 1);
++      uint64_t src = buf + 16 + uint64_t(id + args.data[8]) * stride;
++      uint meta = read_word(src, 0);
++      uint end = min(args.value, min(stride, 4 + payload_bytes(meta)));
++      for (uint k = lane; k * 4 < end; k += 64)
++         store_word(dst, k, read_word(src, k));
++   }
++   if (lane == 0)
++      store_word(leaf, 9, uint(dst - leaf));
++}
++
+ 
+ void
+ main(void)
+ {
++   if (args.mode >= 2) {
++      for (uint i = gl_WorkGroupID.x; i < args.count; i += gl_NumWorkGroups.x) {
++         if (args.mode == 2) build_map(i, gl_LocalInvocationIndex);
++         else attach_map(i, gl_LocalInvocationIndex);
++      }
++      return;
++   }
+    uint32_t lanes = gl_NumWorkGroups.x * 64;
+    for (uint32_t i = gl_GlobalInvocationID.x; i < args.count; i += lanes)
+       DEREF(INDEX(uint32_t, args.addr, i)) = args.mode == 0 ? args.data[i] : args.value;
+diff --git a/src/intel/vulkan_hasvk/bvh/hasvk_bvh.h b/src/intel/vulkan_hasvk/bvh/hasvk_bvh.h
+index 4c79646..0ca28b6 100644
+--- a/src/intel/vulkan_hasvk/bvh/hasvk_bvh.h
++++ b/src/intel/vulkan_hasvk/bvh/hasvk_bvh.h
+@@ -22,6 +22,8 @@
+ #define HASVK_INSTANCE_NO_FORCE_NOT_OPAQUE          (1u << 30)
+ #define HASVK_INSTANCE_TRIANGLE_FACING_CULL_DISABLE (1u << 29)
+ #define HASVK_INSTANCE_TRIANGLE_FLIP_FACING         (1u << 28)
++#define HASVK_INSTANCE_FORCE_TWO                    (1u << 27)
++#define HASVK_INSTANCE_DISABLE_OMM                  (1u << 26)
+ 
+ #define hasvk_bvh_node_triangle 0
+ #define hasvk_bvh_node_internal 1

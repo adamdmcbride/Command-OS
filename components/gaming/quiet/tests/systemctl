@@ -1,0 +1,50 @@
+#!/bin/sh
+# Fake systemctl for the command-game-quiet tests. $QUIET_STUB/units holds one
+# unit per line: "scope name active-state freezer-state control-group".
+# Every freeze/thaw is appended to $QUIET_STUB/calls in the order received.
+set -eu
+db=$QUIET_STUB/units
+scope=system verb= units=
+while [ $# -gt 0 ]; do
+    case $1 in
+    --user) scope=user ;;
+    --system) scope=system ;;
+    --no-ask-password) ;;
+    -p) shift ;;
+    show | freeze | thaw) verb=$1 ;;
+    *) units="$units $1" ;;
+    esac
+    shift
+done
+if [ "$scope" = user ]; then
+    echo "XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR-unset} DBUS_SESSION_BUS_ADDRESS=${DBUS_SESSION_BUS_ADDRESS-unset}" >>"$QUIET_STUB/env"
+fi
+set_freezer() { # unit value
+    awk -v s="$scope" -v u="$1" -v f="$2" '$1==s && $2==u {$4=f} {print}' "$db" >"$db.new"
+    mv "$db.new" "$db"
+}
+case $verb in
+show)
+    first=1
+    for u in $units; do
+        [ $first = 1 ] || echo
+        first=0
+        line=$(awk -v s="$scope" -v u="$u" '$1==s && $2==u' "$db")
+        if [ -z "$line" ]; then
+            printf 'Id=%s\nLoadState=not-found\nActiveState=inactive\nFreezerState=running\nControlGroup=\n' "$u"
+        else
+            set -- $line
+            printf 'Id=%s\nLoadState=loaded\nActiveState=%s\nFreezerState=%s\nControlGroup=%s\n' "$2" "$3" "$4" "$5"
+        fi
+    done
+    ;;
+freeze | thaw)
+    u=${units# }
+    echo "$verb $scope $u" >>"$QUIET_STUB/calls"
+    [ "$(cat "$QUIET_STUB/fail" 2>/dev/null)" != "$u" ] || exit 1
+    if [ $verb = freeze ]; then set_freezer "$u" frozen; else set_freezer "$u" running; fi
+    # Simulate the caller dying right after the unit froze.
+    if [ $verb = freeze ] && [ "$(cat "$QUIET_STUB/crash" 2>/dev/null)" = "$u" ]; then kill -9 "$PPID"; fi
+    ;;
+*) exit 1 ;;
+esac

@@ -1,0 +1,31 @@
+7e135017b871ff9f37e26d3dc198a6658c32db0cd2e5bd1fc7084dc5be275fc2  mc-build-pf/src/broadcom/vulkan/libvulkan_broadcom.so
+VKDUMP api 1.4.370 exts 154 createDeviceAllFeatures 0
+VKDUMP_OPTIN exts 155 createDeviceAllFeatures 0
+SHIMTEST drawparams rc=0 END drawparams checks=0 fail=0 gpu=0
+SHIMTEST fp64 rc=0 END fp64 checks=0 fail=0 gpu=0
+SHIMTEST compile rc=0 END compile shaders=20 failed=0
+SHIMTEST misc rc=0 END misc checks=9 fail=0 gpu=0
+SHIMTEST robust2 rc=0 END robust2 checks=1 fail=0 gpu=0
+SHIMTEST mviewport rc=0 END mviewport checks=3 fail=0 gpu=0
+SHIMTEST lincopy rc=0 END lincopy checks=129 fail=0 gpu=0
+SHIMTEST xfb rc=0 END xfb checks=4 fail=0 gpu=0
+SHIMTEST cond rc=0 END cond checks=3 fail=0 gpu=0
+SHIMTEST drawcount rc=0 END drawcount checks=2 fail=0 gpu=0
+SHIMTEST m9 rc=0 END m9 checks=6 fail=0 gpu=0
+SHIMTEST copyind rc=0 END copyind checks=2 fail=0 gpu=0
+SHIMTEST descidx rc=0 END descidx checks=5 fail=0 gpu=0
+SHIMTEST cull rc=0 END cull checks=4 fail=0 gpu=0
+SHIMTEST cs2 rc=0 END cs2 checks=4 fail=0 gpu=0
+SHIMTEST bc rc=0 END bc checks=23 fail=0 gpu=0
+SHIMTEST binary rc=0 END binary checks=15 fail=0 gpu=0
+SHIMTEST cmat rc=0 END cmat checks=6 fail=0 gpu=0
+=== TESTS
+T1 PASS vulkan recording ranges match port17 (mode=3 wrong=0 total=6240)
+T2 PASS vulkan barrier recordings match native18 gated (RECORD cases=72 mismatches=0 device=0)
+T3a PASS GL link trace matches forward build (END tests=576 unexpected=0 hardware=0)
+T3c PASS separate-stage program and clip pipelines: same 252-draw sequence as Codex's llvmpipe reference (END draws=252 pixels=0 wrong=0 refused=0 failed=0 hardware=0)
+T3b PASS GL four-stage tessellation program, matches forward build: END draws=252 pixels=0 wrong=0 refused=0 failed=0 hardware=0
+T4 PASS derivative fixture: DERIV_PASS cases=63 derivatives=228 vector_refusals=18 mismatch_refusals=126
+T5 RAN clip probe twice, identical (END rows=3392 rejects=256 hardware=0); validate with clip.rs
+TESTS fail=0
+VERDICT rc=0

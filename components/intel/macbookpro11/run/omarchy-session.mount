@@ -1,0 +1,11 @@
+[Unit]
+Description=Command OS Intel Omarchy wrapper from the boot file
+ConditionFileIsExecutable=/usr/bin/command-omarchy-session
+ConditionFileIsExecutable=/run/command-os/bin/command-omarchy-session
+Before=command-omarchy-console.service
+
+[Mount]
+What=/run/command-os/bin/command-omarchy-session
+Where=/usr/bin/command-omarchy-session
+Type=none
+Options=bind,ro

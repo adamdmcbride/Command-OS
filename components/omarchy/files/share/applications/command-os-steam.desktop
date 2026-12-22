@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Steam
+Comment=Open your Steam library on this desktop
+TryExec=/mnt/command-host/command-os-session
+Exec=/mnt/command-host/command-os-session switch steam
+Icon=/mnt/command-host/steam.png
+Categories=Game;
+Keywords=Valve;Library;Games;
+Terminal=false

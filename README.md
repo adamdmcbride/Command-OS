@@ -1,0 +1,30 @@
+# Command OS
+
+Command OS builds Linux disk images for Raspberry Pi 5 and the Intel MacBook Pro 11,1. It combines a SteamOS base with KDE Plasma, Omarchy and a Gamescope gaming session. Command Modes lets you choose a desktop or launch Steam.
+
+**Development status** · The ARM64 image has booted in a virtual machine. A complete native Intel image build and dedicated Gaming Mode on both physical systems still need verification. Use disposable media and keep a recovery copy of your existing system.
+
+## Build an image
+
+Start with the [clean checkout guide](builder/clean/README.md). It covers the native Linux toolchain, public downloads, checksum verification and image assembly. Use a disposable builder with at least 64 GiB free. The build produces a regular disk image.
+
+| Target | Architecture | Base and graphics |
+| --- | --- | --- |
+| `pi5` | ARM64 | SteamOS Frame 0.5.11, Raspberry Pi kernel, V3D, VC4 and V3DV |
+| `intel` | x86-64 | SteamOS 3.9.8, Valve Neptune kernel, Crocus and HasVK for both 64-bit and 32-bit applications |
+
+The default path compiles Mesa 26.3.2 from source. No personal disk image, SSH credentials or private driver package is required. Steam account setup is separate.
+
+## Explore the source
+
+* [Image builder and pinned downloads](builder/clean/inputs.hpp)
+* [Command Modes](components/gaming/modes), [desktop switching](components/gaming/pi5/sessions/switch) and [Gaming Mode](components/gaming/pi5/gamescope)
+* [Runtime profiles](components/gaming/runtime/README.md) and [Proton, FEX and DXVK tests](components/gaming/pi5/compat/games/README.md)
+* [Pi graphics](components/mesa/pi5), [Intel graphics](components/intel/mesa) and [kernel patches](components/pi5/kernel)
+* [Pi image boot and recovery tests](builder/clean/VM.md), [Intel UEFI rehearsal](builder/clean/INTEL-VM.md) and [desktop tests](tests/JOURNEY.md)
+
+## Scope and attribution
+
+This source snapshot includes the generic image builder, desktop and gaming components, tests and selected driver research. Experiment notes describe specific development machines and may reference historical builds or measurements outside the checkout. Use the clean checkout guide to build the OS.
+
+This is an independent project. Upstream software, patches and assets retain their respective licenses. See the [Mesa notices](components/mesa/notices), [Gamescope dependency notices](components/performance/graphics/gamescope/notices) and [Omarchy license](components/omarchy/sources/Omarchy-LICENSE). Downloaded OS images, game files and Steam client binaries are excluded.

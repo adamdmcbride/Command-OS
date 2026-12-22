@@ -1,0 +1,102 @@
+--- a/grid.cpp
++++ b/grid.cpp
+@@ -7,11 +7,12 @@
+ // Source Project. Both under Apache 2.0, see ../iris70/LICENSE-2.0.txt.
+ // Changes: fixed depth, raw float storage, bounded passes and a miss control.
+ #include "anv_hsw_residency.hpp"
+-// Additional changes: automatic grid-stride paging and fence-gated readback.
++// Compile the captured large-grid shader directly, bound by runtime descriptors.
+ #include "anv_hsw_grid.hpp"
+ #include <algorithm>
+ #include <cmath>
+ #include <cstring>
++#include <cstdlib>
+ #include <fstream>
+ #include <iostream>
+ #include <stdexcept>
+@@ -344,9 +345,8 @@
+ }
+ 
+ void Lab::run(bool full) {
+-  // Match the original level 12 pipeline's loop bound. A level 13 pass
+-  // plus the level 15 BLAS alone would exceed the 1536 MiB Vulkan heap.
+-  constexpr U level = 15, total = 1u << 30, count = 1u << 24;
++  // Each invocation processes its lane in the current descriptor pair.
++  constexpr U level = 15, total = 1u << 30, count = 1u << 23;
+   constexpr U parts = total / count;
+   constexpr size_t inBytes = count * sizeof(Origin), outBytes = count * sizeof(U);
+   require(maxLevel >= level, "unsupported depth");
+@@ -478,7 +478,7 @@
+               nullptr,
+               0,
+               VK_SHADER_STAGE_COMPUTE_BIT,
+-              shader("12.spv"),
++              shader("15.spv"),
+               "main"};
+   ci.layout = layout;
+   VkPipeline pipe;
+@@ -489,7 +489,7 @@
+   VkPhysicalDeviceProperties limits;
+   vkGetPhysicalDeviceProperties(gpu, &limits);
+   const hsw::Grid grid{total, 8u * 128, count, sizeof(Origin), sizeof(U)};
+-  auto run = [&](U first, U last, bool control) {
++  auto run = [&](U first, U last, U control) {
+     require(hsw::run_grid(pages, grid, inBytes + outBytes,
+                           limits.limits.maxStorageBufferRange, sysconf(_SC_PAGESIZE),
+                           first, last, [&](const hsw::Grid::Slice &slice) {
+@@ -500,8 +500,11 @@
+       if (control && ((k + part) & 1)) src[k].x += 2.f;
+     }
+     std::memset(pages.host(1), 0xff, outBytes);
+-    VkDescriptorBufferInfo in{pages.buffer(0), 0, VK_WHOLE_SIZE};
+-    VkDescriptorBufferInfo out{pages.buffer(1), 0, VK_WHOLE_SIZE};
++    const U reads = control == 1 ? count - 73 : count;
++    const U stores = control == 2 ? count - 309 : count;
++    const U end = std::min(reads, stores);
++    VkDescriptorBufferInfo in{pages.buffer(0), 0, reads * sizeof(Origin)};
++    VkDescriptorBufferInfo out{pages.buffer(1), 0, stores * sizeof(U)};
+     VkWriteDescriptorSet writes[] = {
+         {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, &acc, set, 0, 0, 1,
+          bindings[0].descriptorType},
+@@ -526,13 +529,13 @@
+     const auto *dst = static_cast<const U *>(pages.host(1));
+     U hits = 0;
+     for (U k=0; k<count; ++k) {
+-      if (dst[k] != ((control && ((k + part) & 1)) ? 0u : 2u))
++      if (dst[k] != (k >= end ? ~0u : (control && ((k + part) & 1)) ? 0u : 2u))
+         throw std::runtime_error("part " + std::to_string(part) + " index " +
+                                  std::to_string(k) + " observed " + std::to_string(dst[k]));
+       hits += (dst[k] == 2);
+     }
+     std::cout << "part=" << part << " control=" << control << " hits=" << hits
+-              << " miss=" << count-hits << " offset=" << slice.inputOffset << std::endl;
++              << " miss=" << end-hits << " untouched=" << count-end << " offset=" << slice.inputOffset << std::endl;
+     return true;
+     }, [&](const hsw::Grid::Slice &s) {
+       return !pages.discard(0, s.inputOffset, s.inputBytes) &&
+@@ -540,7 +543,8 @@
+     }), "schedule");
+     require(!pages.used(), "idle");
+   };
+-  run(total-count, total, true);
++  run(total-count, total, 1);
++  run(total-count, total, 2);
+   U n = full ? parts : 1;
+   run(full ? 0 : total-count, total, false);
+   vkDestroyPipeline(device, pipe, nullptr);
+@@ -548,11 +552,13 @@
+   vkDestroyPipelineLayout(device, layout, nullptr);
+   vkDestroyDescriptorPool(device, descriptors, nullptr);
+   vkDestroyDescriptorSetLayout(device, setLayout, nullptr);
+-  std::cout << "PASS grid abi=" << sizeof(void*)*8 << " map=15 seed=1614676838"
+-            << " shader=12 parts=" << n << " checked=" << uint64_t(count)*n << std::endl;
++  std::cout << "PASS bounds abi=" << sizeof(void*)*8 << " map=15 seed=1614676838"
++            << " shader=15 parts=" << n << " checked=" << uint64_t(count)*n << std::endl;
+ }
+ 
+ int main(int argc, char **argv) try {
++  const auto *lanes = std::getenv("HASVK_HSW_GRID_LANES");
++  require(lanes && string(lanes) == "1024", "requires private cooperative driver");
+   require(argc == 2 && (string(argv[1]) == "sample" || string(argv[1]) == "full"),
+           "rays sample|full");
+   Lab lab;

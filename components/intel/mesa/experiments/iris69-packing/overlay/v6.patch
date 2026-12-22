@@ -1,0 +1,161 @@
+--- a/src/intel/vulkan_hasvk/anv_hsw_shader.cpp
++++ b/src/intel/vulkan_hasvk/anv_hsw_shader.cpp
+@@ -183,30 +183,32 @@
+    }
+ }
+ 
+-struct hsw_variants {
+-   hsw_variants *next;
+-   hsw_draw_key key;
+-   VkPipeline pipeline;
+-};
++#include "anv_hsw_variants.hpp"
+ 
+ void hsw_free_variants(VkDevice dev, hsw_variants *list)
+ {
+-   while (list) {
+-      auto *next=list->next;
+-      anv_DestroyPipeline(dev,list->pipeline,nullptr);
+-      list->~hsw_variants();
+-      vk_free(hsw_allocator(dev),list);
+-      list=next;
++   if (!list)
++      return;
++   for (auto *bin : list->bins) {
++      while (bin) {
++         auto *next = bin->next;
++         anv_DestroyPipeline(dev, bin->pipeline, nullptr);
++         if (bin != &list->first) {
++            bin->~hsw_variant_node();
++            vk_free(hsw_allocator(dev), bin);
++         }
++         bin = next;
++      }
+    }
++   list->~hsw_variants();
++   vk_free(hsw_allocator(dev), list);
+ }
+ 
+ VkResult hsw_resolve_variant(VkDevice dev, hsw_variants **list, const hsw_draw_key *key, VkPipeline *out)
+ {
+-   for (auto **slot=list; *slot; slot=&(*slot)->next) {
+-      auto *node=*slot;
+-      if (!memcmp(&node->key,key,sizeof(*key))) {
+-         *out=node->pipeline;
+-         if (slot!=list) { *slot=node->next; node->next=*list; *list=node; }
++   if (*list) {
++      if (auto *hit = (*list)->find(*key)) {
++         *out = hit->pipeline;
+          return VK_SUCCESS;
+       }
+    }
+@@ -295,15 +297,18 @@
+    dyn.dynamicStateCount=sizeof(states)/sizeof(*states);
+    dyn.pDynamicStates=states;
+    g.pDynamicState=&dyn;
+-   void *mem=vk_alloc(hsw_allocator(dev),sizeof(hsw_variants),alignof(hsw_variants),VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
++   const size_t bytes = *list ? sizeof(hsw_variant_node) : sizeof(hsw_variants);
++   static_assert(alignof(hsw_variant_node) <= alignof(hsw_variants));
++   void *mem = vk_alloc(hsw_allocator(dev), bytes, alignof(hsw_variants),
++                        VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
+    if (!mem) return VK_ERROR_OUT_OF_HOST_MEMORY;
+    VkResult r=anv_CreateGraphicsPipelines(dev,VK_NULL_HANDLE,1,&g,nullptr,out);
+    if (r!=VK_SUCCESS) { vk_free(hsw_allocator(dev),mem); return r; }
+-   auto *v=new(mem) hsw_variants{};
+-   memcpy(&v->key,key,sizeof(*key));
+-   v->next=*list;
+-   v->pipeline=*out;
+-   *list=v;
++   if (!*list) {
++      *list = new(mem) hsw_variants{};
++      (*list)->insert(&(*list)->first, *key, *out);
++   } else {
++      (*list)->insert(new(mem) hsw_variant_node{}, *key, *out);
++   }
+    return VK_SUCCESS;
+ }
+-
+--- /dev/null
++++ b/src/intel/vulkan_hasvk/anv_hsw_variants.hpp
+@@ -0,0 +1,81 @@
++// SPDX-License-Identifier: MIT
++#pragma once
++#include "anv_hsw_shader.h"
++#include <cstdint>
++#include <cstring>
++
++// Per command buffer. The previous implementation scanned every variant on
++// a miss. Index larger sets by common draw changes.
++// The bucket is only a hint. Every hit still checks all bytes of the key.
++struct hsw_variant_node {
++   hsw_variant_node *next;
++   hsw_draw_key key;
++   VkPipeline pipeline;
++};
++
++struct hsw_variants {
++   hsw_variant_node first;
++   hsw_variant_node *bins[32];
++
++   static uint32_t bucket(const hsw_draw_key &k)
++   {
++      const auto vs = (uint64_t)k.stages[0];
++      const auto fs = (uint64_t)k.stages[4];
++      uint32_t x = uint32_t(vs >> 4) * 0x9e3779b1u ^ uint32_t(fs >> 4) * 0x85ebca6bu;
++      x ^= uint32_t(k.topology) + uint32_t(k.colors[0]) * 17u + k.view_mask;
++      x ^= k.attachments[0].colorWriteMask << 12;
++      x ^= k.locations[0] * 0x85ebca6bu;
++      x ^= k.mask * 0x165667b1u;
++      x ^= uint32_t(k.attachments[0].srcColorBlendFactor) << 18;
++      return (x * 0x27d4eb2du) >> 27;
++   }
++
++   // Most command buffers use only a few variants. Walk the original
++   // move-to-front chain until the fifth successful insert, then split it.
++   // Before promotion all nodes are owned by bin zero, including first.
++   unsigned small_count;
++
++   inline __attribute__((always_inline)) hsw_variant_node *find(const hsw_draw_key &key)
++   {
++      if (small_count == 1)
++         return std::memcmp(&first.key, &key, sizeof(key)) ? nullptr : &first;
++      auto &head = bins[small_count <= 4 ? 0 : bucket(key)];
++      for (auto **slot = &head; *slot; slot = &(*slot)->next) {
++         auto *n = *slot;
++         if (n->key.stages[0] != key.stages[0] ||
++             n->key.stages[4] != key.stages[4] ||
++             (small_count > 4 && std::memcmp(n->key.locations, key.locations, sizeof(key.locations))) ||
++             std::memcmp(&n->key, &key, sizeof(key)))
++            continue;
++         if (n != head) {
++            *slot = n->next;
++            n->next = head;
++            head = n;
++         }
++         return n;
++      }
++      return nullptr;
++   }
++
++   void insert(hsw_variant_node *node, const hsw_draw_key &key, VkPipeline pipeline)
++   {
++      std::memcpy(&node->key, &key, sizeof(key));
++      node->pipeline = pipeline;
++      if (small_count == 4) {
++         auto *p = bins[0];
++         bins[0] = nullptr;
++         while (p) {
++            auto *next = p->next;
++            auto &head = bins[bucket(p->key)];
++            p->next = head;
++            head = p;
++            p = next;
++         }
++      }
++      if (small_count <= 4)
++         ++small_count;
++      auto &head = bins[small_count <= 4 ? 0 : bucket(key)];
++      node->next = head;
++      head = node;
++   }
++};

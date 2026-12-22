@@ -1,0 +1,437 @@
+diff --git a/src/intel/vulkan_hasvk/anv_command_nir.cpp b/src/intel/vulkan_hasvk/anv_command_nir.cpp
+index fc2d668..293ee27 100644
+--- a/src/intel/vulkan_hasvk/anv_command_nir.cpp
++++ b/src/intel/vulkan_hasvk/anv_command_nir.cpp
+@@ -2,6 +2,41 @@
+ #include "util/u_debug.h"
+ #include "anv_hsw_regions.h"
+ 
++#if defined(__linux__) && !defined(__ANDROID__)
++#include "anv_hsw_store.hpp"
++#include <new>
++struct anv_hsw_store {
++   hsw::Store store;
++};
++#endif
++
++extern "C" anv_hsw_store *
++anv_hsw_backing_create(uint64_t bytes, void **data)
++{
++#if defined(__linux__) && !defined(__ANDROID__)
++   if (!bytes || bytes > SIZE_MAX)
++      return nullptr;
++   auto *b = new (std::nothrow) anv_hsw_store;
++   if (!b || b->store.open(bytes, size_t(bytes)) ||
++       b->store.acquire(0, size_t(bytes))) {
++      delete b;
++      return nullptr;
++   }
++   *data = b->store.data();
++   return b;
++#else
++   return nullptr;
++#endif
++}
++
++extern "C" void
++anv_hsw_backing_destroy(anv_hsw_store *store)
++{
++#if defined(__linux__) && !defined(__ANDROID__)
++   delete store;
++#endif
++}
++
+ // Keep the binding layout stable for the entire process. A minimum of
+ // 16 * 64 MiB covers every valid storage range in the Haswell profile.
+ extern "C" unsigned
+diff --git a/src/intel/vulkan_hasvk/anv_device.c b/src/intel/vulkan_hasvk/anv_device.c
+index 898e7b0..485f51c 100644
+--- a/src/intel/vulkan_hasvk/anv_device.c
++++ b/src/intel/vulkan_hasvk/anv_device.c
+@@ -3744,6 +3744,7 @@ VkResult anv_AllocateMemory(
+    mem->map_delta = 0;
+    mem->ahw = NULL;
+    mem->host_ptr = NULL;
++   mem->hsw_backing = NULL;
+ 
+    enum anv_bo_alloc_flags alloc_flags = 0;
+ 
+@@ -3820,6 +3821,34 @@ VkResult anv_AllocateMemory(
+     */
+    const bool wsi_mem =
+       vk_find_struct_const(pAllocateInfo->pNext, WSI_MEMORY_ALLOCATE_INFO_MESA) != NULL;
++   /* Private compute profile. Keep external, image-dedicated, WSI and
++    * device-address allocations on their original paths. A normal memory
++    * allocation still needs full backing for its entire valid range.
++    */
++   const VkMemoryPropertyFlags coherent =
++      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
++   if (pdevice->info.platform == INTEL_PLATFORM_HSW && pdevice->info.has_llc &&
++       pdevice->info.has_userptr_uapi && !pdevice->info.no_hw &&
++       (mem_type->propertyFlags & coherent) == coherent &&
++       !vk_flags && !alloc_flags && !export_info && !fd_info && !host_ptr_info &&
++       !ahw_import_info && !wsi_mem && !client_address &&
++       (!dedicated_info || dedicated_info->image == VK_NULL_HANDLE) &&
++       aligned_alloc_size >= (64ull << 20) &&
++       aligned_alloc_size <= pdevice->isl_dev.max_buffer_size &&
++       debug_get_bool_option("HASVK_HSW_HOST_BACKING", false)) {
++      mem->hsw_backing = anv_hsw_backing_create(aligned_alloc_size, &mem->host_ptr);
++      if (!mem->hsw_backing) {
++         result = vk_error(device, VK_ERROR_OUT_OF_HOST_MEMORY);
++         goto fail;
++      }
++      result = anv_device_import_bo_from_host_ptr(device, mem->host_ptr,
++                                                 (uint32_t)aligned_alloc_size,
++                                                 ANV_BO_ALLOC_EXTERNAL, 0,
++                                                 &mem->bo);
++      if (result != VK_SUCCESS)
++         goto fail;
++      goto success;
++   }
+    if (device->command_arena &&
+        ((vk_flags & (VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT |
+                      VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_CAPTURE_REPLAY_BIT)) ||
+@@ -3996,10 +4025,14 @@ VkResult anv_AllocateMemory(
+    pthread_mutex_unlock(&device->mutex);
+ 
+    *pMem = anv_device_memory_to_handle(mem);
++   if (mem->hsw_backing)
++      fprintf(stderr, "hasvk resident acquire bytes=%llu\n",
++              (unsigned long long)charge);
+ 
+    return VK_SUCCESS;
+ 
+  fail:
++   anv_hsw_backing_destroy(mem->hsw_backing);
+    vk_object_free(&device->vk, pAllocator, mem);
+ 
+    return result;
+@@ -4096,6 +4129,10 @@ void anv_FreeMemory(
+                         mem->command_size ? mem->command_size : mem->bo->size);
+ 
+    anv_device_release_bo(device, mem->bo);
++   if (mem->hsw_backing) {
++      anv_hsw_backing_destroy(mem->hsw_backing);
++      fprintf(stderr, "hasvk resident release\n");
++   }
+ 
+ #if defined(VK_USE_PLATFORM_ANDROID_KHR) && ANDROID_API_LEVEL >= 26
+    if (mem->ahw)
+diff --git a/src/intel/vulkan_hasvk/anv_hsw_regions.h b/src/intel/vulkan_hasvk/anv_hsw_regions.h
+index 2e47a7c..46f3575 100644
+--- a/src/intel/vulkan_hasvk/anv_hsw_regions.h
++++ b/src/intel/vulkan_hasvk/anv_hsw_regions.h
+@@ -10,6 +10,9 @@ extern "C" {
+ /* Each region has a separate surface. The last entry is always null. */
+ enum { HSW_REGIONS = 16, HSW_REGION_SLOTS = HSW_REGIONS + 1 };
+ unsigned anv_hsw_region_bits(void);
++struct anv_hsw_store;
++struct anv_hsw_store *anv_hsw_backing_create(uint64_t bytes, void **data);
++void anv_hsw_backing_destroy(struct anv_hsw_store *store);
+ bool anv_hsw_region_view(uint8_t plane, uint64_t range, uint64_t *offset,
+                          uint64_t *length);
+ #ifdef NIR_BUILDER_H
+diff --git a/src/intel/vulkan_hasvk/anv_hsw_residency.hpp b/src/intel/vulkan_hasvk/anv_hsw_residency.hpp
+new file mode 100644
+index 0000000..927bb1d
+--- /dev/null
++++ b/src/intel/vulkan_hasvk/anv_hsw_residency.hpp
+@@ -0,0 +1,162 @@
++// SPDX-License-Identifier: MIT
++#pragma once
++// Private HasVK compute helper. Bind one aligned span per logical store.
++// Imported memory stays pinned to its view through completion. The caller
++// owns the command buffers and serializes a set on one queue.
++#include "anv_hsw_store.hpp"
++#include <vulkan/vulkan.h>
++#include <array>
++
++namespace hsw {
++template<size_t Count>
++class ResidentSet {
++   struct Slot {
++      Store store;
++      VkBuffer buffer = VK_NULL_HANDLE;
++      VkDeviceMemory memory = VK_NULL_HANDLE;
++   };
++   std::array<Slot, Count> slots_;
++   VkDevice device_;
++   VkPhysicalDevice gpu_;
++   VkFence fence_ = VK_NULL_HANDLE;
++   bool submitted_ = false;
++   size_t budget_, used_ = 0;
++
++   void drop(Slot &s) {
++      if (s.buffer) vkDestroyBuffer(device_, s.buffer, nullptr);
++      if (s.memory) vkFreeMemory(device_, s.memory, nullptr);
++      s.buffer = VK_NULL_HANDLE;
++      s.memory = VK_NULL_HANDLE;
++   }
++
++public:
++   ResidentSet(VkPhysicalDevice gpu, VkDevice device, size_t budget)
++      : device_(device), gpu_(gpu), budget_(budget) {}
++   ResidentSet(const ResidentSet &) = delete;
++   ResidentSet &operator=(const ResidentSet &) = delete;
++   ~ResidentSet() {
++      if (submitted_ && wait(UINT64_MAX) != VK_SUCCESS)
++         (void)vkDeviceWaitIdle(device_);
++      for (auto &s : slots_)
++         drop(s);
++      if (fence_) vkDestroyFence(device_, fence_, nullptr);
++   }
++   int open(size_t i, uint64_t bytes, size_t maxWindow, int directory = -1) {
++      if (i >= Count || maxWindow > budget_) return EINVAL;
++      return slots_[i].store.open(bytes, maxWindow, directory);
++   }
++   size_t used() const { return used_; }
++   void *host(size_t i) {
++      return !submitted_ && i < Count ? slots_[i].store.data() : nullptr;
++   }
++   VkBuffer buffer(size_t i) const {
++      return i < Count ? slots_[i].buffer : VK_NULL_HANDLE;
++   }
++
++   VkResult pin(size_t i, uint64_t offset, size_t bytes) {
++      if (i >= Count || submitted_ || slots_[i].store.data()) return VK_NOT_READY;
++      if (bytes > budget_ - used_) return VK_ERROR_OUT_OF_DEVICE_MEMORY;
++      auto query = reinterpret_cast<PFN_vkGetMemoryHostPointerPropertiesEXT>(
++         vkGetDeviceProcAddr(device_, "vkGetMemoryHostPointerPropertiesEXT"));
++      if (!query) return VK_ERROR_EXTENSION_NOT_PRESENT;
++      auto &s = slots_[i];
++      constexpr auto type = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;
++      VkPhysicalDeviceExternalMemoryHostPropertiesEXT hostProps{
++         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_MEMORY_HOST_PROPERTIES_EXT};
++      VkPhysicalDeviceProperties2 props{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &hostProps};
++      vkGetPhysicalDeviceProperties2(gpu_, &props);
++      const auto align = hostProps.minImportedHostPointerAlignment;
++      if (!align || !bytes || bytes % align || offset % align ||
++          bytes > props.properties.limits.maxStorageBufferRange)
++         return VK_ERROR_INVALID_EXTERNAL_HANDLE;
++      VkPhysicalDeviceExternalBufferInfo info{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_BUFFER_INFO};
++      info.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
++      info.handleType = type;
++      VkExternalBufferProperties propsOut{VK_STRUCTURE_TYPE_EXTERNAL_BUFFER_PROPERTIES};
++      vkGetPhysicalDeviceExternalBufferProperties(gpu_, &info, &propsOut);
++      if (!(propsOut.externalMemoryProperties.externalMemoryFeatures &
++            VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT)) return VK_ERROR_FEATURE_NOT_PRESENT;
++      VkExternalMemoryBufferCreateInfo ext{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO};
++      ext.handleTypes = type;
++      VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, &ext};
++      bi.size = bytes;
++      bi.usage = info.usage;
++      VkResult r = vkCreateBuffer(device_, &bi, nullptr, &s.buffer);
++      if (r != VK_SUCCESS) { s.buffer = VK_NULL_HANDLE; return r; }
++      auto rollback = [&](VkResult result) {
++         drop(s);
++         if (s.store.data() && !s.store.release()) used_ -= bytes;
++         return result;
++      };
++      VkMemoryRequirements req;
++      vkGetBufferMemoryRequirements(device_, s.buffer, &req);
++      if (req.size != bytes) return rollback(VK_ERROR_INVALID_EXTERNAL_HANDLE);
++      if (s.store.acquire(offset, bytes)) return rollback(VK_ERROR_MEMORY_MAP_FAILED);
++      used_ += bytes;
++      if (reinterpret_cast<uintptr_t>(s.store.data()) % align)
++         return rollback(VK_ERROR_INVALID_EXTERNAL_HANDLE);
++      VkMemoryHostPointerPropertiesEXT cap{VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT};
++      r = query(device_, type, s.store.data(), &cap);
++      if (r != VK_SUCCESS) return rollback(r);
++      VkPhysicalDeviceMemoryProperties mem;
++      vkGetPhysicalDeviceMemoryProperties(gpu_, &mem);
++      constexpr auto flags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
++      uint32_t idx = 0;
++      for (; idx < mem.memoryTypeCount; ++idx)
++         if ((cap.memoryTypeBits & req.memoryTypeBits & (1u << idx)) &&
++             (mem.memoryTypes[idx].propertyFlags & flags) == flags) break;
++      if (idx == mem.memoryTypeCount) return rollback(VK_ERROR_FEATURE_NOT_PRESENT);
++      VkMemoryDedicatedAllocateInfo dedicated{VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO};
++      dedicated.buffer = s.buffer;
++      VkImportMemoryHostPointerInfoEXT src{VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT,
++                                          &dedicated, type, s.store.data()};
++      VkMemoryAllocateInfo alloc{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &src, bytes, idx};
++      r = vkAllocateMemory(device_, &alloc, nullptr, &s.memory);
++      if (r != VK_SUCCESS) { s.memory = VK_NULL_HANDLE; return rollback(r); }
++      r = vkBindBufferMemory(device_, s.buffer, s.memory, 0);
++      if (r != VK_SUCCESS) return rollback(r);
++      return VK_SUCCESS;
++   }
++
++   VkResult submit(VkQueue queue, VkCommandBuffer cmd) {
++      if (submitted_) return VK_NOT_READY;
++      for (const auto &s : slots_) if (!s.memory) return VK_NOT_READY;
++      if (!fence_) {
++         VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
++         VkResult r = vkCreateFence(device_, &fi, nullptr, &fence_);
++         if (r != VK_SUCCESS) { fence_ = VK_NULL_HANDLE; return r; }
++      } else {
++         VkResult r = vkResetFences(device_, 1, &fence_);
++         if (r != VK_SUCCESS) return r;
++      }
++      VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
++      si.commandBufferCount = 1;
++      si.pCommandBuffers = &cmd;
++      VkResult r = vkQueueSubmit(queue, 1, &si, fence_);
++      submitted_ = r == VK_SUCCESS;
++      return r;
++   }
++
++   VkResult wait(uint64_t timeout) {
++      if (!submitted_) return VK_SUCCESS;
++      VkResult r = vkWaitForFences(device_, 1, &fence_, VK_TRUE, timeout);
++      if (r == VK_SUCCESS) submitted_ = false;
++      return r;
++   }
++
++   int evict(size_t i) {
++      if (i >= Count || !slots_[i].store.data()) return EINVAL;
++      if (submitted_) return EBUSY;
++      auto &s = slots_[i];
++      const size_t bytes = s.store.resident();
++      drop(s);
++      int err = s.store.release();
++      if (!err) used_ -= bytes;
++      return err;
++   }
++   int discard(size_t i, uint64_t offset, size_t bytes) {
++      if (i >= Count || submitted_) return EBUSY;
++      return slots_[i].store.discard(offset, bytes);
++   }
++};
++} // namespace hsw
+diff --git a/src/intel/vulkan_hasvk/anv_hsw_store.hpp b/src/intel/vulkan_hasvk/anv_hsw_store.hpp
+new file mode 100644
+index 0000000..cccf4f0
+--- /dev/null
++++ b/src/intel/vulkan_hasvk/anv_hsw_store.hpp
+@@ -0,0 +1,118 @@
++// SPDX-License-Identifier: MIT
++#pragma once
++// Linux HasVK virtual store. Keep each mapping alive until all of its GEM
++// references have been released. One owner serializes access to each store.
++#include <cerrno>
++#include <cstdint>
++#include <cstddef>
++#include <fcntl.h>
++#include <sys/mman.h>
++#include <unistd.h>
++
++namespace hsw {
++static_assert(sizeof(off_t) >= 8, "compile with _FILE_OFFSET_BITS=64");
++
++class Store {
++   int fd_ = -1;
++   uint64_t size_ = 0;
++   size_t limit_ = 0;
++   bool disk_ = false;
++   void *map_ = nullptr;
++   uint64_t offset_ = 0;
++   size_t mapped_ = 0;
++
++public:
++   Store() = default;
++   Store(const Store &) = delete;
++   Store &operator=(const Store &) = delete;
++   ~Store() {
++      if (map_)
++         munmap(map_, mapped_);
++      if (fd_ >= 0)
++         close(fd_);
++   }
++
++   // memfd retains dirty pages in shmem. An unnamed regular file permits
++   // eviction to disk. Never truncate a file belonging to the application.
++   int open(uint64_t bytes, size_t budget, int directory = -1) {
++      if (fd_ >= 0)
++         return EBUSY;
++      const long page = sysconf(_SC_PAGESIZE);
++      if (!bytes || bytes > INT64_MAX || page <= 0 ||
++          bytes % page || budget < size_t(page) || budget % page)
++         return EINVAL;
++      int fd = directory < 0 ?
++         memfd_create("hasvk-residency", MFD_CLOEXEC) :
++         openat(directory, ".", O_TMPFILE | O_RDWR | O_CLOEXEC, 0600);
++      if (fd < 0)
++         return errno;
++      if (ftruncate(fd, off_t(bytes))) {
++         const int err = errno;
++         close(fd);
++         return err;
++      }
++      fd_ = fd;
++      disk_ = directory >= 0;
++      size_ = bytes;
++      limit_ = budget;
++      return 0;
++   }
++
++   int acquire(uint64_t offset, size_t bytes) {
++      if (map_)
++         return EBUSY;
++      const long page = sysconf(_SC_PAGESIZE);
++      if (fd_ < 0 || page <= 0 || !bytes || offset % page || bytes % page ||
++          offset >= size_ || bytes > size_ - offset)
++         return EINVAL;
++      if (bytes > limit_)
++         return ENOSPC;
++      // Reserve this span before exposing any pointer to CPU or i915.
++      // Sparse file size alone does not guarantee writable backing.
++      int err;
++      do {
++         err = posix_fallocate(fd_, off_t(offset), off_t(bytes));
++      } while (err == EINTR);
++      if (err)
++         return err;
++      void *p = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_SHARED,
++                     fd_, off_t(offset));
++      if (p == MAP_FAILED)
++         return errno;
++      map_ = p;
++      mapped_ = bytes;
++      offset_ = offset;
++      return 0;
++   }
++
++   int release() {
++      if (!map_)
++         return EINVAL;
++      // The caller has waited for completion and freed the importing BO.
++      // On writeback errors leave the mapping intact so release can retry.
++      if (disk_ && msync(map_, mapped_, MS_SYNC))
++         return errno;
++      if (munmap(map_, mapped_))
++         return errno;
++      if (disk_)
++         (void)posix_fadvise(fd_, off_t(offset_), off_t(mapped_), POSIX_FADV_DONTNEED);
++      map_ = nullptr;
++      mapped_ = 0;
++      offset_ = 0;
++      return 0;
++   }
++
++   void *data() const { return map_; }
++   // Destructive release is explicit. Eviction alone always retains data.
++   int discard(uint64_t offset, size_t bytes) {
++      if (map_) return EBUSY;
++      const long page = sysconf(_SC_PAGESIZE);
++      if (fd_ < 0 || page <= 0 || !bytes || offset % page || bytes % page ||
++          offset >= size_ || bytes > size_ - offset) return EINVAL;
++      return fallocate(fd_, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE,
++                       off_t(offset), off_t(bytes)) ? errno : 0;
++   }
++   size_t resident() const { return mapped_; }
++   uint64_t offset() const { return offset_; }
++};
++} // namespace hsw
+diff --git a/src/intel/vulkan_hasvk/anv_private.h b/src/intel/vulkan_hasvk/anv_private.h
+index 9678109..00d14b9 100644
+--- a/src/intel/vulkan_hasvk/anv_private.h
++++ b/src/intel/vulkan_hasvk/anv_private.h
+@@ -1526,6 +1526,7 @@ struct anv_device_memory {
+    void *                                       host_ptr;
+ 
+    struct anv_image                             *dedicated_image;
++   struct anv_hsw_store                         *hsw_backing;
+ };
+ 
+ /**

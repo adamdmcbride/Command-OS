@@ -1,0 +1,13 @@
+BAD Fail dEQP-VK.descriptor_indexing.storage_texel_buffer
+BAD Fail dEQP-VK.descriptor_indexing.storage_texel_buffer_after_bind
+BAD Fail dEQP-VK.descriptor_indexing.storage_texel_buffer_after_bind_in_loop
+BAD Fail dEQP-VK.descriptor_indexing.storage_texel_buffer_after_bind_in_loop_lifetime
+BAD Fail dEQP-VK.descriptor_indexing.storage_texel_buffer_after_bind_lifetime
+BAD Fail dEQP-VK.descriptor_indexing.storage_texel_buffer_in_loop
+BAD Fail dEQP-VK.descriptor_indexing.storage_texel_buffer_in_loop_lifetime
+BAD Fail dEQP-VK.descriptor_indexing.storage_texel_buffer_lifetime
+BAD Fail dEQP-VK.descriptor_indexing.storage_texel_buffer_minNonUniform
+BAD Fail dEQP-VK.descriptor_indexing.storage_texel_buffer_no_runtime_array
+CTS Fail 10
+CTS NotSupported 115
+CTS Pass 624

@@ -1,0 +1,40 @@
+--- a/src/gallium/drivers/v3d/v3d_program.c	2026-12-21 10:59:32
++++ b/src/gallium/drivers/v3d/v3d_program.c	2026-12-21 11:02:06
+@@ -1470,8 +1470,11 @@
+         }
+ 
+         memset(key, 0, sizeof(*key));
+         v3d_setup_shared_key(v3d, &key->base, &v3d->tex[MESA_SHADER_GEOMETRY]);
++        key->base.binning_owns_stores =
++                v3d->rasterizer->base.rasterizer_discard &&
++                v3d->prog.bind_gs->base.ir.nir->info.writes_memory;
+         key->base.is_last_geometry_stage = true;
+         key->base.fb_window_xform = v3d->vp_xform;
+         key->base.depth_clip_plane = v3d_depth_clip_key(v3d);
+         memcpy(key->base.viewport_swizzle, v3d->viewport_swizzle,
+@@ -1811,10 +1814,11 @@
+                             V3D_DIRTY_VTXSTATE |
+                             V3D_DIRTY_UNCOMPILED_VS |
+                             V3D_DIRTY_UNCOMPILED_TCS |
+                             V3D_DIRTY_UNCOMPILED_TES |
+-                            ((v3d->prog.bind_gs || has_tess) ?
+-                             0 : V3D_DIRTY_RASTERIZER) |
++                            /* Discard can change the VS store owner even
++                             * when GS or tessellation follows the VS. */
++                            V3D_DIRTY_RASTERIZER |
+                             ((v3d->prog.bind_gs || has_tess) ?
+                              0 : V3D_DIRTY_PRIM_MODE) |
+                             (has_tess ? V3D_DIRTY_TCS_INPUTS :
+                              v3d->prog.bind_gs ? V3D_DIRTY_GS_INPUTS :
+@@ -1823,8 +1827,11 @@
+         }
+ 
+         memset(key, 0, sizeof(*key));
+         v3d_setup_shared_key(v3d, &key->base, &v3d->tex[MESA_SHADER_VERTEX]);
++        key->base.binning_owns_stores =
++                v3d->rasterizer->base.rasterizer_discard &&
++                v3d->prog.bind_vs->base.ir.nir->info.writes_memory;
+         key->base.is_last_geometry_stage =
+                 !v3d->prog.bind_gs && !has_tess;
+ 
+         if (has_tess) {

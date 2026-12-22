@@ -1,0 +1,10 @@
+--- a/zink.rs
++++ b/zink.rs
+@@ -12,6 +12,7 @@
+         "point" => ("POINT", "936cb519"),
+         "index" => ("INDEX", "936cb519"),
+         "store" => ("STORE", "0ce74f6b"),
++        "tess" => ("TESS_STORE", "0ce74f6b"),
+         _ => panic!("unrecognized workload"),
+     };
+     let rows = draws();

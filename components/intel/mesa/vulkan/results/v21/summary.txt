@@ -1,0 +1,11 @@
+stb: END stb checks=576 fail=0 gpu=1 
+bigssbo: END bigssbo checks=3049 fail=0 gpu=1 
+fp16: END fp16 checks=3074 fail=0 gpu=1 
+fp16n: END fp16n checks=2561 fail=0 gpu=1 
+dix: END dix checks=257 fail=0 gpu=1 
+bt200: END bt200 checks=602 fail=0 gpu=1 
+bsamp: END bsamp checks=400 fail=0 gpu=1 
+vsamp8: END vsamp8 checks=16 fail=0 gpu=1 
+subgrp: END subgrp checks=1281 fail=0 gpu=1 
+b1img: END b1img checks=19 fail=0 gpu=1 
+GPURUN rc=0 max=68C verdict=ok

@@ -1,0 +1,75 @@
+diff --git a/src/intel/vulkan_hasvk/anv_hsw_grid.hpp b/src/intel/vulkan_hasvk/anv_hsw_grid.hpp
+new file mode 100644
+index 0000000..240c192
+--- /dev/null
++++ b/src/intel/vulkan_hasvk/anv_hsw_grid.hpp
+@@ -0,0 +1,69 @@
++// SPDX-License-Identifier: MIT
++#pragma once
++#include <cstddef>
++#include <cstdint>
++#include <limits>
++
++namespace hsw {
++// For independent pointwise grid-stride loops only. Both bindings share
++// the invocation index. The caller supplies a shader for exactly 'width'
++// items and proves there are no cross-item dependencies or index effects.
++// Scheduling complete grid iterations preserves each invocation's lane.
++struct Grid {
++   struct Slice {
++      uint64_t first, inputOffset, outputOffset;
++      size_t inputBytes, outputBytes;
++   };
++   uint64_t items;
++   uint32_t lanes, width, inputStride, outputStride;
++
++   bool valid(size_t budget, uint64_t maxRange, uint64_t alignment) const {
++      if (!lanes || !width || width % lanes || !items || items % width ||
++          !inputStride || !outputStride || !alignment)
++         return false;
++      const uint64_t a = uint64_t(width) * inputStride;
++      const uint64_t b = uint64_t(width) * outputStride;
++      return items <= INT64_MAX / inputStride && items <= INT64_MAX / outputStride &&
++             a <= maxRange && b <= maxRange && a <= budget && b <= budget - a &&
++             !(a % alignment) && !(b % alignment);
++   }
++
++   // Never resume a failed submission by guessing what completed.
++   // A caller that needs to retry must establish completion first.
++   template<class Visit>
++   bool walk(size_t budget, uint64_t maxRange, uint64_t alignment,
++             uint64_t begin, uint64_t end, Visit visit) const {
++      if (!valid(budget, maxRange, alignment) || begin >= end ||
++          end > items || begin % width || end % width)
++         return false;
++      for (uint64_t first = begin; first < end; first += width) {
++         Slice s{first, first * inputStride, first * outputStride,
++                 size_t(width) * inputStride, size_t(width) * outputStride};
++         if (!visit(s))
++            return false;
++      }
++      return true;
++   }
++};
++
++// One pair at a time. pin and evict return zero on success. A failed
++// callback leaves the pair owned by the set, which can still be in flight.
++// The caller consumes results after its fence and before returning success.
++template<class Set, class Render, class Consume>
++bool run_grid(Set &pages, const Grid &grid, size_t budget, uint64_t maxRange,
++              uint64_t alignment, uint64_t begin, uint64_t end, Render render, Consume consume) {
++   if (pages.used())
++      return false;
++   return grid.walk(budget, maxRange, alignment, begin, end, [&](const Grid::Slice &s) {
++      if (pages.pin(0, s.inputOffset, s.inputBytes))
++         return false;
++      if (pages.pin(1, s.outputOffset, s.outputBytes)) {
++         (void)pages.evict(0);
++         return false;
++      }
++      if (pages.used() != s.inputBytes + s.outputBytes || !render(s))
++         return false;
++      return !pages.evict(1) && !pages.evict(0) && !pages.used() && consume(s);
++   });
++}
++} // namespace hsw

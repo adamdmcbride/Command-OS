@@ -1,0 +1,5 @@
+bigsamp: END bigsamp checks=2050 fail=0 gpu=1 
+bsamp: END bsamp checks=400 fail=0 gpu=1 
+vsamp8: END vsamp8 checks=16 fail=0 gpu=1 
+dix: END dix checks=257 fail=0 gpu=1 
+GPURUN rc=0 max=76C verdict=ok

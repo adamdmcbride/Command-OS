@@ -1,0 +1,6 @@
+bigimg: END bigimg checks=28267 fail=0 gpu=1 
+stb: END stb checks=576 fail=0 gpu=1 
+b1img: END b1img checks=19 fail=0 gpu=1 
+bigssbo: END bigssbo checks=3049 fail=0 gpu=1 
+dix: END dix checks=257 fail=0 gpu=1 
+GPURUN rc=0 max=70C verdict=ok

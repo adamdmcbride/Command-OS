@@ -1,0 +1,15 @@
+{
+  "project": "Mesa",
+  "version": "26.3.2",
+  "release_date": "2026-12-09",
+  "tag": "mesa-26.3.2",
+  "commit": "959338a325b2ef29977b68cd67fd34df39a97093",
+  "url": "https://archive.mesa3d.org/mesa-26.3.2.tar.xz",
+  "sha256": "a517285df253e605b5f5cb3ed600c2b2d44540e32ce46aa118d244bec89b103d",
+  "signature_url": "https://archive.mesa3d.org/mesa-26.3.2.tar.xz.sig",
+  "keyring_url": "https://docs.mesa3d.org/release-maintainers-keys.asc",
+  "signing_fingerprint": "71C4B75620BC75708B4BDB254C95FAAB3EB073EC",
+  "prefix": "/opt/command-os/mesa",
+  "source_patches": [],
+  "debian_build_architecture": "arm64"
+}

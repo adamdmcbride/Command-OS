@@ -1,0 +1,274 @@
+--- a/drivers/gpu/drm/v3d/v3d_bo.c
++++ b/drivers/gpu/drm/v3d/v3d_bo.c
+@@ -362,6 +362,9 @@
+ 		dma_sync_sgtable_for_cpu(obj->base.dev->dev, obj->sgt, DMA_BIDIRECTIONAL);
+ 		bo->vaddr = vmap(obj->pages, obj->base.size >> PAGE_SHIFT, VM_MAP,
+ 				 PAGE_KERNEL);
++		if (!bo->vaddr)
++			dma_sync_sgtable_for_device(obj->base.dev->dev, obj->sgt,
++						    DMA_BIDIRECTIONAL);
+ 		return;
+ 	}
+ 
+--- a/drivers/gpu/drm/v3d/v3d_sched.c
++++ b/drivers/gpu/drm/v3d/v3d_sched.c
+@@ -20,6 +20,8 @@
+ 
+ #include <linux/sched/clock.h>
+ #include <linux/kthread.h>
++#include <linux/dma-mapping.h>
++#include <linux/highmem.h>
+ 
+ #include <drm/drm_print.h>
+ #include <drm/drm_syncobj.h>
+@@ -441,70 +443,113 @@
+ 	return fence;
+ }
+ 
+-static void
+-v3d_rewrite_csd_job_wg_counts_from_indirect(struct v3d_cpu_job *job)
++/* CPU jobs finish synchronously. Publish errors through the same fence
++ * checked by v3d_job_failed() before the next job in this submission.
++ */
++static bool v3d_cpu_map(struct v3d_cpu_job *job, struct v3d_bo *bo)
+ {
+-	struct v3d_indirect_csd_info *indirect_csd = &job->indirect_csd;
+-	struct v3d_bo *bo = to_v3d_bo(job->base.bo[0]);
+-	struct v3d_bo *indirect = to_v3d_bo(indirect_csd->indirect);
+-	struct drm_v3d_submit_csd *args = &indirect_csd->job->args;
+-	struct v3d_dev *v3d = job->base.v3d;
+-#ifdef CONFIG_COMMAND_PI_IO
+-	u32 num_batches, wg_counts[3];
+-	bool mapped_uniforms = false;
+-
+ 	v3d_get_bo_vaddr(bo);
+-	memcpy(wg_counts, bo->vaddr + indirect_csd->offset, sizeof(wg_counts));
+-#else
+-	u32 num_batches, *wg_counts;
+-
+-	v3d_get_bo_vaddr(bo);
+-	v3d_get_bo_vaddr(indirect);
++	if (likely(bo->vaddr))
++		return true;
+ 
+-	wg_counts = (uint32_t *)(bo->vaddr + indirect_csd->offset);
++	dma_fence_set_error(&job->base.base.s_fence->finished, -ENOMEM);
++	return false;
++}
+ 
+-#endif
+-	args->cfg[0] = wg_counts[0] << V3D_CSD_CFG012_WG_COUNT_SHIFT;
+-	args->cfg[1] = wg_counts[1] << V3D_CSD_CFG012_WG_COUNT_SHIFT;
+-	args->cfg[2] = wg_counts[2] << V3D_CSD_CFG012_WG_COUNT_SHIFT;
++/* Pinned pages need cache ownership transfers, but not a whole-BO vmap
++ * for three counts or up to three aligned uniform words. Ordinary BOs
++ * keep their existing write-combined mapping.
++ */
++static bool v3d_counts_begin(struct v3d_cpu_job *job, struct v3d_bo *bo)
++{
++	if (!bo->userptr)
++		return v3d_cpu_map(job, bo);
+ 
+-	if (wg_counts[0] == 0 || wg_counts[1] == 0 || wg_counts[2] == 0)
+-		goto unmap_bo;
+-
+-	num_batches = DIV_ROUND_UP(indirect_csd->wg_size, 16) *
+-		      (wg_counts[0] * wg_counts[1] * wg_counts[2]);
++	dma_sync_sgtable_for_cpu(bo->base.base.dev->dev, bo->base.sgt,
++				 DMA_BIDIRECTIONAL);
++	return true;
++}
+ 
+-	/* V3D 7.1.6 and later don't subtract 1 from the number of batches */
+-	if (v3d->ver < 71 || (v3d->ver == 71 && v3d->rev < 6))
+-		args->cfg[4] = num_batches - 1;
++static void v3d_counts_end(struct v3d_bo *bo)
++{
++	if (bo->userptr)
++		dma_sync_sgtable_for_device(bo->base.base.dev->dev, bo->base.sgt,
++					    DMA_BIDIRECTIONAL);
+ 	else
+-		args->cfg[4] = num_batches;
++		v3d_put_bo_vaddr(bo);
++}
+ 
+-	WARN_ON(args->cfg[4] == ~0);
++static void
++v3d_rewrite_csd_job_wg_counts_from_indirect(struct v3d_cpu_job *job)
++{
++	struct v3d_indirect_csd_info *info = &job->indirect_csd;
++	struct v3d_bo *src = to_v3d_bo(job->base.bo[0]);
++	struct v3d_bo *dst = to_v3d_bo(info->indirect);
++	struct drm_v3d_submit_csd *args = &info->job->args;
++	struct v3d_dev *v3d = job->base.v3d;
++	size_t offset = info->offset;
++	u32 batches, counts[3];
++	bool write = false;
+ 
++	if (!v3d_counts_begin(job, src))
++		return;
++
++	/* Bounds were checked at submit. Snapshot before any aliased writes.
++	 * The byte offset can straddle a page even when the counts are aligned.
++	 */
++	if (src->userptr) {
++		size_t pos = offset_in_page(offset);
++		size_t n = min_t(size_t, sizeof(counts), PAGE_SIZE - pos);
++		struct page **pages = src->base.pages + (offset >> PAGE_SHIFT);
++
++		memcpy_from_page((char *)counts, pages[0], pos, n);
++		if (n < sizeof(counts))
++			memcpy_from_page((char *)counts + n, pages[1], 0,
++					 sizeof(counts) - n);
++	} else {
++		memcpy(counts, (u8 *)src->vaddr + offset, sizeof(counts));
++	}
++
+ 	for (int i = 0; i < 3; i++) {
+-		/* 0xffffffff indicates that the uniform rewrite is not needed */
+-		if (indirect_csd->wg_uniform_offsets[i] != 0xffffffff) {
+-			u32 uniform_idx = indirect_csd->wg_uniform_offsets[i];
+-#ifdef CONFIG_COMMAND_PI_IO
+-			/* The same object can supply both counts and uniform storage. */
+-			if (indirect != bo && !mapped_uniforms) {
+-				v3d_get_bo_vaddr(indirect);
+-				mapped_uniforms = true;
+-			}
+-#endif
+-			((uint32_t *)indirect->vaddr)[uniform_idx] = wg_counts[i];
+-		}
++		args->cfg[i] = counts[i] << V3D_CSD_CFG012_WG_COUNT_SHIFT;
++		write |= info->wg_uniform_offsets[i] != U32_MAX;
+ 	}
+ 
+-unmap_bo:
+-#ifdef CONFIG_COMMAND_PI_IO
+-	if (mapped_uniforms)
+-		v3d_put_bo_vaddr(indirect);
+-#else
+-	v3d_put_bo_vaddr(indirect);
+-#endif
+-	v3d_put_bo_vaddr(bo);
++	if (!counts[0] || !counts[1] || !counts[2]) {
++		v3d_counts_end(src);
++		return;
++	}
++
++	batches = DIV_ROUND_UP(info->wg_size, 16) *
++		  (counts[0] * counts[1] * counts[2]);
++	/* V3D 7.1.6 and later use the actual number of batches. */
++	if (v3d->ver < 71 || (v3d->ver == 71 && v3d->rev < 6))
++		batches--;
++	args->cfg[4] = batches;
++	WARN_ON(args->cfg[4] == U32_MAX);
++
++	if (src != dst || !write)
++		v3d_counts_end(src);
++	if (!write || (src != dst && !v3d_counts_begin(job, dst)))
++		return;
++
++	for (int i = 0; i < 3; i++) {
++		u32 idx = info->wg_uniform_offsets[i];
++
++		if (idx == U32_MAX)
++			continue;
++
++		if (dst->userptr) {
++			size_t byte = (size_t)idx * sizeof(u32);
++
++			memcpy_to_page(dst->base.pages[byte >> PAGE_SHIFT],
++				       offset_in_page(byte), (char *)&counts[i],
++				       sizeof(u32));
++		} else {
++			((u32 *)dst->vaddr)[idx] = counts[i];
++		}
++	}
++	v3d_counts_end(dst);
+ }
+ 
+ static void
+@@ -514,7 +559,8 @@
+ 	struct v3d_bo *bo = to_v3d_bo(job->base.bo[0]);
+ 	u8 *value_addr;
+ 
+-	v3d_get_bo_vaddr(bo);
++	if (!v3d_cpu_map(job, bo))
++		return;
+ 
+ 	for (int i = 0; i < timestamp_query->count; i++) {
+ 		value_addr = ((u8 *)bo->vaddr) + timestamp_query->queries[i].offset;
+@@ -535,7 +581,8 @@
+ 	struct v3d_bo *bo = to_v3d_bo(job->base.bo[0]);
+ 	u8 *value_addr;
+ 
+-	v3d_get_bo_vaddr(bo);
++	if (!v3d_cpu_map(job, bo))
++		return;
+ 
+ 	for (int i = 0; i < timestamp_query->count; i++) {
+ 		value_addr = ((u8 *)bo->vaddr) + queries[i].offset;
+@@ -580,8 +627,12 @@
+ 	u8 *data;
+ 	int i;
+ 
+-	v3d_get_bo_vaddr(bo);
+-	v3d_get_bo_vaddr(timestamp);
++	if (!v3d_cpu_map(job, bo))
++		return;
++	if (timestamp != bo && !v3d_cpu_map(job, timestamp)) {
++		v3d_put_bo_vaddr(bo);
++		return;
++	}
+ 
+ 	data = ((u8 *)bo->vaddr) + copy->offset;
+ 
+@@ -603,7 +654,8 @@
+ 		dma_fence_put(fence);
+ 	}
+ 
+-	v3d_put_bo_vaddr(timestamp);
++	if (timestamp != bo)
++		v3d_put_bo_vaddr(timestamp);
+ 	v3d_put_bo_vaddr(bo);
+ }
+ 
+@@ -678,7 +730,8 @@
+ 	bool available, write_result;
+ 	u8 *data;
+ 
+-	v3d_get_bo_vaddr(bo);
++	if (!v3d_cpu_map(job, bo))
++		return;
+ 
+ 	data = ((u8 *)bo->vaddr) + copy->offset;
+ 
+--- a/drivers/gpu/drm/v3d/v3d_submit.c
++++ b/drivers/gpu/drm/v3d/v3d_submit.c
+@@ -1565,6 +1565,13 @@
+ 	struct v3d_bo *dst, *src;
+ 	u64 slots, write_size;
+ 	u32 i;
++
++	/* Query CPU jobs write bo[0]. Indirect CSD reads bo[0] and
++	 * may write a separate uniform object, checked below.
++	 */
++	if (job->job_type != V3D_CPU_JOB_TYPE_INDIRECT_CSD &&
++	    job->base.bo_count && to_v3d_bo(job->base.bo[0])->read_only)
++		return -EACCES;
+ 
+ 	switch (job->job_type) {
+ 	case V3D_CPU_JOB_TYPE_TIMESTAMP_QUERY:
+@@ -1630,8 +1637,11 @@
+ 			 * 0xffffffff means "skip this rewrite", so the exec
+ 			 * path never writes that index and it needs no check.
+ 			 */
+-			if (uidx != 0xffffffff &&
+-			    (u64)uidx * sizeof(u32) + sizeof(u32) >
++			if (uidx == U32_MAX)
++				continue;
++			if (dst->read_only)
++				return -EACCES;
++			if ((u64)uidx * sizeof(u32) + sizeof(u32) >
+ 			    dst->base.base.size)
+ 				goto err_range;
+ 		}

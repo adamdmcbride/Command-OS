@@ -1,0 +1,1 @@
+dEQP-VK.ray_query.opacity_micromap.khr.render.compute_shader.force_opaque_instance_cull_opaque_ray_flag.map_value.4.lossy.level_12

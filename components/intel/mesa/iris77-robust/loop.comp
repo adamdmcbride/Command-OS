@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: MIT
+// Standalone compiler controls. Never substituted for a captured module.
+#version 460
+layout(local_size_x = 32) in;
+layout(set=0,binding=1,std430) readonly buffer Data { uint values[]; } source;
+layout(set=0,binding=2,std430)
+#ifdef VOLATILE
+volatile
+#endif
+#ifdef COHERENT
+coherent
+#endif
+buffer Destination {
+#ifdef PREFIX
+    uint header;
+#endif
+#ifdef VECTOR
+    uvec2 values[];
+#else
+    uint values[];
+#endif
+} destination;
+void main() {
+#ifdef OVERFLOW
+    const uint limit = 0xfffffff0u;
+#else
+    const uint limit = 131075u;
+#endif
+#ifdef WRAP
+    const uint step = 0xffff0000u;
+#else
+    const uint step = 128u;
+#endif
+    for (uint i=gl_GlobalInvocationID.x; i<limit; i+=step) {
+        uint v = source.values[i] * 17u + i;
+#ifdef ATOMIC
+        atomicAdd(destination.values[0], v);
+#endif
+#ifdef BARRIER
+        memoryBarrierBuffer();
+#endif
+#ifdef OFFSET
+        destination.values[i + 3u] = v;
+#elif defined(VECTOR)
+        destination.values[i] = uvec2(v);
+#else
+        destination.values[i] = v;
+#endif
+#ifdef DOUBLE
+        destination.values[i ^ 1u] = v;
+#endif
+    }
+}

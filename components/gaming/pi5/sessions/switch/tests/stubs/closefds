@@ -1,0 +1,5 @@
+#!/usr/bin/env perl
+# Run a command with only stdin, stdout and stderr, as systemd starts a unit.
+use POSIX ();
+POSIX::close($_) for 3 .. 255;
+exec { $ARGV[0] } @ARGV or die "closefds: $ARGV[0]: $!\n";

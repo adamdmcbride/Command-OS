@@ -1,0 +1,121 @@
+diff --git a/src/intel/vulkan_hasvk/anv_command_host_copy.cpp b/src/intel/vulkan_hasvk/anv_command_host_copy.cpp
+index cba7731..82c7b03 100644
+--- a/src/intel/vulkan_hasvk/anv_command_host_copy.cpp
++++ b/src/intel/vulkan_hasvk/anv_command_host_copy.cpp
+@@ -19,6 +19,35 @@
+  */
+ 
+ #include "anv_command_host_copy.h"
++#include "anv_command_host_window.h"
++
++// Match HasVK's 4 KiB GEM submaps for 32-bit arena-backed allocations.
++// Keep absolute offsets wide until both planes fit in the selected window.
++extern "C" bool
++anv_command_host_window(uint64_t bo_size, anv_host_span primary,
++                        anv_host_span shadow, anv_host_window *out)
++{
++   constexpr uint64_t mask = 4095;
++   const auto valid = [bo_size](anv_host_span s) {
++      return s.size && s.binding <= bo_size && s.offset <= bo_size - s.binding &&
++             s.size <= bo_size - s.binding - s.offset;
++   };
++   if (!out || !valid(primary) || (shadow.size && !valid(shadow)))
++      return false;
++   const uint64_t p = primary.binding + primary.offset;
++   const uint64_t s = shadow.size ? shadow.binding + shadow.offset : p;
++   const uint64_t base = (p < s ? p : s) & ~mask;
++   const uint64_t p_end = p + primary.size;
++   const uint64_t s_end = s + shadow.size;
++   const uint64_t end = p_end > s_end ? p_end : s_end;
++   if (end > UINT64_MAX - mask)
++      return false;
++   const uint64_t limit = (end + mask) & ~mask;
++   if (limit > bo_size || limit - base > UINT32_MAX)
++      return false;
++   *out = {base, limit - base, p - base, shadow.size ? s - base : 0};
++   return true;
++}
+ 
+ #include "isl/isl.h"
+ #include "util/macros.h"
+diff --git a/src/intel/vulkan_hasvk/anv_command_host_window.h b/src/intel/vulkan_hasvk/anv_command_host_window.h
+new file mode 100644
+index 0000000..d38e00a
+--- /dev/null
++++ b/src/intel/vulkan_hasvk/anv_command_host_window.h
+@@ -0,0 +1,20 @@
++/* SPDX-License-Identifier: MIT */
++#ifndef ANV_COMMAND_HOST_WINDOW_H
++#define ANV_COMMAND_HOST_WINDOW_H
++#include <stdbool.h>
++#include <stdint.h>
++
++struct anv_host_span {
++   uint64_t binding, offset, size;
++};
++
++struct anv_host_window {
++   uint64_t offset, size, primary, shadow;
++};
++
++#ifdef __cplusplus
++extern "C"
++#endif
++bool anv_command_host_window(uint64_t bo_size, struct anv_host_span primary,
++                             struct anv_host_span shadow, struct anv_host_window *out);
++#endif
+diff --git a/src/intel/vulkan_hasvk/anv_image.c b/src/intel/vulkan_hasvk/anv_image.c
+index a271197..b7fb24b 100644
+--- a/src/intel/vulkan_hasvk/anv_image.c
++++ b/src/intel/vulkan_hasvk/anv_image.c
+@@ -30,6 +30,7 @@
+ #include "drm-uapi/drm_fourcc.h"
+ 
+ #include "anv_command_host_copy.h"
++#include "anv_command_host_window.h"
+ #include "anv_private.h"
+ #include "anv_hsw_video.h"
+ #include "util/u_debug.h"
+@@ -1997,19 +1998,35 @@ anv_command_host_plane_get(VkDevice _device, VkImage _image, VkImageAspectFlags
+    if (addr.bo == NULL)
+       return false;
+ 
+-   uint8_t *map = anv_gem_mmap(device, addr.bo->gem_handle, 0, addr.bo->size, 0);
++   const bool has_shadow = anv_surface_is_valid(shadow);
++   const struct anv_image_memory_range *pr = &primary->memory_range;
++   const struct anv_image_memory_range *sr = &shadow->memory_range;
++   struct anv_host_window window = {0, addr.bo->size, addr.offset + pr->offset, 0};
++   struct anv_host_span secondary = {0};
++   if (has_shadow) {
++      const struct anv_address saddr = image->bindings[sr->binding].address;
++      if (saddr.bo != addr.bo || !sr->size)
++         return false;
++      secondary = (struct anv_host_span){saddr.offset, sr->offset, sr->size};
++      window.shadow = saddr.offset + sr->offset;
++   }
++   if (sizeof(void *) == 4 && addr.bo == device->command_arena &&
++       !anv_command_host_window(addr.bo->size,
++                                (struct anv_host_span){addr.offset, pr->offset, pr->size},
++                                secondary, &window))
++      return false;
++   uint8_t *map = anv_gem_mmap(device, addr.bo->gem_handle,
++                               window.offset, window.size, 0);
+    if (map == MAP_FAILED || map == NULL)
+       return false;
+ 
+    out->mapping = map;
+-   out->mapping_size = addr.bo->size;
++   out->mapping_size = window.size;
+    out->surf = &primary->isl;
+-   out->map = map + addr.offset + primary->memory_range.offset;
+-   if (anv_surface_is_valid(shadow)) {
+-      const struct anv_address saddr = image->bindings[shadow->memory_range.binding].address;
+-      assert(saddr.bo == addr.bo);
++   out->map = map + window.primary;
++   if (has_shadow) {
+       out->shadow = &shadow->isl;
+-      out->shadow_map = map + saddr.offset + shadow->memory_range.offset;
++      out->shadow_map = map + window.shadow;
+    }
+ 
+    VkFormat format = image->vk.format;

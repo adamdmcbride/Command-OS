@@ -1,0 +1,22 @@
+g57 (series 0001-0059, KIT=1), M5 shim, no GPU:
+TESTS fail=0
+G1 PASS gl46 probe compiles, links and draws every program: END checks=53 failed=0 (no GPU: pixels not checked)
+VERDICT rc=0
+
+g58 (series-failtest = series + test-only 9003), scripts/failtest.sh g58:
+CASE none pass 1 fail=none rc=0 forced=0 skipped_msgs=0 END checks=53 failed=0 (no GPU: pixels not checked)
+CASE none pass 2 fail=none rc=0 forced=0 skipped_msgs=0 END checks=53 failed=0 (no GPU: pixels not checked)
+CASE fragment pass 1 fail=fragment rc=0 forced=26 skipped_msgs=1 END checks=53 failed=0 (no GPU: pixels not checked)
+CASE fragment pass 2 fail=fragment rc=0 forced=26 skipped_msgs=1 END checks=53 failed=0 (no GPU: pixels not checked)
+CASE vertex pass 1 fail=vertex rc=0 forced=26 skipped_msgs=1 END checks=53 failed=0 (no GPU: pixels not checked)
+CASE vertex pass 2 fail=vertex rc=0 forced=26 skipped_msgs=1 END checks=53 failed=0 (no GPU: pixels not checked)
+CASE compute pass 1 fail=compute rc=0 forced=2 skipped_msgs=1 END cases=1 failed=0
+CASE compute pass 2 fail=compute rc=0 forced=2 skipped_msgs=1 END cases=1 failed=0
+CASE all pass 1 fail=all rc=0 forced=69 skipped_msgs=2 END checks=53 failed=0 (no GPU: pixels not checked)
+CASE all pass 2 fail=all rc=0 forced=69 skipped_msgs=2 END checks=53 failed=0 (no GPU: pixels not checked)
+CASE fp64-vertex pass 1 fail=vertex rc=0 forced=2 skipped_msgs=1 END checks=1 failed=0 (no GPU: pixels not checked)
+CASE fp64-vertex pass 2 fail=vertex rc=0 forced=2 skipped_msgs=1 END checks=1 failed=0 (no GPU: pixels not checked)
+CACHE entries per case: all=22 compute=4 fp64-vertex=4 fragment=65 none=93 vertex=65
+FAILTEST PASS (no crash in any case)
+Pass 2 reads the disk cache pass 1 wrote and still forces the same failures, so no failed
+compile was stored. Before 0059 a failed compile crashed in v3d_disk_cache_store.

@@ -1,0 +1,1 @@
+machine key="Intel(R) Iris(R) Graphics 5100 (HSW GT3) | hasvk v32 | 2560x1600" api=vulkan has=compute,storage_images,sampled_images_16,sampled_images_32,sampled_images_48,sampled_images_64,sampled_images_128

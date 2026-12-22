@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# Only "pgrep -u UID -x steam" is asked: is Steam open on the desktop?
+[[ -e $FAKE/desktop-steam ]]

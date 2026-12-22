@@ -1,0 +1,29 @@
+#!/bin/bash
+set -euo pipefail
+umask 077
+state=/var/lib/command-os
+install -d -m 0755 "$state"
+if [[ -f "$state/user" ]]; then exit 0; fi
+if [[ ! -t 0 || ! -t 1 ]]; then
+    echo "Command OS requires the local display and keyboard for the first sign-in." >&2
+    exit 1
+fi
+user=$(getent passwd 1000 | cut -d: -f1 || true)
+if [[ -z $user ]]; then
+    user=command
+    if getent passwd "$user" >/dev/null; then
+        echo "The name command already belongs to another account." >&2
+        exit 1
+    fi
+    useradd --uid 1000 --create-home --shell /bin/bash "$user"
+fi
+printf '\nWelcome to Command OS. Your local account is %s.\n' "$user"
+printf 'Choose its password. The password will be used on this display when you sign in.\n'
+passwd "$user"
+login_shell=$(getent passwd "$user" | cut -d: -f7)
+case "$login_shell" in */nologin|*/false|'') usermod --shell /bin/bash "$user";; esac
+name_tmp=$(mktemp "$state/user.XXXXXX")
+printf '%s\n' "$user" >"$name_tmp"
+chmod 0644 "$name_tmp"
+mv -f "$name_tmp" "$state/user"
+printf 'Setup complete. Sign in as %s to open the Omarchy desktop.\n' "$user"

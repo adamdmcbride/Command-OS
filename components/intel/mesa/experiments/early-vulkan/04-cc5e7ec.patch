@@ -1,0 +1,101 @@
+diff --git a/src/intel/compiler/elk/elk_fs_generator.cpp b/src/intel/compiler/elk/elk_fs_generator.cpp
+index 587223bf841f9620b4dc80d853caaa9c3449255e..758572faeb5c42e78c7cc02b450e8305fe063480 100644
+--- a/src/intel/compiler/elk/elk_fs_generator.cpp
++++ b/src/intel/compiler/elk/elk_fs_generator.cpp
+@@ -724,16 +724,33 @@ elk_fs_generator::generate_quad_swizzle(const elk_fs_inst *inst,
+ 
+       default:
+          assert(inst->force_writemask_all);
+-         elk_set_default_exec_size(p, cvt(inst->exec_size / 4) - 1);
+-
+-         for (unsigned c = 0; c < 4; c++) {
+-            elk_inst *insn = elk_MOV(
+-               p, stride(suboffset(dst, c),
+-                         4 * inst->dst.stride, 1, 4 * inst->dst.stride),
+-               stride(suboffset(src, ELK_GET_SWZ(swiz, c)), 4, 1, 0));
+-
+-            elk_inst_set_no_dd_clear(devinfo, insn, c < 3);
+-            elk_inst_set_no_dd_check(devinfo, insn, c > 0);
++         /* Gfx7: a SIMD32 swizzle of 16-bit values done as one 8-wide MOV
++          * per component spans two registers on both sides, and Haswell
++          * gets the horizontal swap wrong (CTS quad swaphorizontal
++          * int8/int16 at subgroup size 32).  Keep each MOV inside one
++          * register: at most 32 bytes of quads per step.
++          */
++         const unsigned quads = inst->exec_size / 4;
++         const unsigned quad_bytes =
++            4 * MAX2(inst->dst.stride, 1u) * type_sz(dst.type);
++         const unsigned step = devinfo->ver < 8 ?
++            MAX2(1u, MIN2(quads, 32 / quad_bytes)) : quads;
++         elk_set_default_exec_size(p, cvt(step) - 1);
++
++         for (unsigned q = 0; q < quads; q += step) {
++            const struct elk_reg dst_q =
++               byte_offset(dst, q * 4 * inst->dst.stride * type_sz(dst.type));
++            const struct elk_reg src_q =
++               byte_offset(src, q * 4 * type_sz(src.type));
++            for (unsigned c = 0; c < 4; c++) {
++               elk_inst *insn = elk_MOV(
++                  p, stride(suboffset(dst_q, c),
++                            4 * inst->dst.stride, 1, 4 * inst->dst.stride),
++                  stride(suboffset(src_q, ELK_GET_SWZ(swiz, c)), 4, 1, 0));
++
++               elk_inst_set_no_dd_clear(devinfo, insn, c < 3);
++               elk_inst_set_no_dd_check(devinfo, insn, c > 0);
++            }
+          }
+ 
+          break;
+diff --git a/src/intel/compiler/elk/elk_vec4_nir.cpp b/src/intel/compiler/elk/elk_vec4_nir.cpp
+index 9b0bdd024577aa8706883d98f1ce97fb38e7e0a4..2c6177a925230a691b30e0e71004d372c186d7de 100644
+--- a/src/intel/compiler/elk/elk_vec4_nir.cpp
++++ b/src/intel/compiler/elk/elk_vec4_nir.cpp
+@@ -478,6 +478,17 @@ vec4_visitor::nir_emit_intrinsic(nir_intrinsic_instr *instr)
+       bld.MOV(coord, elk_imm_ud(0));
+       bld.MOV(writemask(coord, (1u << dims) - 1),
+               retype(get_nir_src(instr->src[1], dims), ELK_REGISTER_TYPE_UD));
++      if (nir_intrinsic_image_dim(instr) == GLSL_SAMPLER_DIM_1D &&
++          nir_intrinsic_image_array(instr)) {
++         /* SIMD4x2 typed messages on a 1D array surface take the array
++          * index from R, not V (found on the Iris 5100: CTS storage_image
++          * 1d_array failed in vec4 stages only, SIMD8 FS/CS pass with V).
++          * V keeps it too, which a 1D surface ignores.
++          */
++         src_reg layer = retype(get_nir_src(instr->src[1], dims), ELK_REGISTER_TYPE_UD);
++         layer.swizzle = ELK_SWIZZLE_YYYY;
++         bld.MOV(writemask(coord, WRITEMASK_Z), layer);
++      }
+       if (has_data) {
+          dst_reg data = offset(payload, 8, 2);
+          unsigned n = store ? instr->num_components : 1;
+diff --git a/src/intel/vulkan_hasvk/anv_descriptor_set.c b/src/intel/vulkan_hasvk/anv_descriptor_set.c
+index 0b446cc7bcb8bbe59d27d8f8b8c7dc644ffe9a72..dc2ac3ab9d79a0ce7bf4412b9cd4615c50b567fd 100644
+--- a/src/intel/vulkan_hasvk/anv_descriptor_set.c
++++ b/src/intel/vulkan_hasvk/anv_descriptor_set.c
+@@ -408,7 +408,8 @@ void anv_GetDescriptorSetLayoutSupport(
+          vdcls->maxVariableDescriptorCount = left;
+       } else if (varying_desc_type != VK_DESCRIPTOR_TYPE_MAX_ENUM) {
+          vdcls->maxVariableDescriptorCount =
+-            device->command_arena && varying_desc_type == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER ?
++            (device->command_arena && varying_desc_type == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER) ||
++            (pdevice->has_bindless_samplers && varying_desc_type == VK_DESCRIPTOR_TYPE_SAMPLER) ?
+             (1u << 20) : UINT16_MAX;
+       } else {
+          vdcls->maxVariableDescriptorCount = 0;
+diff --git a/src/intel/vulkan_hasvk/anv_device.c b/src/intel/vulkan_hasvk/anv_device.c
+index 2181dc15255d746b8c26d6f3c54d324ca790b5a5..0a45d2a88bf1be74082332553ea7e7ab14ebb6de 100644
+--- a/src/intel/vulkan_hasvk/anv_device.c
++++ b/src/intel/vulkan_hasvk/anv_device.c
+@@ -911,7 +911,11 @@ get_properties_1_2(const struct anv_physical_device *pdevice,
+        * binding table (entries refreshed at submit), so the per-stage limits
+        * are the binding-table ones; samplers are bindless on Haswell.
+        */
+-      const uint32_t uab_samplers = pdevice->has_bindless_samplers ? UINT16_MAX : 16;
++      /* Bindless sampler descriptors are 32-byte-aligned SAMPLER_STATE
++       * offsets from Dynamic State Base Address (header M0.3, bits 31:5):
++       * the count of descriptors is not a hardware limit.
++       */
++      const uint32_t uab_samplers = pdevice->has_bindless_samplers ? (1u << 20) : 16;
+       p->shaderStorageBufferArrayNonUniformIndexingNative   = false;
+       p->maxPerStageDescriptorUpdateAfterBindSamplers       = uab_samplers;
+       p->maxPerStageDescriptorUpdateAfterBindUniformBuffers = 200;

@@ -1,0 +1,30 @@
+[Unit]
+Description=Command OS Intel graphics test
+ConditionKernelCommandLine=command.vmtest=1
+ConditionVirtualization=qemu
+After=command-verify.service
+
+[Service]
+Type=oneshot
+User=deck
+EnvironmentFile=/opt/command-os/graphics/env.sh
+Environment=LIBGL_ALWAYS_SOFTWARE=1
+Environment=LP_NUM_THREADS=2
+Environment=XDG_RUNTIME_DIR=/run/command-graphics
+RuntimeDirectory=command-graphics
+RuntimeDirectoryMode=0700
+StandardOutput=journal+console
+StandardError=journal+console
+ExecStart=/opt/command-os/graphics/board
+ExecStart=/opt/command-os/graphics/icd64
+ExecStart=/usr/bin/env LD_LIBRARY_PATH=/opt/command-os/graphics/lib32 /opt/command-os/graphics/icd32
+ExecStart=/opt/command-os/graphics/graphics
+ExecStart=/usr/bin/zramctl
+ExecStart=/usr/bin/cat /sys/kernel/sched_ext/state
+ExecStart=/usr/bin/test -e /sys/kernel/btf/vmlinux
+ExecStart=/usr/bin/echo COMMAND GRAPHICS PASS
+TimeoutStartSec=150s
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

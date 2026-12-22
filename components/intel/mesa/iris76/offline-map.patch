@@ -1,0 +1,56 @@
+diff --git a/src/intel/tools/intel_noop_drm_shim.c b/src/intel/tools/intel_noop_drm_shim.c
+index de34ed8..809cfca 100644
+--- a/src/intel/tools/intel_noop_drm_shim.c
++++ b/src/intel/tools/intel_noop_drm_shim.c
+@@ -21,6 +21,7 @@
+  * DEALINGS IN THE SOFTWARE.
+  */
+ 
++#include <errno.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <unistd.h>
+@@ -139,14 +140,27 @@ i915_ioctl_gem_mmap(int fd, unsigned long request, void *arg)
+    if (!bo)
+       return -1;
+ 
+-   if (!bo->map)
+-      bo->map = drm_shim_mmap(shim_fd, bo->size, PROT_READ | PROT_WRITE, MAP_SHARED, -1,
+-                              drm_shim_bo_get_mmap_offset(shim_fd, bo));
+-
+-   mmap_arg->addr_ptr = (uint64_t) (bo->map + mmap_arg->offset);
+-
++   /* The caller owns each mapping and can unmap it independently. A
++    * cached base would retain holes after subrange munmap, particularly
++    * for multiple host mappings of the same device-address arena.
++    */
++   const uint64_t offset = mmap_arg->offset;
++   const uint64_t size = mmap_arg->size;
++   if (!size || size > SIZE_MAX || offset > bo->size || size > bo->size - offset ||
++       bo->mem_addr > INT64_MAX || offset > INT64_MAX - bo->mem_addr) {
++      drm_shim_bo_put(bo);
++      errno = EINVAL;
++      return -1;
++   }
++   void *ptr = mmap64(NULL, (size_t)size, PROT_READ | PROT_WRITE, MAP_SHARED,
++                      shim_device.mem_fd, (off64_t)(bo->mem_addr + offset));
++   const int saved_errno = errno;
+    drm_shim_bo_put(bo);
+-
++   if (ptr == MAP_FAILED) {
++      errno = saved_errno;
++      return -1;
++   }
++   mmap_arg->addr_ptr = (uintptr_t)ptr;
+    return 0;
+ }
+ 
+@@ -515,7 +529,7 @@ i915_ioctl_load_device_info(int fd, unsigned long request, void *arg)
+       return -1;
+ 
+    struct drm_intel_stub_devinfo *stub_arg = (struct drm_intel_stub_devinfo*) arg;
+-   struct intel_device_info *stub_info = (struct intel_device_info*) stub_arg->addr;
++   struct intel_device_info *stub_info = (struct intel_device_info*)(uintptr_t)stub_arg->addr;
+ 
+    if (stub_arg->size != sizeof(i915.devinfo)) {
+       assert(false);

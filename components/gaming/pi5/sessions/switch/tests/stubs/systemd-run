@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+echo "systemd-run $*" >>"$FAKE/calls"
+echo active >"$FAKE/units/command-gaming-guard.timer"

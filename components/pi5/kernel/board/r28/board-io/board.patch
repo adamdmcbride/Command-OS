@@ -1,0 +1,154 @@
+--- a/drivers/gpu/drm/v3d/v3d_sched.c
++++ b/drivers/gpu/drm/v3d/v3d_sched.c
+@@ -449,6 +449,13 @@
+ 	struct v3d_bo *indirect = to_v3d_bo(indirect_csd->indirect);
+ 	struct drm_v3d_submit_csd *args = &indirect_csd->job->args;
+ 	struct v3d_dev *v3d = job->base.v3d;
++#ifdef CONFIG_COMMAND_PI_IO
++	u32 num_batches, wg_counts[3];
++	bool mapped_uniforms = false;
++
++	v3d_get_bo_vaddr(bo);
++	memcpy(wg_counts, bo->vaddr + indirect_csd->offset, sizeof(wg_counts));
++#else
+ 	u32 num_batches, *wg_counts;
+ 
+ 	v3d_get_bo_vaddr(bo);
+@@ -456,6 +463,7 @@
+ 
+ 	wg_counts = (uint32_t *)(bo->vaddr + indirect_csd->offset);
+ 
++#endif
+ 	args->cfg[0] = wg_counts[0] << V3D_CSD_CFG012_WG_COUNT_SHIFT;
+ 	args->cfg[1] = wg_counts[1] << V3D_CSD_CFG012_WG_COUNT_SHIFT;
+ 	args->cfg[2] = wg_counts[2] << V3D_CSD_CFG012_WG_COUNT_SHIFT;
+@@ -478,12 +486,24 @@
+ 		/* 0xffffffff indicates that the uniform rewrite is not needed */
+ 		if (indirect_csd->wg_uniform_offsets[i] != 0xffffffff) {
+ 			u32 uniform_idx = indirect_csd->wg_uniform_offsets[i];
++#ifdef CONFIG_COMMAND_PI_IO
++			/* The same object can supply both counts and uniform storage. */
++			if (indirect != bo && !mapped_uniforms) {
++				v3d_get_bo_vaddr(indirect);
++				mapped_uniforms = true;
++			}
++#endif
+ 			((uint32_t *)indirect->vaddr)[uniform_idx] = wg_counts[i];
+ 		}
+ 	}
+ 
+ unmap_bo:
++#ifdef CONFIG_COMMAND_PI_IO
++	if (mapped_uniforms)
++		v3d_put_bo_vaddr(indirect);
++#else
+ 	v3d_put_bo_vaddr(indirect);
++#endif
+ 	v3d_put_bo_vaddr(bo);
+ }
+ 
+--- a/drivers/mmc/host/sdhci.c
++++ b/drivers/mmc/host/sdhci.c
+@@ -1913,6 +1913,10 @@
+ 	return preset;
+ }
+ 
++#ifdef CONFIG_COMMAND_PI_IO
++extern u32 command_sd_div(u64 source, u32 requested, u32 programmable);
++#endif
++
+ u16 sdhci_calc_clk(struct sdhci_host *host, unsigned int clock,
+ 		   unsigned int *actual_clock)
+ {
+@@ -1944,12 +1948,17 @@
+ 		 * Mode.
+ 		 */
+ 		if (host->clk_mul) {
++#ifdef CONFIG_COMMAND_PI_IO
++			div = command_sd_div((u64)host->max_clk * host->clk_mul, clock, 1);
++			if (div) {
++#else
+ 			for (div = 1; div <= 1024; div++) {
+ 				if ((host->max_clk * host->clk_mul / div)
+ 					<= clock)
+ 					break;
+ 			}
+ 			if ((host->max_clk * host->clk_mul / div) <= clock) {
++#endif
+ 				/*
+ 				 * Set Programmable Clock Mode in the Clock
+ 				 * Control register.
+@@ -1969,6 +1978,9 @@
+ 
+ 		if (!host->clk_mul || switch_base_clk) {
+ 			/* Version 3.00 divisors must be a multiple of 2. */
++#ifdef CONFIG_COMMAND_PI_IO
++			div = command_sd_div(host->max_clk, clock, 0);
++#else
+ 			if (host->max_clk <= clock)
+ 				div = 1;
+ 			else {
+@@ -1978,6 +1990,7 @@
+ 						break;
+ 				}
+ 			}
++#endif
+ 			real_div = div;
+ 			div >>= 1;
+ 			if ((host->quirks2 & SDHCI_QUIRK2_CLOCK_DIV_ZERO_BROKEN)
+@@ -1996,7 +2009,11 @@
+ 
+ clock_set:
+ 	if (real_div)
++#ifdef CONFIG_COMMAND_PI_IO
++		*actual_clock = div_u64((u64)host->max_clk * clk_mul, real_div);
++#else
+ 		*actual_clock = (host->max_clk * clk_mul) / real_div;
++#endif
+ 	clk |= (div & SDHCI_DIV_MASK) << SDHCI_DIVIDER_SHIFT;
+ 	clk |= ((div & SDHCI_DIV_HI_MASK) >> SDHCI_DIV_MASK_LEN)
+ 		<< SDHCI_DIVIDER_HI_SHIFT;
+--- a/kernel/sched/pelt.c
++++ b/kernel/sched/pelt.c
+@@ -59,6 +59,13 @@
+ {
+ 	u32 c1, c2, c3 = d3; /* y^0 == 1 */
+ 
++#ifdef CONFIG_COMMAND_PI_IO
++	/* Most updates cross a single period. Fold the constant part at build time. */
++	if (likely(periods == 1))
++		return decay_load(d1, 1) + (LOAD_AVG_MAX -
++			decay_load(LOAD_AVG_MAX, 1) - 1024) + d3;
++#endif
++
+ 	/*
+ 	 * c1 = d1 y^p
+ 	 */
+--- a/lib/Kconfig
++++ b/lib/Kconfig
+@@ -8,6 +8,14 @@
+ 
+ menu "Library routines"
+ 
++config COMMAND_PI_IO
++	bool "Experimental Command Pi 5 board paths"
++	depends on ARM64 && ARCH_BCM2835 && ARM64_4K_PAGES && RUST
++	depends on MMC_SDHCI=y && ZSMALLOC=y
++	help
++	  Private experiment for the Command r28 Pi kernel. Keep disabled
++	  for the distribution kernel. Requires built-in Rust helpers.
++
+ config LINEAR_RANGES
+ 	tristate
+ 
+--- a/lib/Makefile
++++ b/lib/Makefile
+@@ -5,6 +5,8 @@
+ 
+ ccflags-remove-$(CONFIG_FUNCTION_TRACER) += $(CC_FLAGS_FTRACE)
+ 
++obj-$(CONFIG_COMMAND_PI_IO) += command_io.o
++
+ # Branch profiling isn't noinstr-safe
+ ifdef CONFIG_TRACE_BRANCH_PROFILING
+ CFLAGS_smp_processor_id.o += -DDISABLE_BRANCH_PROFILING

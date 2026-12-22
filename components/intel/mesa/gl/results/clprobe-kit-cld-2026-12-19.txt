@@ -1,0 +1,17 @@
+device Mesa Intel(R) Iris(R) Graphics 5100 (HSW GT3) | OpenCL 1.2  | EMBEDDED_PROFILE | C OpenCL C 1.2 
+PASS vadd
+PASS bytes
+PASS vload3
+PASS atomics
+PASS local
+PASS two_buffers
+PASS subbuffer
+PASS int64
+  fp64 wrong per op: add=0 mul=0 fma=0 div=0 sqrt=0 (of 4096 each)
+PASS fp64
+  fma wrong: (-x)y+z=0 x(-y)+z=0 xy-z=0 e*rcp+x=0 (of 4096)
+PASS fp64fma
+PASS bigbuf
+PASS image
+RESULT 12/12 passed
+MACGPU end rc=0 verdict=ok maxpkg=69C secs=4

@@ -1,0 +1,5 @@
+{"source": "Pi 5 GPU, kit v118, 2026-12-18/19 (lane logs)",
+ "q2rtx_shader_compile_ms_pi_cpu": {"primary_rays.rgen.query": 32000, "reflect_refract.rgen.query": 24700, "physical_sky.comp": 22700, "indirect_lighting.rgen.query": 21300, "instance_geometry.comp": 13700, "direct_lighting.rgen.query": 5500},
+ "rt_pipeline_create_ms": {"rtpipe2_depth3": 330},
+ "gpu_tests_passed": ["rtbuild", "rtbuildbig", "rtpipe", "rtpipe2", "longvec", "q2rtx", "minmax", "samploop", "pstats", "fp64", "descidx", "misc", "texoff"],
+ "q2rtx_frame": "renders correct path-traced frames in both modes; timedemo did not finish in 900 s (per-pass timings pending q2dbg)"}

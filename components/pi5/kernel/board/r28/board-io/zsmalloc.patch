@@ -1,0 +1,39 @@
+--- a/mm/zsmalloc.c
++++ b/mm/zsmalloc.c
+@@ -228,8 +228,15 @@
+ 
+ static size_t huge_class_size;
+ 
++#ifdef CONFIG_COMMAND_PI_IO
++extern u32 command_zs_scale(u32 capacity);
++#endif
++
+ struct size_class {
+ 	spinlock_t lock;
++#ifdef CONFIG_COMMAND_PI_IO
++	u32 command_scale;
++#endif
+ 	struct list_head fullness_list[NR_FULLNESS_GROUPS];
+ 	/*
+ 	 * Size of objects stored in this class. Must be multiple
+@@ -702,6 +709,10 @@
+ 	if (inuse == objs_per_zspage)
+ 		return ZS_INUSE_RATIO_100;
+ 
++#ifdef CONFIG_COMMAND_PI_IO
++	if (class->command_scale)
++		return ((10ULL * inuse * class->command_scale) >> 32) + 1;
++#endif
+ 	ratio = 100 * inuse / objs_per_zspage;
+ 	/*
+ 	 * Take integer division into consideration: a page with one inuse
+@@ -2217,6 +2228,9 @@
+ 		class->index = i;
+ 		class->pages_per_zspage = pages_per_zspage;
+ 		class->objs_per_zspage = objs_per_zspage;
++#ifdef CONFIG_COMMAND_PI_IO
++		class->command_scale = command_zs_scale(objs_per_zspage);
++#endif
+ 		spin_lock_init(&class->lock);
+ 		pool->size_class[i] = class;
+ 

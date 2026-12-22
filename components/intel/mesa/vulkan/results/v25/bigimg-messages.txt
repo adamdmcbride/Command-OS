@@ -1,0 +1,4 @@
+   2 byte scattered write
+   2 untyped atomic op
+   2 untyped surface read
+   5 untyped surface write

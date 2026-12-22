@@ -1,0 +1,153 @@
+diff --git a/src/gallium/frontends/rusticl/api/memory.rs b/src/gallium/frontends/rusticl/api/memory.rs
+index cf03a98..244339c 100644
+--- a/src/gallium/frontends/rusticl/api/memory.rs
++++ b/src/gallium/frontends/rusticl/api/memory.rs
+@@ -3686,7 +3686,7 @@ pub unsafe fn import_memory_arm(
+ 
+             // CL_INVALID_BUFFER_SIZE when size is greater than the size of the
+             // allocation being imported.
+-            if i64::try_from_with_err(size, CL_INVALID_BUFFER_SIZE)? > fd_size {
++            if i64::try_from_with_err(size, CL_INVALID_BUFFER_SIZE)? > i64::from(fd_size) {
+                 return Err(CL_INVALID_BUFFER_SIZE);
+             }
+ 
+diff --git a/src/gallium/frontends/rusticl/core/device.rs b/src/gallium/frontends/rusticl/core/device.rs
+index bc04765..3c698fc 100644
+--- a/src/gallium/frontends/rusticl/core/device.rs
++++ b/src/gallium/frontends/rusticl/core/device.rs
+@@ -378,8 +378,18 @@ impl DeviceBase {
+                 });
+         }
+ 
+-        // we require formatted loads
+-        if self.screen.caps().image_load_formatted {
++        // Only offer read-write access to formats with a typed representation.
++        let typed = self.specialize_storage_reads();
++        if typed {
++            for f in FORMATS.iter().filter(|f| !f.req_for_full_read_and_write) {
++                if let Some(entries) = self.formats.get_mut(&f.cl_image_format) {
++                    for mask in entries.values_mut() {
++                        *mask &= !cl_mem_flags::from(CL_MEM_KERNEL_READ_AND_WRITE);
++                    }
++                }
++            }
++        }
++        if self.screen.caps().image_load_formatted || typed {
+             // "For embedded profiles devices that support reading from and writing to the same
+             // image object from the same kernel instance (see CL_DEVICE_MAX_READ_WRITE_IMAGE_ARGS)
+             // there is no required minimum list of supported image formats."
+@@ -475,6 +485,14 @@ impl DeviceBase {
+         false
+     }
+ 
++    // Zink on Iris 5100 needs a concrete storage format at compile time.
++    // The queue builds typed NIR variants from the currently bound images.
++    pub(crate) fn specialize_storage_reads(&self) -> bool {
++        let caps = self.screen.caps();
++        caps.vendor_id == 0x8086 && caps.device_id == 0x0a2e &&
++            self.screen.driver_name() == c"zink" && caps.image_store_formatted
++    }
++
+     fn check_embedded_profile(&self) -> bool {
+         if self.caps.has_images {
+             // The minimum value is 16 if CL_DEVICE_IMAGE_SUPPORT is CL_TRUE
+diff --git a/src/gallium/frontends/rusticl/core/kernel.rs b/src/gallium/frontends/rusticl/core/kernel.rs
+index 9382daf..173c828 100644
+--- a/src/gallium/frontends/rusticl/core/kernel.rs
++++ b/src/gallium/frontends/rusticl/core/kernel.rs
+@@ -492,6 +492,7 @@ impl NirKernelBuilds {
+ }
+ 
+ pub struct NirKernelBuild {
++    pub(crate) typed_template: Option<NirShader>,
+     nir_or_cso: KernelDevStateVariant,
+     constant_buffer: Option<PipeResourceOwned>,
+     shared_size: u64,
+@@ -513,6 +514,11 @@ impl NirKernelBuild {
+         let shared_size = out.nir.shared_size() as u64;
+         let printf_info = out.nir.take_printf_info();
+         let address_bits = unsafe { rusticl_nir_ptr_size(out.nir.get_nir()) };
++        // Save a separate NIR template for queues with typed image reads.
++        let needs_image_reads = dev.specialize_storage_reads() &&
++            out.nir.variables_with_mode(nir_variable_mode::nir_var_image)
++                .any(|v| v.data.access() & gl_access_qualifier::ACCESS_NON_READABLE.0 == 0);
++        let typed_template = needs_image_reads.then(|| out.nir.clone());
+ 
+         let nir_or_cso = if dev.shareable_shaders() {
+             // SAFETY: The device supports shareable shaders, upholding the
+@@ -525,6 +531,7 @@ impl NirKernelBuild {
+         };
+ 
+         NirKernelBuild {
++            typed_template,
+             nir_or_cso: nir_or_cso,
+             constant_buffer: cb,
+             shared_size: shared_size,
+@@ -2010,7 +2017,7 @@ impl Kernel {
+                     PIPE_BARRIER_IMAGE | PIPE_BARRIER_TEXTURE | PIPE_BARRIER_UPDATE_TEXTURE;
+             }
+ 
+-            ctx.bind_kernel(&nir_kernel_builds, variant)?;
++            ctx.bind_kernel(&nir_kernel_builds, variant, &iviews)?;
+             ctx.bind_sampler_states(samplers);
+             ctx.bind_sampler_views(sviews);
+             ctx.bind_shader_images(iviews);
+diff --git a/src/gallium/frontends/rusticl/core/queue.rs b/src/gallium/frontends/rusticl/core/queue.rs
+index 1e0e912..2378011 100644
+--- a/src/gallium/frontends/rusticl/core/queue.rs
++++ b/src/gallium/frontends/rusticl/core/queue.rs
+@@ -76,6 +76,7 @@ impl<'a> QueueContext<'a> {
+             builds: None,
+             variant: NirKernelVariant::Default,
+             cso: None,
++            formats: Vec::new(),
+             // With 32-bit device addresses and no softpin (crocus on Haswell),
+             // the driver relocates the global addresses inside the kernel input
+             // at submit time, which needs the handles set_global_binding saw to
+@@ -97,6 +98,7 @@ pub struct QueueContextWithState<'a> {
+     builds: Option<Arc<NirKernelBuilds>>,
+     variant: NirKernelVariant,
+     cso: Option<CSOWrapper<'a>>,
++    formats: Vec<pipe_format>,
+     bound_sampler_views: Vec<PipeSamplerView<'a>>,
+     bound_shader_images: Vec<PipeImageView>,
+     samplers: HashMap<PipeSamplerState, *mut c_void>,
+@@ -108,7 +110,38 @@ impl<'c> QueueContextWithState<'c> {
+         &mut self,
+         builds: &Arc<NirKernelBuilds>,
+         variant: NirKernelVariant,
++        images: &[PipeImageView],
+     ) -> CLResult<()> {
++        let build = &builds[variant];
++        if let Some(template) = build.typed_template.as_ref() {
++            let views = PipeImageView::slice_to_pipe(images);
++            if let Some(stored) = &self.builds {
++                if Arc::ptr_eq(stored, builds) && self.variant == variant &&
++                    self.formats.iter().copied().eq(views.iter().map(|v| v.format)) {
++                    return Ok(());
++                }
++            }
++            let mut nir = template.clone();
++            for var in nir.variables_with_mode(nir_variable_mode::nir_var_image) {
++                if var.data.access() & gl_access_qualifier::ACCESS_NON_READABLE.0 != 0 {
++                    continue;
++                }
++                let view = views.get(var.data.binding as usize).ok_or(CL_INVALID_KERNEL_ARGS)?;
++                if view.shader_access & PIPE_IMAGE_ACCESS_READ as u16 == 0 {
++                    return Err(CL_INVALID_IMAGE_FORMAT_DESCRIPTOR);
++                }
++                // nir_var_image selects the image member of the data union.
++                var.data.anon_1.image.format = view.format;
++            }
++            let cso = CSOWrapper::new(self, &nir).ok_or(CL_OUT_OF_HOST_MEMORY)?;
++            // SAFETY: the queue holds the CSO until the next state is bound.
++            unsafe { self.bind_compute_state(cso.cso.as_ptr()); }
++            self.cso.replace(cso);
++            self.formats = views.iter().map(|v| v.format).collect();
++            self.builds = Some(Arc::clone(builds));
++            self.variant = variant;
++            return Ok(());
++        }
+         // If we already set the CSO then we don't have to bind again.
+         if let Some(stored_builds) = &self.builds {
+             if Arc::ptr_eq(stored_builds, builds) && self.variant == variant {

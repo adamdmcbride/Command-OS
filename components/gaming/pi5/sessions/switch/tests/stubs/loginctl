@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# The active seat0 session is the one on the foreground VT, if one runs there.
+read -r tty <"$COMMAND_SWITCH_SYS/class/tty/tty0/active"
+vt=${tty#tty}
+case "$1 $2" in
+"show-seat seat0")
+    if [[ $vt == 1 ]] || { [[ $vt == 2 ]] && compgen -G "$FAKE/pids/command-gaming@*" >/dev/null; }; then echo "s$vt"; fi ;;
+"show-session s"*)
+    case "$4" in
+    User) echo "${FAKE_SESSION_UID:-1000}" ;;
+    Active) echo "${FAKE_SESSION_ACTIVE:-yes}" ;;
+    VTNr) echo "${2#s}" ;;
+    *) exit 1 ;;
+    esac ;;
+*) exit 1 ;;
+esac

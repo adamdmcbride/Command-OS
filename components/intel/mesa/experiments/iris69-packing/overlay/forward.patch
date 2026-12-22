@@ -1,0 +1,128 @@
+--- a/src/intel/vulkan_hasvk/anv_batch_chain.c
++++ b/src/intel/vulkan_hasvk/anv_batch_chain.c
+@@ -2471,6 +2471,54 @@
+    return VK_SUCCESS;
+ }
+ 
++struct hsw_submission {
++   struct anv_queue *queue;
++   struct vk_queue_submit *original;
++};
++
++static const struct hsw_wait *
++hsw_primary_waits(void *ctx, uint32_t i)
++{
++   struct hsw_submission *s = ctx;
++   const struct anv_cmd_buffer *cmd =
++      container_of(s->original->command_buffers[i], struct anv_cmd_buffer, vk);
++   return cmd->hsw_waits;
++}
++
++static bool
++hsw_submit_lost(void *ctx)
++{
++   struct hsw_submission *s = ctx;
++   return vk_device_is_lost(&s->queue->device->vk);
++}
++
++static VkResult
++hsw_dispatch_range(void *ctx, uint32_t start, uint32_t end)
++{
++   struct hsw_submission *s = ctx;
++   struct anv_queue *queue = s->queue;
++   struct vk_queue_submit *original = s->original;
++   assert(start < end && end <= original->command_buffer_count);
++   /* The owner retains all sync lifetimes. Only the first range consumes
++    * waits, and only the final range can release signals and the fence. */
++   struct vk_queue_submit part = {
++      .wait_count = start == 0 ? original->wait_count : 0,
++      .waits = start == 0 ? original->waits : NULL,
++      .command_buffer_count = end - start,
++      .command_buffers = original->command_buffers + start,
++      .signal_count = end == original->command_buffer_count ? original->signal_count : 0,
++      .signals = end == original->command_buffer_count ? original->signals : NULL,
++      .perf_pass_index = original->perf_pass_index,
++      .is_protected = original->is_protected,
++   };
++   uint64_t start_ts = intel_ds_begin_submit(&queue->ds);
++   pthread_mutex_lock(&queue->device->mutex);
++   VkResult ret = anv_queue_submit_locked(queue, &part);
++   pthread_mutex_unlock(&queue->device->mutex);
++   intel_ds_end_submit(&queue->ds, start_ts);
++   return ret;
++}
++
+ VkResult
+ anv_queue_submit(struct vk_queue *vk_queue,
+                  struct vk_queue_submit *submit)
+@@ -2490,17 +2538,13 @@
+       return VK_SUCCESS;
+    }
+ 
+-   if (device->hsw_host_wait) {
+-      for (uint32_t i = 0; i < submit->command_buffer_count; ++i) {
+-         const struct anv_cmd_buffer *cmd =
+-            container_of(submit->command_buffers[i], struct anv_cmd_buffer, vk);
+-         while (hsw_pending(cmd->hsw_waits)) {
+-            if (vk_device_is_lost(&device->vk))
+-               return VK_ERROR_DEVICE_LOST;
+-            if (!hsw_sleep(cmd->hsw_waits))
+-               return vk_queue_set_lost(vk_queue, "host event wait failed");
+-         }
+-      }
++   if (device->hsw_host_wait && submit->_needs_worker && submit->command_buffer_count) {
++      struct hsw_submission state = { queue, submit };
++      result = hsw_submit_groups(&state, submit->command_buffer_count,
++                                 hsw_primary_waits, hsw_dispatch_range, hsw_submit_lost);
++      if (result == VK_ERROR_UNKNOWN)
++         return vk_queue_set_lost(vk_queue, "host event wait failed");
++      return result;
+    }
+    uint64_t start_ts = intel_ds_begin_submit(&queue->ds);
+ 
+--- a/src/intel/vulkan_hasvk/hsw_host.cpp
++++ b/src/intel/vulkan_hasvk/hsw_host.cpp
+@@ -80,3 +80,29 @@
+    }
+    return true;
+ }
++
++// Emit maximal ready ranges. A host may use a GPU marker from an earlier
++// primary to decide when to release a later one in the same submission.
++VkResult hsw_submit_groups(void *ctx, uint32_t count, hsw_waits_at at,
++                           hsw_dispatch send, hsw_lost lost)
++{
++   uint32_t start = 0;
++   for (uint32_t i = 0; i < count; ++i) {
++      const auto *gates = at(ctx, i);
++      if (!gates || !hsw_pending(gates))
++         continue;
++      if (start != i) {
++         const auto result = send(ctx, start, i);
++         if (result != VK_SUCCESS)
++            return result;
++         start = i;
++      }
++      while (hsw_pending(gates)) {
++         if (lost(ctx))
++            return VK_ERROR_DEVICE_LOST;
++         if (!hsw_sleep(gates))
++            return VK_ERROR_UNKNOWN;
++      }
++   }
++   return send(ctx, start, count);
++}
+--- a/src/intel/vulkan_hasvk/hsw_host.h
++++ b/src/intel/vulkan_hasvk/hsw_host.h
+@@ -12,6 +12,11 @@
+ VkResult hsw_status(void *ptr);
+ bool hsw_pending(const struct hsw_wait *head);
+ bool hsw_sleep(const struct hsw_wait *head);
++typedef const struct hsw_wait *(*hsw_waits_at)(void *, uint32_t);
++typedef VkResult (*hsw_dispatch)(void *, uint32_t, uint32_t);
++typedef bool (*hsw_lost)(void *);
++VkResult hsw_submit_groups(void *ctx, uint32_t count, hsw_waits_at at,
++                           hsw_dispatch send, hsw_lost lost);
+ #ifdef __cplusplus
+ }
+ #endif

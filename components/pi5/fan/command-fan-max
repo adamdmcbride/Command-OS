@@ -1,0 +1,167 @@
+#!/bin/bash
+# command-fan-max: hold the fan at full speed while a test runs, then hand it back to automatic.
+# One tool for the Raspberry Pi 5 and the MacBookPro11,1.
+#
+#   command-fan-max -- COMMAND [ARGS...]   run COMMAND with the fan held at maximum; exit with its status
+#   command-fan-max status                 print policy, fan step and temperature
+#   command-fan-max auto                   force the fan back to automatic (after a crash)
+#
+# Normally the CPU thermal zone uses the kernel's step_wise governor: the fan steps up by itself
+# from 50 °C. While any test holds this tool, the zone is switched to user_space and the fan is set
+# to its top step. When the last holder exits (normally, by signal or by error) the zone goes back
+# to step_wise. Several tests may hold it at once; only the last one out restores automatic.
+# While held, it checks every COMMAND_FAN_RECHECK_S seconds (2) and puts the fan back to maximum
+# if anything else changed the policy or the fan step, logging who it was not (syslog tag
+# command-fan-max). Scripts must not write the zone policy themselves.
+# Owner request R-0658, 2026-12-18.
+#
+# On a Mac (applesmc present) the fans belong to the Command OS cooling service, which runs the
+# fans at full speed while anyone holds a shared lock on /run/command-cooling.request. This tool
+# then only holds that lock for the length of COMMAND; it never writes to the SMC itself.
+# COMMAND_FAN_METHOD=pi|applesmc overrides the choice.
+set -u
+ZONE=${COMMAND_FAN_ZONE:-/sys/class/thermal/thermal_zone0}
+LOCK=${COMMAND_FAN_LOCK:-/run/command-fan-max.lock}
+SUDO=; [[ $(id -u) == 0 ]] || SUDO="sudo -n"
+SMC=${COMMAND_FAN_SMC:-/sys/devices/platform/applesmc.768}
+REQUEST=${COMMAND_FAN_REQUEST:-/run/command-cooling.request}
+CORETEMP=${COMMAND_FAN_HWMON:-/sys/class/hwmon}
+METHOD=${COMMAND_FAN_METHOD:-}
+[[ -n $METHOD ]] || { [[ -d $SMC ]] && METHOD=applesmc || METHOD=pi; }
+case $METHOD in pi | applesmc) ;; *) echo "command-fan-max: unknown COMMAND_FAN_METHOD=$METHOD" >&2; exit 64 ;; esac
+
+fan(){ # the zone's pwm-fan cooling device
+    local c
+    for c in "$ZONE"/cdev*; do
+        [[ $(cat "$c/type" 2>/dev/null) == pwm-fan ]] && { echo "$c"; return 0; }
+    done
+    return 1
+}
+put(){ printf '%s' "$2" | $SUDO tee "$1" >/dev/null; }
+status(){
+    local f; f=$(fan) || { echo "fan: no pwm-fan on $ZONE"; return 1; }
+    echo "policy=$(cat "$ZONE/policy") fan=$(cat "$f/cur_state")/$(cat "$f/max_state") temp_mC=$(cat "$ZONE/temp")"
+}
+to_auto(){
+    # step_wise only moves a fan it raised itself, so a fan left at max by user_space would stay
+    # there. Drop it to 0 first; step_wise polls about every second and raises it again if hot
+    # (checked on the Pi with emul_temp 62 °C: 0 -> 2 of 4 within 4 s, back down at the real 45 °C).
+    local f cleared=0
+    if f=$(fan) && put "$ZONE/policy" user_space && put "$f/cur_state" 0 &&
+        [[ $(cat "$f/cur_state") == 0 ]]; then cleared=1; fi
+    # Always try to return control even if clearing the manual step failed.
+    if put "$ZONE/policy" step_wise && [[ $(cat "$ZONE/policy") == step_wise ]]; then
+        (( cleared )) && return 0
+        echo "command-fan-max: automatic policy restored but fan release unverified" >&2
+    else
+        echo "command-fan-max: automatic policy not confirmed, requesting maximum" >&2
+        to_max || echo "command-fan-max: maximum also unconfirmed" >&2
+    fi
+    return 70
+}
+to_max(){
+    local f top; f=$(fan) || { echo "command-fan-max: no pwm-fan on $ZONE" >&2; return 1; }
+    read -r top < "$f/max_state" && [[ $top =~ ^[1-9][0-9]*$ ]] || return 1
+    restore=1
+    put "$ZONE/policy" user_space && put "$f/cur_state" "$top" &&
+        [[ $(cat "$ZONE/policy") == user_space && $(cat "$f/cur_state") == "$top" ]]
+}
+
+# ---- Mac: hold the cooling service's request lock ----
+smc_status(){
+    local f h out="method=applesmc"
+    for f in "$SMC"/fan*_input; do
+        [[ -r $f ]] || continue
+        h=${f%_input}
+        out+=" ${h##*/}=$(cat "$f")rpm($(cat "${h}_min" 2>/dev/null)-$(cat "${h}_max" 2>/dev/null))"
+    done
+    for h in "$CORETEMP"/hwmon*; do
+        [[ $(cat "$h/name" 2>/dev/null) == coretemp ]] && { out+=" temp_mC=$(cat "$h/temp1_input")"; break; }
+    done
+    [[ -r $REQUEST ]] && out+=" request=$REQUEST" || out+=" request=missing"
+    echo "$out"
+}
+smc_run(){
+    [[ -r $REQUEST ]] || {
+        echo "command-fan-max: $REQUEST is missing: the Command OS cooling service is not running" >&2
+        return 70
+    }
+    local held
+    exec {held}<"$REQUEST"
+    flock -s "$held"                  # the cooling service holds the fans at full while this is held
+    local child= rc
+    trap '[[ -n $child ]] && kill "$child" 2>/dev/null; exit 130' INT
+    trap '[[ -n $child ]] && kill "$child" 2>/dev/null; exit 143' TERM HUP
+    "$@" & child=$!
+    wait "$child"; rc=$?
+    child=
+    return "$rc"                      # the lock goes with this process
+}
+
+case ${1:-} in
+status) if [[ $METHOD == applesmc ]]; then smc_status; else status; fi; exit ;;
+auto) if [[ $METHOD == applesmc ]]; then smc_status; else to_auto && status; fi; exit ;;
+--) shift ;;
+*) sed -n '2,7s/^# \{0,1\}//p' "$0" >&2; exit 64 ;;
+esac
+(( $# )) || { echo "command-fan-max: no command" >&2; exit 64; }
+if [[ $METHOD == applesmc ]]; then smc_run "$@"; exit; fi
+
+# Two first holders may reach this together. Never replace a locked inode.
+[[ -e $LOCK ]] || $SUDO touch "$LOCK" || exit 70
+exec {held}<"$LOCK" || exit 70
+flock -s "$held" || exit 70           # one shared hold per running test
+child= observer= restore=0
+leave(){
+    local result=$? lock_rc
+    trap - EXIT
+    trap '' INT TERM HUP
+    if [[ -n $observer ]]; then kill "$observer" 2>/dev/null; wait "$observer" 2>/dev/null; fi
+    if [[ -n $child ]]; then kill "$child" 2>/dev/null; wait "$child" 2>/dev/null; fi
+    flock -u "$held" || result=70
+    # last one out hands the fan back to automatic
+    if (( restore )); then
+        flock -n -x -E 75 "$held"; lock_rc=$?
+        case $lock_rc in
+            0) to_auto || result=70; flock -u "$held" || result=70 ;;
+            75) ;; # another holder
+            *) echo "command-fan-max: cannot confirm final holder" >&2; result=70 ;;
+        esac
+    fi
+    exit "$result"
+}
+trap leave EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
+to_max || { echo "command-fan-max: could not set the fan to maximum" >&2; exit 70; }
+held_ok(){
+    local f top
+    f=$(fan) && read -r top < "$f/max_state" && [[ $top =~ ^[1-9][0-9]*$ &&
+        $(cat "$ZONE/policy") == user_space && $(cat "$f/cur_state") == "$top" ]]
+}
+"$@" & child=$!
+recheck=${COMMAND_FAN_RECHECK_S:-2}
+helper=${COMMAND_FAN_WAIT:-/usr/local/lib/command-os/fan-wait}
+while kill -0 "$child" 2>/dev/null; do
+    if [[ -x $helper ]] && f=$(fan); then
+        "$helper" "$child" "$recheck" "$ZONE" "$f" & observer=$!
+        wait "$observer"; observed=$?; observer=
+        case $observed in
+            0) if ! kill -0 "$child" 2>/dev/null; then break; fi; helper=; continue ;;
+            1) ;;  # Drift. Recheck and correct through the normal policy owner.
+            *) helper=; continue ;;
+        esac
+    else
+        sleep "$recheck" & observer=$!
+        wait "$observer" 2>/dev/null; observer=
+    fi
+    kill -0 "$child" 2>/dev/null || break
+    if ! held_ok; then
+        logger -t command-fan-max "fan left maximum while held by $$ (policy=$(cat "$ZONE/policy")); retrying" 2>/dev/null || true
+        to_max || { echo "command-fan-max: could not reassert maximum" >&2; exit 70; }
+    fi
+done
+wait "$child"; rc=$?
+child=
+held_ok || { echo "command-fan-max: maximum unconfirmed at exit" >&2; exit 70; }
+exit "$rc"

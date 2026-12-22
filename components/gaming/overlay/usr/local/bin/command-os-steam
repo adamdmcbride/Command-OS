@@ -1,0 +1,78 @@
+#!/bin/bash
+# The Frame launcher expects its ARM64 payload to have already been expanded in the login home.
+set -euo pipefail
+umask 077
+archive=/usr/lib/steam/steam.tar.zst
+check=/usr/local/bin/command-steam-check
+config=$HOME/.steam
+data=${XDG_DATA_HOME:-$HOME/.local/share}
+mkdir -p -- "$config" "$data"
+exec {lock}>"$config/command-os-bootstrap.lock"
+flock "$lock"
+target=$config/steam
+if [[ ! -x "$target/steamrtarm64/steam" ]]; then
+    if [[ -e "$target" ]]; then
+        printf 'Steam already has a data directory at %s, but its ARM64 client is missing. Existing data was preserved.\n' "$target" >&2
+        exit 1
+    fi
+    if [[ -L "$target" ]]; then
+        destination=$(realpath -m -- "$target")
+        case "$destination" in "$HOME"/*) ;; *) echo "Existing Steam data link points outside your home." >&2; exit 1;; esac
+    else
+        destination="$data/Steam"
+    fi
+    if [[ ! -x "$destination/steamrtarm64/steam" ]]; then
+        if [[ -e "$destination" || -L "$destination" ]]; then
+            if [[ ! -L "$target" ]]; then destination="$data/command-os/Steam"; fi
+            if [[ -e "$destination" || -L "$destination" ]]; then
+                printf 'Choose or restore the existing Steam installation at %s. Your files were preserved.\n' "$destination" >&2
+                exit 1
+            fi
+        fi
+        parent=$(dirname -- "$destination")
+        mkdir -p -- "$parent"
+        stage=$(mktemp -d "$parent/.command-steam.XXXXXXXX")
+        listing=
+        trap '[[ -z $listing ]] || rm -f -- "$listing"; [[ -z $stage ]] || rm -rf -- "$stage"' EXIT
+        listing=$(mktemp "$parent/.command-list.XXXXXXXX")
+        printf 'Preparing the Steam Frame client for the first sign-in.\n' >&2
+        unset TAR_OPTIONS
+        LC_ALL=C /usr/bin/tar --numeric-owner --quoting-style=escape -tvf "$archive" >"$listing"
+        "$check" plan "$stage" <"$listing"
+        /usr/bin/tar --no-same-owner --no-same-permissions -xf "$archive" -C "$stage"
+        "$check" verify "$stage" <"$listing"
+        rm -- "$listing"
+        listing=
+        [[ -x "$stage/steamrtarm64/steam" && -f "$stage/linuxarm64/steamclient.so" ]]
+        touch "$stage/.install-complete"
+        mv -Tn -- "$stage" "$destination"
+        [[ ! -e $stage ]] || { echo "Steam destination appeared during preparation." >&2; exit 1; }
+        stage=
+    fi
+    if [[ ! -L "$target" ]]; then ln -s -- "$destination" "$target"; fi
+fi
+if [[ ! -e "$config/root" && ! -L "$config/root" ]]; then ln -s -- "$target" "$config/root"; fi
+for pair in "sdk32:linux32" "sdk64:linux64" "sdkarm64:linuxarm64" "binarm64:steamrtarm64" "bin32:ubuntu12_32" "bin64:ubuntu12_64"; do
+    path=$config/${pair%%:*}
+    if [[ ! -e "$path" && ! -L "$path" ]]; then ln -s -- "$target/${pair#*:}" "$path"; fi
+done
+flock -u "$lock"
+exec {lock}>&-
+export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:+$LD_LIBRARY_PATH:}$target/steamrtarm64"
+if [[ -d "$target/lib/aarch64-linux-gnu" ]]; then
+    export LD_LIBRARY_PATH="$LD_LIBRARY_PATH:$target/lib/aarch64-linux-gnu"
+fi
+if [[ -d "$target/steam-runtime-steamrt-arm64/bin" ]]; then
+    export PATH="$target/steam-runtime-steamrt-arm64/bin:$PATH"
+fi
+# Steam restores these paths when it launches compatibility tools.
+export SYSTEM_PATH="${SYSTEM_PATH-$PATH}" SYSTEM_LD_LIBRARY_PATH="${SYSTEM_LD_LIBRARY_PATH-$LD_LIBRARY_PATH}"
+if [[ -d "$target/ubuntu12_32/steam-runtime" ]]; then export STEAM_RUNTIME="$target/ubuntu12_32/steam-runtime"; fi
+cd -- "$target"
+if [[ ${1:-} = --prepare-only ]]; then exit 0; fi
+if [[ ${1:-} != -shutdown ]] && ! pgrep -u "$UID" -x steam >/dev/null; then
+    "$check" client
+    # A cold ARM client stayed at sign-in when handed the Big Picture URI.
+    if [[ ${1:-} == steam://open/bigpicture ]]; then shift; set -- -gamepadui "$@"; fi
+fi
+exec /usr/bin/steam -deckard -steamdeck -steamos3 "$@"

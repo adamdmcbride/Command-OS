@@ -1,0 +1,41 @@
+diff -Nur before/src/intel/vulkan_hasvk/anv_device.c after/src/intel/vulkan_hasvk/anv_device.c
+--- before/src/intel/vulkan_hasvk/anv_device.c	2026-12-20 09:29:52.168491585 -0500
++++ after/src/intel/vulkan_hasvk/anv_device.c	2026-12-20 09:29:52.168491585 -0500
+@@ -1828,6 +1828,10 @@
+       available_ram = 2ull << 30;
+    }
+ 
++   if (device->info.platform == INTEL_PLATFORM_HSW &&
++       debug_get_bool_option("HASVK_HSW_MATCH_HEAP", false))
++      return hsw_heap_limit(available_ram, debug_get_num_option("HASVK_HSW_ARENA_MIB", 0));
++
+    return available_ram;
+ }
+ 
+diff -Nur before/src/intel/vulkan_hasvk/hsw_packing.cpp after/src/intel/vulkan_hasvk/hsw_packing.cpp
+--- before/src/intel/vulkan_hasvk/hsw_packing.cpp	2026-12-20 09:29:52.168491585 -0500
++++ after/src/intel/vulkan_hasvk/hsw_packing.cpp	2026-12-20 09:29:52.168491585 -0500
+@@ -40,3 +40,12 @@
+                    int(p->enabled), p->attempts, p->packed, p->failures,
+                    p->peak_live, p->peak_end);
+ }
++
++// Expose a real process cap so clients choose blocks that fit the test
++// heap. The common allocation and memory-budget checks use this size too.
++uint64_t hsw_heap_limit(uint64_t bytes, long mib)
++{
++   if (mib < 64 || uint64_t(mib) > (bytes >> 20))
++      return bytes;
++   return uint64_t(mib) << 20;
++}
+diff -Nur before/src/intel/vulkan_hasvk/hsw_packing.h after/src/intel/vulkan_hasvk/hsw_packing.h
+--- before/src/intel/vulkan_hasvk/hsw_packing.h	2026-12-20 09:29:52.168491585 -0500
++++ after/src/intel/vulkan_hasvk/hsw_packing.h	2026-12-20 09:29:52.172490761 -0500
+@@ -15,6 +15,7 @@
+ void hsw_record(struct hsw_packing *policy, uint64_t capacity, uint64_t remaining,
+                 uint64_t pos, uint64_t size, uint64_t alignment);
+ void hsw_report(const struct hsw_packing *policy);
++uint64_t hsw_heap_limit(uint64_t bytes, long mib);
+ #ifdef __cplusplus
+ }
+ #endif

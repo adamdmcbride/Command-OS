@@ -1,0 +1,6 @@
+BAD Fail dEQP-VK.binding_model.shader_access.primary_cmd_buf.bind2.with_push_template.storage_image.vertex.multiple_contiguous_descriptors.1d_array_base_mip
+BAD Fail dEQP-VK.binding_model.shader_access.primary_cmd_buf.bind.with_push.storage_image.geometry.descriptor_array.1d_array_base_mip
+BAD Fail dEQP-VK.binding_model.shader_access.primary_cmd_buf.bind.with_template.storage_image.vertex_fragment.single_descriptor.1d_array_base_mip
+BAD Fail dEQP-VK.binding_model.shader_access.secondary_cmd_buf.bind.with_push_template.storage_image.tess_ctrl.single_descriptor.1d_array
+CTS Fail 4
+CTS Pass 67

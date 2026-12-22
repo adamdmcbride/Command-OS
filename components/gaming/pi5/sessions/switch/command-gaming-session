@@ -1,0 +1,230 @@
+#!/usr/bin/env bash
+# Gaming Mode on tty2: a full-screen Gamescope that owns the display (DRM backend).
+# Runs as the desktop user under command-gaming@steam|play.service.
+#
+#   command-gaming-session steam   Steam Big Picture (steam -gamepadui)
+#   command-gaming-session play    only the game command-play asked for
+#   command-gaming-session client  (inside Gamescope) run the requested game
+#
+# It writes $RUNTIME_DIRECTORY/ready when Gamescope reports it is ready.
+# switch-desktop waits for that file before it calls the screen confirmed.
+#
+# Another machine puts a switch.env beside this script (see switch-desktop); without one the Pi's
+# values below are used.
+set -euo pipefail
+umask 077
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+settings=${COMMAND_SWITCH_SETTINGS:-$here/switch.env}
+# shellcheck source=/dev/null
+[[ ! -r $settings ]] || . "$settings"
+mode=${1:-}
+uid=$(id -u)
+dir=${RUNTIME_DIRECTORY:-/run/command-gaming}
+base=${COMMAND_GAMING_BASE:-$HOME/.local/share/command-gaming-mode}
+gamescope=${COMMAND_GAMESCOPE:-$base/gamescope}
+graphics=${COMMAND_OS_GRAPHICS:-/usr/local/bin/command-os-graphics}
+steam=${COMMAND_STEAM:-/usr/bin/steam}
+quiet=${COMMAND_GAME_QUIET:-/usr/local/bin/command-game-quiet}
+requests=${COMMAND_PLAY_DIR:-/run/user/$uid/command-play}
+card=${COMMAND_GAMING_CARD:-/dev/dri/by-path/platform-gpu-card}
+size=${COMMAND_GAMING_SIZE:-1280x720}
+[[ $mode != steam ]] || size=${COMMAND_STEAM_SIZE:-$size}
+outputs=${COMMAND_GAMING_OUTPUTS:-HDMI-A-2,HDMI-A-1}   # Gamescope -O, in order of preference
+# Extra variables for Gamescope and Steam. The Pi's V3D needs its TFU path off.
+read -r -a extra_env <<<"${COMMAND_GAMING_ENV-V3D_DEBUG=disable_tfu}"
+path=${COMMAND_GAMING_PATH:-/usr/bin:/bin}
+# Steam finds our steamos-session-select here first, as under command-os-session.
+helpers=${COMMAND_SESSION_HELPERS:-/usr/local/lib/command-os/session-helpers}
+log() { echo "command-gaming-session: $*" >&2; }
+
+# The request command-play left: a private folder of this user.
+request() {
+    local r=$requests/current st
+    st=$(stat -c '%u %a' "$requests" 2>/dev/null || stat -f '%u %Lp' "$requests")
+    [[ $st == "$uid 700" && ! -L $requests && -d $r && ! -L $r && -s $r/argv ]] || {
+        log "no valid game request in $requests"
+        return 1
+    }
+    echo "$r"
+}
+
+# Inside Gamescope: take the desktop's environment for the game, but keep the
+# display, bus and runtime folder Gamescope just gave us.
+client() {
+    local r kv name rc=0 cwd=$HOME
+    local -a argv=()
+    r=$(request)
+    while IFS= read -r -d '' kv; do
+        name=${kv%%=*}
+        case $name in
+        DISPLAY | WAYLAND_DISPLAY | XAUTHORITY | XDG_RUNTIME_DIR | DBUS_SESSION_BUS_ADDRESS | \
+            XDG_SESSION_* | XDG_SEAT | XDG_VTNR | XDG_CURRENT_DESKTOP | KDE_* | GAMESCOPE_* | \
+            COMMAND_GAMING_* | SDL_VIDEODRIVER | QT_QPA_PLATFORM | INVOCATION_ID | JOURNAL_STREAM | \
+            RUNTIME_DIRECTORY | MANAGERPID | SYSTEMD_EXEC_PID | NOTIFY_SOCKET | LISTEN_* | "") continue ;;
+        esac
+        [[ $name =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] && export "$kv"
+    done <"$r/env"
+    while IFS= read -r -d '' kv; do argv+=("$kv"); done <"$r/argv"
+    [[ ! -r $r/cwd ]] || cwd=$(<"$r/cwd")
+    export COMMAND_GAMING_SESSION=1
+    [[ ! -x $quiet ]] || argv=("$quiet" run -- "${argv[@]}")
+    cd -- "$cwd" 2>/dev/null || cd
+    "${argv[@]}" &
+    echo $! >"$r/pid"
+    trap 'kill -TERM "$(<"$r/pid")" 2>/dev/null' TERM HUP
+    while :; do
+        wait "$(<"$r/pid")" && rc=0 || rc=$?
+        kill -0 "$(<"$r/pid")" 2>/dev/null || break
+    done
+    echo "$rc" >"$r/status"
+    exit "$rc"
+}
+
+# Steam in Gaming Mode replaces a Steam client still open on the desktop:
+# two clients for one account cannot run at once.
+close_desktop_steam() {
+    pgrep -u "$uid" -x steam >/dev/null || return 0
+    log "asking the desktop's Steam client to close"
+    timeout -k 1 3 "$steam" -shutdown >/dev/null 2>&1 || true
+    local i
+    for ((i = 0; i < 40; i++)); do
+        pgrep -u "$uid" -x steam >/dev/null || return 0
+        sleep 0.5
+    done
+    log "Steam is still open on the desktop. Close it there and try again."
+    return 69
+}
+
+gamescope_args() {
+    local -a a=(--backend drm -O "$outputs" -w "${size%x*}" -h "${size#*x}" -R "$report")
+    if [[ $mode == steam && -n ${COMMAND_STEAM_REFRESH:-} ]]; then
+        a+=(-r "$COMMAND_STEAM_REFRESH")
+    fi
+    if [[ $mode == steam ]]; then a+=(-e); else a+=(--expose-wayland); fi
+    printf '%s\0' "${a[@]}"
+}
+
+case $mode in
+client) client ;;
+steam | play) ;;
+*) echo "usage: $0 steam|play" >&2; exit 2 ;;
+esac
+[[ -x $gamescope ]] || { log "Gamescope is not installed at $gamescope"; exit 69; }
+probe=${COMMAND_GAMING_READY:-$here/command-desktop-ready}
+[[ -x $probe ]] || { log "Gamescope readiness check is missing"; exit 69; }
+if [[ -n ${COMMAND_GAMING_COOLING:-} ]]; then
+    [[ -x $COMMAND_GAMING_COOLING && -r ${COMMAND_FAN_REQUEST:-/run/command-cooling.request} ]] &&
+        systemctl is-active --quiet command-cooling.service || { log "cooling unavailable"; exit 69; }
+fi
+if [[ $mode == play ]]; then request >/dev/null; fi
+if [[ $mode == steam ]]; then
+    if [[ $steam == /usr/bin/steam ]]; then
+        for check in /run/command-os/bin/command-steam-check /usr/local/bin/command-steam-check; do
+            if [[ -x $check ]]; then TMPDIR=$dir "$check" client; break; fi
+        done
+    fi
+    close_desktop_steam
+fi
+# The Pi has two DRM cards: V3D renders (card1) and vc4 drives HDMI. Point
+# Gamescope's KMS search at the display card.
+kms=$(readlink -f -- "$card")
+mkdir -p "$dir/tmp/.X11-unix"
+chmod 1777 "$dir/tmp/.X11-unix"
+rm -f "$dir/ready"
+report=$(mktemp "$dir/display.XXXXXXXX")
+mapfile -d '' -t gs < <(gamescope_args)
+env=(/usr/bin/env -u DISPLAY -u WAYLAND_DISPLAY -u XAUTHORITY -u DBUS_SESSION_BUS_ADDRESS
+    "XDG_RUNTIME_DIR=$dir" "WLR_DRM_DEVICES=$kms" "COMMAND_GAMING_SESSION=1" "COMMAND_GAMING_MODE=$mode"
+    "${extra_env[@]}")
+[[ ! -d $base/scripts ]] || env+=("GAMESCOPE_SCRIPT_PATH=$base/scripts")
+if [[ $mode == steam ]]; then
+    # The same chain as the nested Gaming Mode launcher (pi5/steam/launcher.cpp):
+    # graphics wrapper, private /tmp, its own session bus, Valve's runtime tools.
+    # logind gives a local seat session CAP_WAKE_ALARM as an ambient capability, and bwrap
+    # (not setuid) refuses to run with any capability: drop them first.
+    private=("${env[@]}" "PATH=$path" "$graphics" -- setpriv --ambient-caps -all --inh-caps -all -- bwrap --die-with-parent --dev-bind / /
+        --bind "$dir/tmp" /tmp --ro-bind-try "$base" "$base" --)
+    cmd=("${private[@]}" dbus-run-session --
+        "$gamescope" "${gs[@]}" -- /usr/bin/env "PATH=$helpers:$base/valve/bin:$path" "$steam" -gamepadui)
+else
+    # A game keeps the real /tmp: Steam's own launch chain talks to its client there.
+    cmd=("${env[@]}" "$graphics" -- dbus-run-session --
+        "$gamescope" "${gs[@]}" -- "$0" client)
+fi
+if [[ -n ${COMMAND_GAMING_COOLING:-} ]]; then
+    cmd=(/usr/bin/env COMMAND_FAN_METHOD=applesmc "$COMMAND_GAMING_COOLING" -- "${cmd[@]}")
+fi
+rc=0
+stopping=0
+leave() {
+    stopping=1
+    if [[ $mode == steam ]]; then
+        # Use the same private X socket directory and display as the client.
+        local x wl
+        if "$probe" gaming "$report" && read -r x wl <"$report"; then
+            timeout -k 1 3 "${private[@]}" /usr/bin/env "DISPLAY=$x" "WAYLAND_DISPLAY=$wl" \
+                "$steam" -shutdown >/dev/null 2>&1 || true
+        else
+            timeout -k 1 3 "$steam" -shutdown >/dev/null 2>&1 || true
+        fi
+    elif [[ -r $requests/current/pid ]]; then
+        kill -TERM "$(<"$requests/current/pid")" 2>/dev/null || true # end the game itself
+    fi
+}
+trap leave TERM HUP
+# Steam run as -gamepadui in a Gamescope session moves its client channel to steamdeck_stable
+# (seen 2026-12-18); the Pi needs the ARM64 channel it was on, so put the file back on exit.
+beta=$HOME/.steam/steam/package/beta
+beta_before=
+if [[ $mode == steam && -x $HOME/.steam/steam/steamrtarm64/steam &&
+      -f $beta && ! -L $beta && -O $beta && -s $beta && $(stat -c %s "$beta") -le 128 ]]; then
+    beta_before=$(mktemp "$dir/channel.XXXXXXXX")
+    cp -- "$beta" "$beta_before"
+fi
+keep_beta() {
+    [[ $mode == steam && -f $beta_before && ! -L $beta_before ]] || return 0
+    if [[ -f $beta && ! -L $beta && -O $beta && -w $beta &&
+          $(stat -c %s "$beta") -le 128 && $(<"$beta") == steamdeck_stable &&
+          $(<"$beta_before") != steamdeck_stable ]]; then
+        local tmp
+        tmp=$(mktemp "${beta%/*}/.command-channel.XXXXXXXX")
+        cp -- "$beta_before" "$tmp"
+        mv -fT -- "$tmp" "$beta"
+        log "restored Steam's ARM64 client channel"
+    fi
+    rm -f -- "$beta_before"
+}
+# Gamescope opens the path itself, across the private /tmp and D-Bus session.
+"${cmd[@]}" &
+child=$!
+# Its Wayland socket exists before Xwayland is ready. Require both names
+# and a live Gamescope peer before reporting success to the switch.
+(exec </dev/null >/dev/null 2>&1
+for _ in $(seq 600); do
+    kill -0 "$child" 2>/dev/null || exit 0
+    if [[ -s $report ]] && "$probe" gaming "$report"; then : >"$dir/ready"; exit 0; fi
+    sleep 0.1
+done) &
+watcher=$!
+while :; do
+    wait "$child" && rc=0 || rc=$?
+    # A signal interrupts wait; give Steam time to close, then stop.
+    if ((stopping)) && kill -0 "$child" 2>/dev/null; then
+        # Give Steam 15 s, or the game 5 s, to close by itself.
+        grace=10
+        [[ $mode != steam ]] || grace=30
+        for ((i = 0; i < grace; i++)); do kill -0 "$child" 2>/dev/null || break; sleep 0.5; done
+        kill -TERM "$child" 2>/dev/null || true
+        stopping=0
+        continue
+    fi
+    kill -0 "$child" 2>/dev/null || break
+done
+kill "$watcher" 2>/dev/null || true
+wait "$watcher" 2>/dev/null || true
+rm -f "$dir/ready" "$report"
+keep_beta
+if [[ $mode == play && -r $requests/current/status ]]; then
+    exit 0 # the game's own status is in the request for command-play
+fi
+exit "$rc"

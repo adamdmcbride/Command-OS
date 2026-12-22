@@ -1,0 +1,26 @@
+M5 shim, 2026-12-19: v138 (series to 0070) vs v143 (0071-ra-interference-sweep on top); scripts/same-code-proof.sh v138 v143
+VERDICT rc=0
+0
+SHIMTEST godotcaps rc=0 END godotcaps checks=19 fail=0 gpu=0
+v138 qpu lines   254740 sha de00997c72aafa1e
+v143 qpu lines   254740 sha de00997c72aafa1e
+QPU IDENTICAL
+run1 v138 SPVCOMP reflect_refract.rgen.query.spv rc=0 ms=5989
+run1 v138 SPVCOMP physical_sky.comp.spv rc=0 ms=6253
+run1 v138 SPVCOMP primary_rays.rgen.query.spv rc=0 ms=9074
+run1 v143 SPVCOMP reflect_refract.rgen.query.spv rc=0 ms=5070
+run1 v143 SPVCOMP physical_sky.comp.spv rc=0 ms=5005
+run1 v143 SPVCOMP primary_rays.rgen.query.spv rc=0 ms=6763
+run2 v138 SPVCOMP reflect_refract.rgen.query.spv rc=0 ms=6785
+run2 v138 SPVCOMP physical_sky.comp.spv rc=0 ms=6777
+run2 v138 SPVCOMP primary_rays.rgen.query.spv rc=0 ms=10434
+run2 v143 SPVCOMP reflect_refract.rgen.query.spv rc=0 ms=6401
+run2 v143 SPVCOMP physical_sky.comp.spv rc=0 ms=5585
+run2 v143 SPVCOMP primary_rays.rgen.query.spv rc=0 ms=7256
+run3 v138 SPVCOMP reflect_refract.rgen.query.spv rc=0 ms=6389
+run3 v138 SPVCOMP physical_sky.comp.spv rc=0 ms=6639
+run3 v138 SPVCOMP primary_rays.rgen.query.spv rc=0 ms=8533
+run3 v143 SPVCOMP reflect_refract.rgen.query.spv rc=0 ms=4459
+run3 v143 SPVCOMP physical_sky.comp.spv rc=0 ms=4961
+run3 v143 SPVCOMP primary_rays.rgen.query.spv rc=0 ms=6688
+Experiment kits v141x/v142x (final-code hash over qpu_insts + uniforms, all 6 strategies' winners): q2heavy 7/7 and q2spv 35/35 identical in both.

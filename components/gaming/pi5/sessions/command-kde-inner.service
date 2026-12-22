@@ -1,0 +1,23 @@
+[Unit]
+Description=Omarchy inside the Command Plasma desktop
+ConditionKernelCommandLine=|command.kde=1
+ConditionPathExists=|/run/command-kde-desktop-test
+ConditionPathExists=/run/command-kde/kde02
+BindsTo=command-kde-console.service
+After=command-kde-console.service
+RequiresMountsFor=/home/steamos /opt/commandos/omarchy/root
+
+[Service]
+Type=exec
+User=steamos
+WorkingDirectory=/home/steamos
+RuntimeDirectory=omk
+RuntimeDirectoryMode=0700
+UMask=0077
+Environment=XDG_RUNTIME_DIR=/run/omk WAYLAND_DISPLAY=/run/command-kde/kde02
+Environment=COMMAND_OMARCHY_PROFILE=/home/steamos/.local/share/command-os/kde-omarchy COMMAND_OS_SESSION_BIN=/run/no-controller-kde-guest
+Environment=PIPEWIRE_RUNTIME_DIR=/run/user/1000 PULSE_SERVER=unix:/run/user/1000/pulse/native QSG_RHI_BACKEND=opengl
+ExecStartPre=/usr/bin/test -S /run/command-kde/kde02
+ExecStart=/usr/bin/command-omarchy-session --run /usr/bin/dbus-run-session -- /usr/bin/start-hyprland -- --config /mnt/command-omarchy/omarchy-session.lua
+RemainAfterExit=yes
+Restart=no

@@ -1,0 +1,2 @@
+bigtb: END bigtb checks=9937 fail=0 gpu=1 
+GPURUN rc=0 max=69C verdict=ok

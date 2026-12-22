@@ -1,0 +1,152 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root=${COMMAND_OMARCHY_ROOT:-/opt/commandos/omarchy/root}
+lib=${COMMAND_OMARCHY_LIB:-/usr/lib/command-os/omarchy}
+[[ $(uname -m) == aarch64 && -x $root/usr/bin/Hyprland && -f $root/usr/share/omarchy/shell/shell.qml ]] || {
+    echo 'The native Omarchy ARM desktop payload is unavailable' >&2; exit 1;
+}
+uid=$(id -u)
+[[ $uid != 0 && -d ${XDG_RUNTIME_DIR:?run from a logind desktop session} ]] || exit 1
+private_directory() {
+    [[ ! -L $1 && -d $1 && $(stat -c '%u:%a' -- "$1") = "$uid:700" ]]
+}
+private_directory "$XDG_RUNTIME_DIR" || { echo 'A private login runtime directory is required' >&2; exit 1; }
+bridge=$XDG_RUNTIME_DIR/command-omarchy
+mkdir -p -m 700 "$bridge"
+private_directory "$bridge" || exit 1
+mkdir -p -m 700 "$bridge/X11-unix"
+private_directory "$bridge/X11-unix" || exit 1
+# The persistently mounted release is read-only. Seed a separate, writable desktop profile.
+profile_base=${COMMAND_OMARCHY_PROFILE:-${XDG_DATA_HOME:-$HOME/.local/share}/command-os/omarchy}
+mkdir -p -m 700 "$profile_base"
+exec 8>"$profile_base/seed.lock"
+flock 8
+profile="$profile_base/home"
+if [[ ! -d $profile ]]; then
+    staged=$(mktemp -d "$profile_base/.seed.XXXXXX")
+    trap 'rm -rf "$staged"' EXIT
+    cp -R --preserve=mode,timestamps --no-preserve=ownership "$root/etc/skel/." "$staged/"
+    if [[ ! -e "$staged/.config/hypr/hyprland.lua" ]]; then
+        mkdir -p "$staged/.config"
+        cp -R --no-preserve=ownership "$root/usr/share/omarchy/config/." "$staged/.config/"
+    fi
+    mv -T "$staged" "$profile"
+    trap - EXIT
+fi
+name=$(id -un)
+guest_home="/home/$name"
+ctl=${COMMAND_OS_SESSION_BIN:-/usr/local/bin/command-os-session}
+capsule=(--die-with-parent --ro-bind "$root" / --overlay-src "$root/etc" --tmp-overlay /etc --dev-bind /dev /dev --proc /proc --ro-bind /sys /sys
+    --bind /run /run --tmpfs /tmp --bind "$bridge/X11-unix" /tmp/.X11-unix
+    --tmpfs /home --bind "$profile" "$guest_home" --tmpfs /mnt
+    --ro-bind "$lib" /mnt/command-omarchy --chdir "$guest_home"
+    --setenv HOME "$guest_home" --setenv USER "$name" --setenv LOGNAME "$name"
+    --setenv PATH /mnt/command-omarchy:/usr/share/omarchy/bin:/usr/local/bin:/usr/bin
+    --setenv XDG_CURRENT_DESKTOP Hyprland --setenv XDG_SESSION_DESKTOP command-omarchy
+    --setenv XDG_SESSION_TYPE wayland --setenv OMARCHY_PATH /usr/share/omarchy)
+for var in XDG_CONFIG_HOME XDG_STATE_HOME XDG_DATA_HOME XDG_CACHE_HOME LD_LIBRARY_PATH LD_PRELOAD \
+    STEAM_RUNTIME STEAM_COMPAT_TOOL_PATHS QT_PLUGIN_PATH QT_QPA_PLATFORM QT_QPA_PLATFORM_PLUGIN_PATH \
+    QT_IM_MODULE QML_IMPORT_PATH QML2_IMPORT_PATH; do
+    capsule+=(--unsetenv "$var")
+done
+if [[ -r /opt/command-os/graphics/env.sh ]]; then
+    # Overlay the capsule's /opt so that installed desktop apps remain visible.
+    capsule+=(--overlay-src "$root/opt" --tmp-overlay /opt --ro-bind /opt/command-os /opt/command-os)
+    # Host application libraries never enter the compositor's loader path.
+    graphic_env=$(env -u LD_LIBRARY_PATH /usr/bin/env bash -c '
+        set -eu; . /opt/command-os/graphics/env.sh
+        for key in LD_LIBRARY_PATH LIBGL_DRIVERS_PATH GBM_BACKENDS_PATH __EGL_VENDOR_LIBRARY_FILENAMES __GLX_VENDOR_LIBRARY_NAME VK_DRIVER_FILES VK_ICD_FILENAMES; do
+            printf "%s=%s\n" "$key" "${!key}"
+        done')
+    while IFS='=' read -r key value; do capsule+=(--setenv "$key" "$value"); done <<<"$graphic_env"
+elif [[ -f $lib/v3dv/broadcom_icd.json ]]; then
+    capsule+=(--setenv VK_DRIVER_FILES /mnt/command-omarchy/v3dv/broadcom_icd.json)
+fi
+capsule+=(--ro-bind "$profile" /mnt/omarchy-previous
+    --setenv XDG_DATA_DIRS /mnt/command-omarchy/share:/mnt/omarchy-previous/.local/share:/usr/local/share:/usr/share)
+# Data and the Steam bootstrap directory belong to the login user on both sides.
+# Bind the parent data directory so an atomic first Steam installation is immediately visible.
+share_user_dir() {
+    local source=$1 destination=$2
+    mkdir -p -m 700 -- "$source"
+    [[ -d $source && $(stat -Lc %u -- "$source") = "$uid" ]] || {
+        echo "Cannot share a directory owned by another account: $source" >&2
+        exit 1
+    }
+    source=$(realpath -- "$source")
+    [[ $source != "$(realpath -- "$HOME")" ]] || { echo "Skipping whole-home mapping for $destination" >&2; return; }
+    capsule+=(--bind "$source" "$guest_home/$destination")
+}
+host_data=${XDG_DATA_HOME:-$HOME/.local/share}
+share_user_dir "$host_data" .local/share
+if [[ $host_data == "$HOME/"* && $host_data != "$HOME/.local/share" ]]; then
+    # Frame records an absolute path in ~/.steam/steam when it prepares its client.
+    capsule+=(--bind "$host_data" "$guest_home/${host_data#"$HOME/"}")
+fi
+share_user_dir "$HOME/.steam" .steam
+for folder in Desktop Documents Downloads Games Music Pictures Videos; do
+    source=$HOME/$folder
+    if [[ -f ${XDG_CONFIG_HOME:-$HOME/.config}/user-dirs.dirs ]] && command -v xdg-user-dir >/dev/null; then
+        key=${folder^^}
+        [[ $key != DOWNLOADS ]] || key=DOWNLOAD
+        resolved=$(xdg-user-dir "$key")
+        if [[ $resolved = /* && $resolved != "$HOME" ]]; then source=$resolved; fi
+    fi
+    share_user_dir "$source" "$folder"
+done
+# These integrations are specific to the Omarchy application builds.
+for folder in nautilus-python nvim; do
+    if [[ -d $profile/.local/share/$folder ]]; then
+        capsule+=(--bind "$profile/.local/share/$folder" "$guest_home/.local/share/$folder")
+    fi
+done
+# A nested Wayland test keeps its parent display. On the physical seat the vc4
+# card drives HDMI; v3d's render-only card has no connectors.
+if [[ -z ${WAYLAND_DISPLAY:-}${DISPLAY:-} && -z ${AQ_DRM_DEVICES:-} ]]; then
+    for status in /sys/class/drm/card*-*/status; do
+        [[ -r $status && $(<"$status") == connected ]] || continue
+        connector=${status#/sys/class/drm/}
+        card=/dev/dri/${connector%%-*}
+        if [[ -c $card ]]; then
+            capsule+=(--setenv AQ_DRM_DEVICES "$card")
+            break
+        fi
+    done
+fi
+if [[ -n ${XDG_SESSION_ID:-} && -z ${WAYLAND_DISPLAY:-}${DISPLAY:-} ]]; then
+    capsule+=(--setenv LIBSEAT_BACKEND "${LIBSEAT_BACKEND:-logind}")
+fi
+# Keep the distro's service accounts (including pacman's alpm user) and add the seat owner.
+getent passwd "$name" | awk -F: -v OFS=: -v home="$guest_home" '{$6=home; print}' > "$profile_base/passwd.host"
+getent group $(id -G) > "$profile_base/group.host"
+for identity in passwd group; do
+    awk -F: 'NR==FNR {name[$1]=1; id[$3]=1; print; next} !($1 in name) && !($3 in id)' \
+        "$profile_base/$identity.host" "$root/etc/$identity" > "$profile_base/$identity.new"
+    mv -f "$profile_base/$identity.new" "$profile_base/$identity"
+    capsule+=(--ro-bind "$profile_base/$identity" "/etc/$identity")
+done
+for identity in hosts machine-id; do
+    [[ ! -f /etc/$identity ]] || capsule+=(--ro-bind "/etc/$identity" "/etc/$identity")
+done
+if [[ ! -L $root/etc/resolv.conf && -f /etc/resolv.conf ]]; then
+    capsule+=(--ro-bind /etc/resolv.conf /etc/resolv.conf)
+fi
+if [[ -x $ctl ]]; then
+    capsule+=(--ro-bind "$ctl" /mnt/command-host/command-os-session)
+    icon=/usr/share/icons/hicolor/256x256/apps/steam.png
+    [[ ! -r $icon ]] || capsule+=(--ro-bind "$icon" /mnt/command-host/steam.png)
+fi
+# pam_systemd can give an ordinary local login CAP_WAKE_ALARM. Bubblewrap
+# refuses a non-root parent with permitted capabilities, even for --run.
+wrapper=(/usr/bin/setpriv --inh-caps=-all --ambient-caps=-all --
+    "$root/usr/lib/ld-linux-aarch64.so.1" --library-path "$root/usr/lib" "$root/usr/bin/bwrap")
+if [[ ! -s $profile/.local/state/omarchy/current/theme.name ]]; then
+    "${wrapper[@]}" "${capsule[@]}" -- env OMARCHY_SETUP_CONTEXT=iso-chroot /bin/bash /usr/share/omarchy/install/user/theme.sh
+fi
+flock -u 8
+exec 8>&-
+if [[ ${1:-} == --run ]]; then shift; (( $# )) || exit 2; else
+    (( $# == 0 )) || { echo "usage: command-omarchy-session [--run command ...]" >&2; exit 2; }
+    set -- /usr/bin/start-hyprland -- --config /mnt/command-omarchy/omarchy-session.lua
+fi
+exec "${wrapper[@]}" "${capsule[@]}" -- "$@"

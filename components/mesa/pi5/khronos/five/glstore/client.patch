@@ -1,0 +1,307 @@
+--- a/points.cpp	2026-12-21 11:00:48
++++ b/points.cpp	2026-12-21 11:00:48
+@@ -57,93 +57,72 @@
+     TEST(glGetError()==GL_NO_ERROR);
+ }
+ 
+-static void draw(const std::string &ver,const char *shape,int points,bool gs,bool readback,int seed) {
+-    const GLuint p=glCreateProgram();
+-    attach(p,GL_VERTEX_SHADER,ver+R"(
+-        uniform highp int tag;
+-        flat out highp int vs;
+-        void main(){vs=tag;gl_Position=vec4(0,0,0,1);}
+-    )");
+-    attach(p,GL_TESS_CONTROL_SHADER,ver+R"(
+-        layout(vertices=1) out;
+-        flat in highp int vs[];
+-        flat out highp int tc[];
+-        void main(){
+-            tc[gl_InvocationID]=vs[0]+3;
+-            gl_out[gl_InvocationID].gl_Position=gl_in[0].gl_Position;
+-            gl_TessLevelOuter[0]=1.;gl_TessLevelOuter[1]=1.;
+-            gl_TessLevelOuter[2]=1.;gl_TessLevelOuter[3]=1.;
+-            gl_TessLevelInner[0]=1.;gl_TessLevelInner[1]=1.;
++static GLuint program(const std::string &ver,bool gs) {
++    GLuint p=glCreateProgram();
++    const std::string block=R"(
++        layout(std430,binding=0) buffer Sink { highp uint word[]; };
++        uniform highp uint tag;
++    )";
++    attach(p,GL_VERTEX_SHADER,ver+block+R"(
++        flat out highp uint value;
++        void main() {
++            int i=gl_VertexID;
++            gl_Position=vec4(i==1?3.:-1.,i==2?3.:-1.,0.,1.);
++            value=tag;
++            atomicAdd(word[8+i],1u);
++            word[16+i]=tag+uint(i);
+         }
+     )");
+-    attach(p,GL_TESS_EVALUATION_SHADER,ver+"layout("+shape+R"(,equal_spacing,point_mode) in;
+-        flat in highp int tc[];
+-        flat out highp int te;
+-        void main(){te=tc[0]*2;gl_Position=gl_in[0].gl_Position;}
+-    )");
+-    if(gs) attach(p,GL_GEOMETRY_SHADER,ver+R"(
+-        layout(points) in;
+-        layout(triangle_strip,max_vertices=4) out;
+-        flat in highp int te[];
+-        flat out highp int geo;
++    if(gs) attach(p,GL_GEOMETRY_SHADER,ver+block+R"(
++        layout(triangles) in;
++        layout(triangle_strip,max_vertices=3) out;
++        flat in highp uint value[];
++        flat out highp uint nextValue;
+         void main(){
+-            for(int i=0;i<4;++i){
+-                gl_Position=vec4((i<2)?-1.:1.,(i%2==0)?1.:-1.,0.,1.);
+-                geo=te[0]+1;EmitVertex();
++            atomicAdd(word[11],1u);
++            word[19]=tag+3u;
++            for(int i=0;i<3;i++){
++                gl_Position=gl_in[i].gl_Position;
++                nextValue=value[i]+1u;
++                EmitVertex();
+             }
+             EndPrimitive();
+         }
+     )");
+-    attach(p,GL_FRAGMENT_SHADER,ver+(gs?"flat in highp int geo;\n":"flat in highp int te;\n")+
++    attach(p,GL_FRAGMENT_SHADER,ver+(gs?"flat in highp uint nextValue;\n":"flat in highp uint value;\n")+
+         "layout(location=0) out highp uvec4 color;void main(){color=uvec4("+
+-        (gs?"geo":"te")+",33,71,255);}\n");
+-    const char *name=gs?"geo":"te";
+-    glTransformFeedbackVaryings(p,1,&name,GL_INTERLEAVED_ATTRIBS);
++        (gs?"nextValue":"value")+",33,71,255);}\n");
+     glLinkProgram(p);
+-    GLint ok=0;
+-    glGetProgramiv(p,GL_LINK_STATUS,&ok);
+-    if(!ok) {char log[2048]{};glGetProgramInfoLog(p,sizeof log,nullptr,log);std::fprintf(stderr,"%s\n",log);}
+-    TEST(ok);
++    GLint linked=0;
++    glGetProgramiv(p,GL_LINK_STATUS,&linked);
++    TEST(linked);
++    return p;
++}
++
++static void draw(GLuint p,bool gs,bool discard,bool readback) {
++    ++row;
+     glUseProgram(p);
+     GLint loc=glGetUniformLocation(p,"tag");
+     TEST(loc>=0);
+-    glUniform1i(loc,seed);
+-    // Transform feedback expands the strip into two independent triangles.
+-    const int count=gs?points*2:points;
+-    const int words=gs?3*count:count;
+-    const int value=2*(seed+3)+int(gs);
+-    constexpr int guard=16,capacity=24;
+-    std::array<GLint,2*guard+capacity> init{};
+-    init.fill(-7);
+-    TEST(words<=capacity);
+-    GLuint target,query;
+-    glGenBuffers(1,&target);
+-    glBindBuffer(GL_TRANSFORM_FEEDBACK_BUFFER,target);
+-    glBufferData(GL_TRANSFORM_FEEDBACK_BUFFER,sizeof init,init.data(),GL_DYNAMIC_READ);
+-    int range=words;
+-#ifdef SHORT_CONTROL
+-    if(gs && points==2) range=8;
+-#endif
+-    glBindBufferRange(GL_TRANSFORM_FEEDBACK_BUFFER,0,target,guard*4,range*4);
+-    glGenQueries(1,&query);
++    glUniform1ui(loc,row);
++    std::array<GLuint,64> init{};
++    init.fill(0xababababu);
++    for(unsigned i=8;i<12;i++)init[i]=0;
++    GLuint buf=0;
++    glGenBuffers(1,&buf);
++    glBindBuffer(GL_SHADER_STORAGE_BUFFER,buf);
++    glBufferData(GL_SHADER_STORAGE_BUFFER,sizeof init,init.data(),GL_DYNAMIC_READ);
++    glBindBufferBase(GL_SHADER_STORAGE_BUFFER,0,buf);
+     const GLuint clear[]={3,5,7,11};
+-    ++row;
+     checkpoint(0);
+ #ifdef DEVICE
+     if(row==1) {TEST(std::puts("READY")>=0);TEST(!sleep(2));}
+ #endif
+     glClearBufferuiv(GL_COLOR,0,clear);
+-    if(!gs) glEnable(GL_RASTERIZER_DISCARD);
+-    glPatchParameteri(GL_PATCH_VERTICES,1);
+-    TEST(glGetError()==GL_NO_ERROR);
+-    glBeginQuery(GL_TRANSFORM_FEEDBACK_PRIMITIVES_WRITTEN,query);
+-    glBeginTransformFeedback(gs?GL_TRIANGLES:GL_POINTS);
+-    TEST(glGetError()==GL_NO_ERROR);
+-    glDrawArrays(GL_PATCHES,0,1);
+-    TEST(glGetError()==GL_NO_ERROR);
+-    glEndTransformFeedback();
+-    glEndQuery(GL_TRANSFORM_FEEDBACK_PRIMITIVES_WRITTEN);
+-    glDisable(GL_RASTERIZER_DISCARD);
++    if(discard)glEnable(GL_RASTERIZER_DISCARD);
++    glDrawArrays(GL_TRIANGLES,0,3);
++    if(discard)glDisable(GL_RASTERIZER_DISCARD);
++    glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT | GL_SHADER_STORAGE_BARRIER_BIT);
+     glFlush();
+     TEST(glGetError()==GL_NO_ERROR);
+     if(readback) {
+@@ -153,31 +132,35 @@
+         TEST(status==GL_ALREADY_SIGNALED || status==GL_CONDITION_SATISFIED);
+         glDeleteSync(sync);
+         checkpoint(1);
+-        GLuint actual=0;
+-        glGetQueryObjectuiv(query,GL_QUERY_RESULT,&actual);
+-        if(actual!=unsigned(count)) std::fprintf(stderr,"count %u expected %d\n",actual,count);
+-        TEST(actual==unsigned(count));
+-        mix(actual);
+-        const auto *data=static_cast<const GLint *>(glMapBufferRange(
+-            GL_TRANSFORM_FEEDBACK_BUFFER,0,sizeof init,GL_MAP_READ_BIT));
++        const auto *data=static_cast<const GLuint *>(glMapBufferRange(
++            GL_SHADER_STORAGE_BUFFER,0,sizeof init,GL_MAP_READ_BIT));
+         TEST(data);
+-        for(int i=0;i<int(init.size());++i)
+-            TEST(data[i]==(i>=guard && i<guard+words?value:-7));
+-        for(int j=0;j<words;++j) mix(data[guard+j]);
+-        TEST(glUnmapBuffer(GL_TRANSFORM_FEEDBACK_BUFFER));
++        for(unsigned j=0;j<3u+unsigned(gs);j++){
++            init[8+j]=1;
++            init[16+j]=row+j;
++        }
++#ifdef SHORT_CONTROL
++        init[8]=0;
++#endif
++        for(unsigned i=0;i<init.size();++i) {
++            if(data[i]!=init[i])
++                std::fprintf(stderr,"word row=%u index=%u expected=%u actual=%u\n",row,i,init[i],data[i]);
++            TEST(data[i]==init[i]);
++            mix(data[i]);
++        }
++        TEST(glUnmapBuffer(GL_SHADER_STORAGE_BUFFER));
+         std::array<GLuint,32*32*4> pixels{};
+         glReadPixels(0,0,32,32,GL_RGBA_INTEGER,GL_UNSIGNED_INT,pixels.data());
+         checkpoint(2);
+-        const GLuint expect[]={GLuint(value),33,71,255};
+-        for(unsigned i=0;i<pixels.size();++i) TEST(pixels[i]==(gs?expect:clear)[i%4]);
++        const GLuint expect[]={row+unsigned(gs),33,71,255};
++        for(unsigned i=0;i<pixels.size();++i) TEST(pixels[i]==(discard?clear:expect)[i%4]);
+         for(auto x:pixels) mix(x);
+     }
+-    glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER,0,0);
+-    glDeleteBuffers(1,&target);glDeleteQueries(1,&query);
+-    glUseProgram(0);glDeleteProgram(p);
++    glBindBufferBase(GL_SHADER_STORAGE_BUFFER,0,0);
++    glDeleteBuffers(1,&buf);
+     TEST(glGetError()==GL_NO_ERROR);
+     if(readback) TEST(std::printf("DRAW %u hash=%08x\n",row,digest)>0);
+-    else TEST(std::printf("SUBMITTED %u %s gs=%d seed=%d words=%d\n",row,shape,int(gs),seed,words)>0);
++    else TEST(std::printf("SUBMITTED %u gs=%d discard=%d\n",row,int(gs),int(discard))>0);
+ }
+ 
+ int main(int argc,char **argv) {
+@@ -241,9 +224,13 @@
+     glViewport(0,0,32,32);
+     std::string ver=es?"#version 320 es\nprecision highp float;precision highp int;\n":
+         ref?"#version 450 core\n":"#version 460 core\n";
+-    const char *shapes[]={"isolines","triangles","quads"};
+-    for(int i=0;i<121;++i)
+-        draw(ver,shapes[i%3],2+i%3,i%6>=3,readback,5+(i+1)*7);
++    const GLuint programs[]={program(ver,false),program(ver,true)};
++    for(int i=0;i<121;++i) {
++        const bool gs=i%8>=4;
++        draw(programs[gs],gs,i%4==1 || i%4==2,readback);
++    }
++    glUseProgram(0);
++    for(auto p:programs)glDeleteProgram(p);
+     glDeleteVertexArrays(1,&vao);glDeleteRenderbuffers(1,&rb);glDeleteFramebuffers(1,&fbo);
+     TEST(row==121);
+     if(readback){glFinish();checkpoint(3);}
+@@ -252,7 +239,7 @@
+ #endif
+     TEST(eglMakeCurrent(display,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT));
+     TEST(eglDestroyContext(display,c) && eglTerminate(display));
+-    if(readback) TEST(std::printf("POINT_PASS %s %s draws=121 pixels=123904 hash=%08x\n",mode,profile,digest)>0);
++    if(readback) TEST(std::printf("STORE_PASS %s %s draws=121 pixels=123904 hash=%08x\n",mode,profile,digest)>0);
+     else std::puts("COMPILE_ONLY_PASS");
+     TEST(std::fflush(stdout)==0);
+ }
+--- a/point_read.rs	2026-12-21 11:00:48
++++ b/point_read.rs	2026-12-21 11:01:06
+@@ -29,27 +29,28 @@
+     let mut rows = String::new();
+     let mut hash = 0x811c9dc5u32;
+     for n in 1..=121u32 {
+-        let gs = (n - 1) % 6 >= 3;
+-        let points = 2 + (n - 1) % 3;
+-        let value = 16 + n * 14 + u32::from(gs);
+-        let primitives = points * if gs { 2 } else { 1 };
++        let gs = u32::from((n - 1) % 8 >= 4);
++        let discard = matches!(n % 4, 2 | 3);
+         let mut mix = |v: u32| hash = (hash ^ v).wrapping_mul(0x01000193);
+-        mix(primitives);
+-        for _ in 0..primitives * if gs { 3 } else { 1 } {
+-            mix(value);
++        for i in 0..64 {
++            mix(match i {
++                8..=11 => u32::from(i < 11 + gs),
++                16..=19 if i < 19 + gs => n + i - 16,
++                _ => 0xabababab,
++            });
+         }
+         for _ in 0..1024 {
+-            for c in if gs {
+-                [value, 33, 71, 255]
+-            } else {
++            for c in if discard {
+                 [3, 5, 7, 11]
++            } else {
++                [n + gs, 33, 71, 255]
+             } {
+                 mix(c);
+             }
+         }
+         writeln!(rows, "DRAW {n} hash={hash:08x}").unwrap();
+     }
+-    assert_eq!(hash, 0x936cb519);
++    assert_eq!(hash, 0x0ce74f6b);
+     rows
+ }
+ 
+@@ -132,7 +133,7 @@
+         ("reference", None) if err.is_empty() => rest,
+         _ => return None,
+     };
+-    let trailer = format!("POINT_PASS {mode} {api} draws=121 pixels=123904 hash=936cb519\n");
++    let trailer = format!("STORE_PASS {mode} {api} draws=121 pixels=123904 hash=0ce74f6b\n");
+     (body.strip_prefix(rows)? == trailer).then_some(())
+ }
+ 
+@@ -155,12 +156,12 @@
+         Some((id, _, _)) => (id, 364),
+         None => (0, 0),
+     };
+-    println!("POINT_RECEIPT_OK {} {} draws=121 pixels=123904 hash=936cb519 checkpoints={checks} client={id}",a[1],a[2]);
++    println!("STORE_RECEIPT_OK {} {} draws=121 pixels=123904 hash=0ce74f6b checkpoints={checks} client={id}",a[1],a[2]);
+     Some(())
+ }
+ fn main() {
+     if run(&env::args().collect::<Vec<_>>()).is_none() {
+-        eprintln!("POINT_REFUSED expected reference API OUT ERR STATUS or device API OUT ERR STATUS DRM_ID BEGIN_US END_US");
++        eprintln!("STORE_REFUSED expected reference API OUT ERR STATUS or device API OUT ERR STATUS DRM_ID BEGIN_US END_US");
+         std::process::exit(1);
+     }
+ }
+@@ -168,7 +169,7 @@
+ #[test]
+ fn altered_rows() {
+     let rows = draws();
+-    assert!(rows.starts_with("DRAW 1 hash=3090228d\nDRAW 2 hash=54846fc2\n"));
++    assert!(rows.starts_with("DRAW 1 hash=78e21a2b\nDRAW 2 hash=925c90a2\n"));
+     let mut err = String::new();
+     for stamp in 1..=121usize {
+         for (p, name) in ["before", "finished", "readback", "final_finish"]
+@@ -183,7 +184,7 @@
+         }
+     }
+     let obs = Some((7, 1000, 2217));
+-    let out=format!("CONTEXT device gl46 renderer=V3D 7.1.10.2 version=4.6 (Core Profile) Mesa 27.0.0-devel (git-5040b58efe) glsl=4.60\nREADY\n{rows}POINT_PASS device gl46 draws=121 pixels=123904 hash=936cb519\n");
++    let out=format!("CONTEXT device gl46 renderer=V3D 7.1.10.2 version=4.6 (Core Profile) Mesa 27.0.0-devel (git-5040b58efe) glsl=4.60\nREADY\n{rows}STORE_PASS device gl46 draws=121 pixels=123904 hash=0ce74f6b\n");
+     let valid = |o: &str, e: &str| verify("device", "gl46", o, e, "0\n", obs, &rows).is_some();
+     assert!(valid(&out, &err));
+     for row in out.split_inclusive('\n') {

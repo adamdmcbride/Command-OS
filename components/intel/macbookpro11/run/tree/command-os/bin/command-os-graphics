@@ -1,0 +1,16 @@
+#!/bin/bash
+# command-os-graphics [--] COMMAND [ARGS...]: run COMMAND with the MacBook's private Intel graphics
+# stack, /opt/command-os/graphics (Mesa 26.3.2: Crocus GL, HasVK Vulkan), as the graphics test unit
+# does with its EnvironmentFile. The Pi has its own command-os-graphics; this is the Mac's.
+set -euo pipefail
+env_file=${COMMAND_GRAPHICS_ENV:-/opt/command-os/graphics/env.sh}
+[[ ${1:-} != -- ]] || shift
+(($#)) || { echo "usage: command-os-graphics [--] COMMAND [ARGS...]" >&2; exit 64; }
+if [[ -r $env_file ]]; then
+    while IFS= read -r line; do
+        [[ $line =~ ^[A-Za-z_][A-Za-z0-9_]*= ]] && export "${line?}"
+    done <"$env_file"
+else
+    echo "command-os-graphics: $env_file is missing; using the system drivers" >&2
+fi
+exec "$@"

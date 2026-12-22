@@ -1,0 +1,202 @@
+--- a/drivers/net/ethernet/cadence/macb_main.c
++++ b/drivers/net/ethernet/cadence/macb_main.c
+@@ -2685,6 +2685,47 @@
+ 	skb_put_u8(*skb, (fcs >> 24)	& 0xff);
+ 
+ 	return ETH_FCS_LEN;
++}
++
++/* Each extra segment can round up by at most one descriptor. An LSO
++ * header may occupy a separate descriptor, and software FCS linearizes
++ * the skb. Only accept on the bound. Use the exact count near capacity.
++ */
++static bool macb_tx_fits(struct macb *bp, struct sk_buff *skb,
++			 bool add_fcs, bool is_lso, unsigned int hdrlen,
++			 unsigned int tx_len, unsigned int space)
++{
++	unsigned int desc_cnt, nr_frags, frag_size, f;
++
++	if (add_fcs || (!is_lso && !skb_shinfo(skb)->nr_frags))
++		return (u64)space * bp->max_tx_length >=
++		       (add_fcs ? tx_len : skb_headlen(skb));
++
++	if (space >= 8) {
++		unsigned int extra = skb_shinfo(skb)->nr_frags + is_lso;
++
++		if (space > extra && (u64)(space - extra) * bp->max_tx_length >= tx_len)
++			return true;
++	}
++
++	/* Count how many TX buffer descriptors are needed to send this
++	 * socket buffer: skb fragments of jumbo frames may need to be
++	 * split into many buffer descriptors.
++	 */
++	if (is_lso && (skb_headlen(skb) > hdrlen)) {
++		/* extra header descriptor if also payload in first buffer */
++		desc_cnt = DIV_ROUND_UP((skb_headlen(skb) - hdrlen), bp->max_tx_length) + 1;
++		nr_frags = skb_shinfo(skb)->nr_frags;
++	} else {
++		desc_cnt = DIV_ROUND_UP(skb_headlen(skb), bp->max_tx_length);
++		nr_frags = skb_shinfo(skb)->nr_frags;
++	}
++	for (f = 0; f < nr_frags; f++) {
++		frag_size = skb_frag_size(&skb_shinfo(skb)->frags[f]);
++		desc_cnt += DIV_ROUND_UP(frag_size, bp->max_tx_length);
++	}
++
++	return space >= desc_cnt;
+ }
+ 
+ static netdev_tx_t macb_start_xmit(struct sk_buff *skb,
+@@ -2692,7 +2733,7 @@
+ {
+ 	struct macb *bp = netdev_priv(netdev);
+ 	unsigned int q = skb_get_queue_mapping(skb);
+-	unsigned int desc_cnt, nr_frags, frag_size, f;
++	unsigned int space;
+ 	struct macb_queue *queue = &bp->queues[q];
+ 	struct macb_txq *txq = macb_txq(queue);
+ 	netdev_tx_t ret = NETDEV_TX_OK;
+@@ -2733,32 +2774,11 @@
+ 		       skb->data, 16, true);
+ #endif
+ 
+-	/* Count how many TX buffer descriptors are needed to send this
+-	 * socket buffer: skb fragments of jumbo frames may need to be
+-	 * split into many buffer descriptors.
+-	 */
+-	if (add_fcs) {
+-		/* macb_pad_and_fcs() linearizes the skb before adding the FCS. */
+-		desc_cnt = DIV_ROUND_UP(tx_len, bp->max_tx_length);
+-		nr_frags = 0;
+-	} else if (is_lso && (skb_headlen(skb) > hdrlen)) {
+-		/* extra header descriptor if also payload in first buffer */
+-		desc_cnt = DIV_ROUND_UP((skb_headlen(skb) - hdrlen), bp->max_tx_length) + 1;
+-		nr_frags = skb_shinfo(skb)->nr_frags;
+-	} else {
+-		desc_cnt = DIV_ROUND_UP(skb_headlen(skb), bp->max_tx_length);
+-		nr_frags = skb_shinfo(skb)->nr_frags;
+-	}
+-	for (f = 0; f < nr_frags; f++) {
+-		frag_size = skb_frag_size(&skb_shinfo(skb)->frags[f]);
+-		desc_cnt += DIV_ROUND_UP(frag_size, bp->max_tx_length);
+-	}
+-
+ 	spin_lock_irqsave(&queue->tx_ptr_lock, flags);
+ 
+ 	/* This is a hard error, log it. */
+-	if (CIRC_SPACE(txq->head, txq->tail,
+-		       bp->ctx->tx_ring_size) < desc_cnt) {
++	space = CIRC_SPACE(txq->head, txq->tail, bp->ctx->tx_ring_size);
++	if (!macb_tx_fits(bp, skb, add_fcs, is_lso, hdrlen, tx_len, space)) {
+ 		netif_stop_subqueue(netdev, q);
+ 		netdev_dbg(netdev, "txq head = %u, txq tail = %u\n",
+ 			   txq->head, txq->tail);
+--- a/drivers/usb/host/xhci-ring.c
++++ b/drivers/usb/host/xhci-ring.c
+@@ -3569,12 +3569,16 @@
+  *
+  * The last TRB in a TD must have the TD size set to zero.
+  */
+-static u32 xhci_td_remainder(struct xhci_hcd *xhci, int transferred,
+-			      int trb_buff_len, unsigned int td_total_len,
+-			      struct urb *urb, bool more_trbs_coming)
+-{
+-	u32 maxp, total_packet_count;
++struct xhci_bulk_packets {
++	u32 maxp;
++	u32 total;
++};
+ 
++static u32 xhci_td_remainder_cached(struct xhci_hcd *xhci, int transferred,
++				    int trb_buff_len, unsigned int td_total_len,
++				    struct urb *urb, bool more_trbs_coming,
++				    struct xhci_bulk_packets *packets)
++{
+ 	/* MTK xHCI 0.96 contains some features from 1.0 */
+ 	if (xhci->hci_version < 0x100 && !(xhci->quirks & XHCI_MTK_HOST))
+ 		return ((td_total_len - transferred) >> 10);
+@@ -3588,14 +3592,29 @@
+ 	if ((xhci->quirks & XHCI_MTK_HOST) && (xhci->hci_version < 0x100))
+ 		trb_buff_len = 0;
+ 
+-	maxp = xhci_usb_endpoint_maxp(urb->dev, urb->ep);
+-	total_packet_count = DIV_ROUND_UP(td_total_len, maxp);
++	/* Defer packet accounting until the first non-final TRB.
++	 * Alignment can change a chunk but never the transfer length.
++	 */
++	if (!packets->maxp) {
++		packets->maxp = xhci_usb_endpoint_maxp(urb->dev, urb->ep);
++		packets->total = DIV_ROUND_UP(td_total_len, packets->maxp);
++	}
+ 
+ 	/* Queueing functions don't count the current TRB into transferred */
+-	return (total_packet_count - ((transferred + trb_buff_len) / maxp));
++	return packets->total - (transferred + trb_buff_len) / packets->maxp;
+ }
+ 
++static u32 xhci_td_remainder(struct xhci_hcd *xhci, int transferred,
++			      int trb_buff_len, unsigned int td_total_len,
++			      struct urb *urb, bool more_trbs_coming)
++{
++	struct xhci_bulk_packets packets = { 0, 0 };
+ 
++	return xhci_td_remainder_cached(xhci, transferred, trb_buff_len,
++					td_total_len, urb, more_trbs_coming,
++					&packets);
++}
++
+ static int xhci_align_td(struct xhci_hcd *xhci, struct urb *urb, u32 enqd_len,
+ 			 u32 *trb_buff_len, struct xhci_segment *seg, u32 max_pkt)
+ {
+@@ -3671,6 +3690,7 @@
+ 	struct urb_priv *urb_priv;
+ 	struct xhci_td *td;
+ 	struct xhci_generic_trb *start_trb;
++	struct xhci_bulk_packets packets = { 0, 0 };
+ 	struct scatterlist *sg = NULL;
+ 	bool more_trbs_coming = true;
+ 	bool need_zero_pkt = false;
+@@ -3775,8 +3795,9 @@
+ 			field |= TRB_ISP;
+ 
+ 		/* Set the TRB length, TD size, and interrupter fields. */
+-		remainder = xhci_td_remainder(xhci, enqd_len, trb_buff_len,
+-					      full_len, urb, more_trbs_coming);
++		remainder = xhci_td_remainder_cached(xhci, enqd_len, trb_buff_len,
++						     full_len, urb, more_trbs_coming,
++						     &packets);
+ 
+ 		length_field = TRB_LEN(trb_buff_len) |
+ 			TRB_TD_SIZE(remainder) |
+--- a/mm/zsmalloc.c
++++ b/mm/zsmalloc.c
+@@ -692,23 +692,13 @@
+  */
+ static int get_fullness_group(struct size_class *class, struct zspage *zspage)
+ {
+-	int inuse, objs_per_zspage, ratio;
+-
+-	inuse = get_zspage_inuse(zspage);
+-	objs_per_zspage = class->objs_per_zspage;
+-
+-	if (inuse == 0)
+-		return ZS_INUSE_RATIO_0;
+-	if (inuse == objs_per_zspage)
+-		return ZS_INUSE_RATIO_100;
++	unsigned int inuse = get_zspage_inuse(zspage);
+ 
+-	ratio = 100 * inuse / objs_per_zspage;
+-	/*
+-	 * Take integer division into consideration: a page with one inuse
+-	 * object out of 127 possible, will end up having 0 usage ratio,
+-	 * which is wrong as it belongs in ZS_INUSE_RATIO_10 fullness group.
++	/* floor(floor(100*i/n)/10) = floor(10*i/n) for n > 0.
++	 * Zero stays empty and a full page maps to group 11.
+ 	 */
+-	return ratio / 10 + 1;
++	BUILD_BUG_ON(ZS_INUSE_RATIO_0 != 0 || ZS_INUSE_RATIO_100 != 11);
++	return 10U * inuse / class->objs_per_zspage + (inuse != 0);
+ }
+ 
+ /*

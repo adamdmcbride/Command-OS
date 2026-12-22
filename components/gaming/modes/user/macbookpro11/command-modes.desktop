@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Command Modes
+Comment=Choose Desktop, Work or Play
+Exec=/home/deck/.local/share/command-modes/current/command-modes
+TryExec=/home/deck/.local/share/command-modes/current/command-modes
+Icon=preferences-desktop
+Categories=System;
+OnlyShowIn=KDE;
+Terminal=false
+StartupNotify=false
+DBusActivatable=false

@@ -1,0 +1,243 @@
+diff --git a/src/intel/vulkan_hasvk/anv_command_nir.cpp b/src/intel/vulkan_hasvk/anv_command_nir.cpp
+index 49b2872..4375d51 100644
+--- a/src/intel/vulkan_hasvk/anv_command_nir.cpp
++++ b/src/intel/vulkan_hasvk/anv_command_nir.cpp
+@@ -356,3 +356,4 @@ anv_command_narrow_push(nir_builder *b, nir_intrinsic_instr *op,
+    }
+    return nir_vec(b, items, op->def.num_components);
+ }
++#include "anv_hsw_grid_nir.hpp"
+diff --git a/src/intel/vulkan_hasvk/anv_device.c b/src/intel/vulkan_hasvk/anv_device.c
+index a6fc44e..3ec1713 100644
+--- a/src/intel/vulkan_hasvk/anv_device.c
++++ b/src/intel/vulkan_hasvk/anv_device.c
+@@ -1972,6 +1972,9 @@ anv_physical_device_init_uuids(struct anv_physical_device *device)
+          _mesa_blake3_update(&blake3_ctx, &single_surface, sizeof(single_surface));
+       }
+       const unsigned region_bits = anv_hsw_region_bits();
++      const long lanes = anv_hsw_grid_lanes();
++      if (lanes)
++         _mesa_blake3_update(&blake3_ctx, &lanes, sizeof(lanes));
+       if (region_bits)
+          _mesa_blake3_update(&blake3_ctx, &region_bits, sizeof(region_bits));
+    }
+diff --git a/src/intel/vulkan_hasvk/anv_hsw_grid_nir.hpp b/src/intel/vulkan_hasvk/anv_hsw_grid_nir.hpp
+new file mode 100644
+index 0000000..a91bfac
+--- /dev/null
++++ b/src/intel/vulkan_hasvk/anv_hsw_grid_nir.hpp
+@@ -0,0 +1,174 @@
++// SPDX-License-Identifier: MIT
++#pragma once
++// Private cooperative grid mode. The caller supplies two disjoint windows,
++// no cross-iteration state and one X grid. This is not general GPU paging.
++extern "C" long
++anv_hsw_grid_lanes(void)
++{
++   static const long lanes = debug_get_num_option("HASVK_HSW_GRID_LANES", 0);
++   return lanes;
++}
++
++namespace hsw {
++struct GridBinding {
++   nir_intrinsic_instr *resource{}, *load{};
++   nir_deref_instr *root{};
++   nir_def *index{};
++
++   bool match(nir_deref_instr *d) {
++      if (resource || d->deref_type != nir_deref_type_array)
++         return false;
++      auto *field = nir_deref_instr_parent(d);
++      if (!field || field->deref_type != nir_deref_type_struct ||
++          field->strct.index || !glsl_type_is_unsized_array(field->type))
++         return false;
++      root = nir_deref_instr_parent(field);
++      if (!root || root->deref_type != nir_deref_type_cast ||
++          glsl_get_struct_field_offset(root->type, 0) != 0)
++         return false;
++      load = nir_src_as_intrinsic(root->parent);
++      if (!load || load->intrinsic != nir_intrinsic_load_vulkan_descriptor)
++         return false;
++      resource = nir_src_as_intrinsic(load->src[0]);
++      index = d->arr.index.ssa;
++      return resource && resource->intrinsic == nir_intrinsic_vulkan_resource_index &&
++             nir_intrinsic_desc_type(resource) == nir_descriptor_type_storage_buffer &&
++             anv_hsw_region_stride(d, resource) && index->bit_size == 32;
++   }
++
++   // Recreate the descriptor in the loop header. The original access is
++   // inside the body and cannot dominate the loop exit test.
++   nir_def *length(nir_builder *b) const {
++      auto clone = [b](nir_intrinsic_instr *op, nir_def *src) {
++         auto *copy = nir_instr_as_intrinsic(nir_instr_clone(b->shader, &op->instr));
++         copy->src[0] = nir_src_for_ssa(src);
++         nir_builder_instr_insert(b, &copy->instr);
++         return &copy->def;
++      };
++      auto *desc = clone(load, clone(resource, nir_imm_int(b, 0)));
++      auto *cast = nir_build_deref_cast(b, desc, nir_var_mem_ssbo, root->type, 0);
++      auto *field = nir_build_deref_struct(b, cast, 0);
++      return nir_deref_buffer_array_length(b, 32, &field->def);
++   }
++};
++
++static bool
++grid_step(nir_def *index, unsigned lanes)
++{
++   auto *phi = nir_def_as_phi_or_null(index);
++   if (!phi)
++      return false;
++   unsigned starts = 0, steps = 0;
++   nir_foreach_phi_src(edge, phi) {
++      auto *alu = nir_src_as_alu(edge->src);
++      if (!alu)
++         return false;
++      if (alu->op == nir_op_iadd && alu->src[0].src.ssa == index &&
++          nir_src_is_const(alu->src[1].src) && nir_src_as_uint(alu->src[1].src) == lanes) {
++         ++steps;
++      } else if (alu->op == nir_op_mov && alu->src[0].swizzle[0] == 0) {
++         auto *op = nir_src_as_intrinsic(alu->src[0].src);
++         if (!op || op->intrinsic != nir_intrinsic_load_deref)
++            return false;
++         auto *v = nir_deref_instr_get_variable(nir_src_as_deref(op->src[0]));
++         if (!v || v->data.mode != nir_var_system_value ||
++             v->data.location != SYSTEM_VALUE_GLOBAL_INVOCATION_ID)
++            return false;
++         ++starts;
++      } else {
++         return false;
++      }
++   }
++   return starts == 1 && steps == 1;
++}
++
++static bool
++lower_grid(nir_shader *s, long lanes)
++{
++   if (lanes <= 0 || uint64_t(lanes) > UINT32_MAX || s->info.num_ssbos != 2 ||
++       !s->info.workgroup_size[0] || lanes % s->info.workgroup_size[0] ||
++       s->info.workgroup_size[1] != 1 || s->info.workgroup_size[2] != 1)
++      return false;
++   nir_lower_vars_to_ssa(s);
++   nir_opt_copy_prop(s);
++   nir_opt_dce(s);
++   auto *impl = nir_shader_get_entrypoint(s);
++   nir_alu_instr *guard = nullptr;
++   GridBinding input, output;
++   nir_foreach_block(block, impl) {
++      nir_foreach_instr(i, block) {
++         if (i->type == nir_instr_type_alu) {
++            auto *a = nir_instr_as_alu(i);
++            if (a->op != nir_op_ult)
++               continue;
++            auto *branch = nir_block_get_following_if(block);
++            if (guard || !branch || branch->condition.ssa != &a->def ||
++                !nir_block_ends_in_break(nir_if_first_else_block(branch)) ||
++                !nir_src_is_const(a->src[1].src) || a->src[1].src.ssa->bit_size != 32 ||
++                nir_src_as_uint(a->src[1].src) > UINT32_MAX - unsigned(lanes))
++               return false;
++            guard = a;
++         } else if (i->type == nir_instr_type_intrinsic) {
++            auto *op = nir_instr_as_intrinsic(i);
++            switch (op->intrinsic) {
++            case nir_intrinsic_load_deref:
++            case nir_intrinsic_store_deref: {
++               auto *d = nir_src_as_deref(op->src[0]);
++               if (!d) return false;
++               const bool read = op->intrinsic == nir_intrinsic_load_deref;
++               if (nir_deref_mode_is(d, nir_var_mem_ssbo)) {
++                  if (!(read ? input : output).match(d))
++                     return false;
++               } else if (!read || !nir_deref_mode_is(d, nir_var_system_value)) {
++                  return false;
++               }
++               break;
++            }
++            case nir_intrinsic_vulkan_resource_index:
++            case nir_intrinsic_load_vulkan_descriptor:
++            case nir_intrinsic_rq_initialize:
++            case nir_intrinsic_rq_load:
++            case nir_intrinsic_rq_proceed:
++               break;
++            default: return false;
++            }
++         } else if (i->type == nir_instr_type_tex) {
++            return false;
++         }
++      }
++   }
++   if (!guard || !input.index || input.index != output.index ||
++       input.index != guard->src[0].src.ssa || !grid_step(input.index, lanes))
++      return false;
++   unsigned uses = 0;
++   nir_foreach_use_including_if(src, input.index) ++uses;
++   if (uses != 4) return false;
++
++   nir_builder b = nir_builder_create(impl);
++   b.cursor = nir_before_instr(&guard->instr);
++   auto *limit = nir_umin(&b, input.length(&b), output.length(&b));
++   auto *end = nir_umin(&b, guard->src[1].src.ssa, limit);
++   nir_src_rewrite(&guard->src[1].src, end);
++   nir_progress(true, impl, nir_metadata_control_flow);
++   return true;
++}
++} // namespace hsw
++
++extern "C" bool
++anv_hsw_grid_lower(nir_shader *shader)
++{
++   // Meta pipelines for acceleration structure and micromap construction
++   // share this entry point. Leave them and ordinary compute alone.
++   nir_foreach_block(block, nir_shader_get_entrypoint(shader)) {
++      nir_foreach_instr(i, block) {
++         if (i->type != nir_instr_type_intrinsic ||
++             nir_instr_as_intrinsic(i)->intrinsic != nir_intrinsic_rq_initialize)
++            continue;
++         if (!hsw::lower_grid(shader, anv_hsw_grid_lanes()))
++            return false;
++         fprintf(stderr, "HasVK grid: bounded by both runtime arrays\n");
++         return true;
++      }
++   }
++   return true;
++}
+diff --git a/src/intel/vulkan_hasvk/anv_hsw_va.h b/src/intel/vulkan_hasvk/anv_hsw_va.h
+index a296a4e..554dfbc 100644
+--- a/src/intel/vulkan_hasvk/anv_hsw_va.h
++++ b/src/intel/vulkan_hasvk/anv_hsw_va.h
+@@ -6,6 +6,7 @@ extern "C" {
+ #endif
+ uint64_t anv_hsw_va_base(void);
+ long anv_hsw_va_budget_mib(void);
++long anv_hsw_grid_lanes(void);
+ int anv_hsw_va_single_surface(void);
+ #ifdef __cplusplus
+ }
+diff --git a/src/intel/vulkan_hasvk/anv_pipeline.c b/src/intel/vulkan_hasvk/anv_pipeline.c
+index 4d26435..5e605ec 100644
+--- a/src/intel/vulkan_hasvk/anv_pipeline.c
++++ b/src/intel/vulkan_hasvk/anv_pipeline.c
+@@ -51,6 +51,8 @@
+ #include "vk_util.h"
+ 
+ #include "anv_command_pipeline_binary.h"
++#include "anv_hsw_va.h"
++extern bool anv_hsw_grid_lower(nir_shader *nir);
+ 
+ /* Eventually, this will become part of anv_CreateShader.  Unfortunately,
+  * we can't do that yet because we don't have the ability to copy nir.
+@@ -94,6 +96,14 @@ anv_shader_stage_to_nir(struct anv_device *device,
+    if (result != VK_SUCCESS)
+       return NULL;
+ 
++   if (stage == MESA_SHADER_COMPUTE && anv_hsw_grid_lanes()) {
++      if (pdevice->info.verx10 != 75 || !anv_hsw_grid_lower(nir)) {
++         fprintf(stderr, "HasVK grid: unsupported kernel\n");
++         ralloc_free(nir);
++         return NULL;
++      }
++   }
++
+    /* Command HasVK: cooperative matrices become vectors and subgroup
+     * operations, one matrix row per lane of a 16-wide subgroup.
+     */

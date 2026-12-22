@@ -1,0 +1,57 @@
+--- a/src/broadcom/vulkan/v3dv_pipeline.c	2026-12-21 10:39:58
++++ b/src/broadcom/vulkan/v3dv_pipeline.c	2026-12-21 10:40:27
+@@ -2340,8 +2340,21 @@
+     * way to debug out the shaderdb stats, that you can already get using
+     * V3D_DEBUG=shaderdb. Perhaps it would make sense to revisit the v3d
+     * compiler to remove that callback.
+     */
++}
++
++/* A dynamic pipeline can be used with both discard values. Only the
++ * binning invocation is guaranteed to run in both cases. Keep this
++ * key distinct from static discard, which can omit raster state.
++ */
++static uint8_t
++discard_variant(const struct v3dv_pipeline *pipeline)
++{
++   if (!pipeline->rasterization_enabled)
++      return 1;
++   return BITSET_TEST(pipeline->dynamic_graphics_state.set,
++                      MESA_VK_DYNAMIC_RS_RASTERIZER_DISCARD_ENABLE) ? 0 : 2;
+ }
+ 
+ static void
+ pipeline_populate_v3d_key(struct v3d_key *key,
+@@ -2405,17 +2418,14 @@
+    key->robust_storage_access =
+       p_stage->robustness.storage_buffers == robust_buffer_enabled;
+    key->robust_image_access =
+       p_stage->robustness.images == robust_image_enabled;
+-   /* Dynamic discard can still rasterize. Only static discard selects
+-    * binning as the sole owner of independent VS and GS writes.
+-    */
+    key->binning_owns_stores =
+-      !p_stage->pipeline->rasterization_enabled &&
+       (p_stage->stage == BROADCOM_SHADER_VERTEX ||
+        p_stage->stage == BROADCOM_SHADER_VERTEX_BIN ||
+        p_stage->stage == BROADCOM_SHADER_GEOMETRY ||
+-       p_stage->stage == BROADCOM_SHADER_GEOMETRY_BIN);
++       p_stage->stage == BROADCOM_SHADER_GEOMETRY_BIN) &&
++      discard_variant(p_stage->pipeline) != 0;
+    key->texel_buffer_offset = true;
+    key->sampler_reduction = p_stage->pipeline->device->devinfo.ver >= 71 &&
+       p_stage->pipeline->device->vk.enabled_features.samplerFilterMinmax;
+    key->pipeline_stats =
+@@ -3153,10 +3163,10 @@
+       _mesa_blake3_update(&ctx, p_stage->shader_blake3, sizeof(p_stage->shader_blake3));
+    }
+ 
+    /* Also separate cached variants and VK_KHR_pipeline_binary keys. */
+-   const uint8_t binning_owns_stores = !pipeline->rasterization_enabled;
+-   _mesa_blake3_update(&ctx, &binning_owns_stores, sizeof(binning_owns_stores));
++   const uint8_t discard = discard_variant(pipeline);
++   _mesa_blake3_update(&ctx, &discard, sizeof(discard));
+    _mesa_blake3_update(&ctx, key, sizeof(struct v3dv_pipeline_key));
+ 
+    _mesa_blake3_final(&ctx, blake3_out);
+ }

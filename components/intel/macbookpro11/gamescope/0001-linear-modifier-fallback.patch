@@ -1,0 +1,37 @@
+diff --git a/src/rendervulkan.cpp b/src/rendervulkan.cpp
+index 21caea9..516e6c5 100644
+--- a/src/rendervulkan.cpp
++++ b/src/rendervulkan.cpp
+@@ -2237,12 +2237,18 @@ bool CVulkanTexture::BInit( uint32_t width, uint32_t height, uint32_t depth, uin
+ 		{
+ 			std::span<const uint64_t> modifiers = GetBackend()->GetSupportedModifiers( drmFormat );
+-			assert( !modifiers.empty() );
+ 			possibleModifiers = modifiers.data();
+ 			numPossibleModifiers = modifiers.size();
+ 		}
+ 
+-		for ( size_t i = 0; i < numPossibleModifiers; i++ )
++		// A backend can offer no modifiers, or only non-exportable ones.
++		// Try linear once as a last resort, through the same Vulkan checks.
++		bool triedLinear = false;
++		for ( size_t i = 0; i <= numPossibleModifiers; i++ )
+ 		{
+-			uint64_t modifier = possibleModifiers[i];
++			const bool fallback = i == numPossibleModifiers;
++			if ( fallback && ( triedLinear || !modifiers.empty() ) )
++				break;
++			uint64_t modifier = fallback ? linear : possibleModifiers[i];
++			triedLinear |= modifier == linear;
+ 
+ 			VkExternalImageFormatProperties externalFormatProps = {
+@@ -2263,5 +2269,9 @@ bool CVulkanTexture::BInit( uint32_t width, uint32_t height, uint32_t depth, uin
+ 		}
+ 
+-		assert( modifiers.size() > 0 );
++		if ( modifiers.empty() )
++		{
++			vk_log.errorf( "no exportable scanout modifier for format 0x%x", drmFormat );
++			return false;
++		}
+ 
+ 		modifierListInfo = {

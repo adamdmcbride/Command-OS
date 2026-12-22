@@ -1,0 +1,14 @@
+996b0ab37d0755b672f9805b973f27d9d67188b66d74486c9979befab768ae0b  components/intel/mesa/vulkan/final/hasvk-v49-rt-64bit.patch
+e64dd7327caf2b366257742135bb19c7b0068b16eb974504027d30fd8473e559  components/intel/mesa/vulkan/final/post/hasvk-v50-pending.patch
+c33c881435b543a403dd885990726a4f30a0b936f3b2fa0d58307fceb3187ebb  components/intel/mesa/shared/elk-gfx7-far-loop-pads.patch
+e14042f3ee60e5ca3aef79df5b1952d9f236ac10b651be34cec84c70cc27059e  components/intel/mesa/vulkan/final/post/hasvk-v51-dispatcher-short-jumps.patch
+b82d16cccc188bc176742b80d3d6c76d638b95d54156d4747f42b4be31e2f316  components/intel/mesa/shared/elk-nir-lower-fp16-gfx7.patch
+36b7769d394f159f1affee24bdacc71c4b31bbd6db377de98f2ae71a5085649c  components/intel/mesa/vulkan/final/post/hasvk-use-shared-elk-fp16.patch
+682995b86f20e2c3f04e267bd78e3f675c357032ae08fca3960b8baaeba88d12  components/intel/mesa/shared/elk-hsw-global-byte-header-mask.patch
+930604419445ad2df84d9f468426361ada0c214cc009201956a6605041f7b490  components/mesa/shared-nir/nir-32bit-generic-address-format.patch
+bfde833dd552e9b6ef4f0baeb64f95f1f3af3f86ba38cc6858b29ae2121176e1  components/intel/mesa/gl/patches/0016-rusticl-crocus-generic-address-space.patch
+018cc0d73da3d836ac9ae3fb3257c974a17beca86542ba1b9d729ab008716655  components/intel/mesa/gl/patches/0017-crocus-amd-gpu-shader-half-float.patch
+1eadbbd896f578b7da29a80d948d1803f3bfa6f752a081900c4bac83ffd810a7  components/mesa/shared/mesa-core-max-samplers-64.patch
+f829c00561f830f2eee409a5ed4f64a09588c784d931d097120ebaa69996e299  components/intel/mesa/shared/elk-crocus-samplers-64.patch
+a0eb4987abe27843c7522bec8a084443f5efa58b3c47642e4455e6e4f20a56c5  components/intel/mesa/shared/elk-vec4-integer-functions2.patch
+a9e34a1e27cebdf5fd1c5179a6e774af58943c0d518a56423d4ddfa90983f092  components/intel/mesa/gl/patches/0018-crocus-latc-intfn2-string-marker.patch

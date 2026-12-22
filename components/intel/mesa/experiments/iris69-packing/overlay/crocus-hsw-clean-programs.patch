@@ -1,0 +1,93 @@
+diff --git a/src/gallium/drivers/crocus/crocus_context.h b/src/gallium/drivers/crocus/crocus_context.h
+index 78bc4f6..3b909cc 100644
+--- a/src/gallium/drivers/crocus/crocus_context.h
++++ b/src/gallium/drivers/crocus/crocus_context.h
+@@ -828,6 +828,7 @@ void crocus_init_program_functions(struct pipe_context *ctx);
+ void crocus_init_resource_functions(struct pipe_context *ctx);
+ void crocus_init_perfquery_functions(struct pipe_context *ctx);
+ bool crocus_update_compiled_shaders(struct crocus_context *ice);
++bool crocus_hsw_programs_clean(const struct crocus_context *ice);
+ void crocus_update_compiled_compute_shader(struct crocus_context *ice);
+ void crocus_fill_cs_push_const_buffer(struct elk_cs_prog_data *cs_prog_data,
+                                       unsigned threads, uint32_t *dst);
+diff --git a/src/gallium/drivers/crocus/crocus_hsw_programs.cpp b/src/gallium/drivers/crocus/crocus_hsw_programs.cpp
+new file mode 100644
+index 0000000..b06e1ea
+--- /dev/null
++++ b/src/gallium/drivers/crocus/crocus_hsw_programs.cpp
+@@ -0,0 +1,24 @@
++// SPDX-License-Identifier: MIT
++#include "crocus_context.h"
++
++// Restrict the early return to the VS-only geometry path. Even a clean
++// shader can need a stream-output stride update or a pull-constant upload.
++// Preserve every pending render-stage bit and all transform feedback.
++extern "C" bool
++crocus_hsw_programs_clean(const crocus_context *ice)
++{
++   if ((ice->state.stage_dirty & CROCUS_ALL_STAGE_DIRTY_FOR_RENDER) ||
++       ice->state.streamout_active ||
++       ice->shaders.uncompiled[MESA_SHADER_GEOMETRY] ||
++       ice->shaders.uncompiled[MESA_SHADER_TESS_EVAL])
++      return false;
++
++   const auto *vs = ice->shaders.prog[MESA_SHADER_VERTEX];
++   if (!vs || !vs->prog_data || ice->state.streamout != vs->streamout)
++      return false;
++
++   // update_last_vue_map compares slots and layout. Identity is sufficient
++   // here because the compiled program is immutable in the context cache.
++   const auto *vue = reinterpret_cast<const struct elk_vue_prog_data *>(vs->prog_data);
++   return ice->shaders.last_vue_map == &vue->vue_map;
++}
+diff --git a/src/gallium/drivers/crocus/crocus_program.c b/src/gallium/drivers/crocus/crocus_program.c
+index a84a62d..2a7f7de 100644
+--- a/src/gallium/drivers/crocus/crocus_program.c
++++ b/src/gallium/drivers/crocus/crocus_program.c
+@@ -2405,6 +2405,9 @@ crocus_update_compiled_shaders(struct crocus_context *ice)
+    struct crocus_screen *screen = (void *) ice->ctx.screen;
+    const uint64_t stage_dirty = ice->state.stage_dirty;
+ 
++   if (screen->hsw_skip_clean_programs && crocus_hsw_programs_clean(ice))
++      return true;
++
+    struct elk_vue_prog_data *old_prog_datas[4];
+    if (!(ice->state.dirty & CROCUS_DIRTY_GEN6_URB)) {
+       for (int i = MESA_SHADER_VERTEX; i <= MESA_SHADER_GEOMETRY; i++)
+diff --git a/src/gallium/drivers/crocus/crocus_screen.c b/src/gallium/drivers/crocus/crocus_screen.c
+index 6c84cc8..d19f1c0 100644
+--- a/src/gallium/drivers/crocus/crocus_screen.c
++++ b/src/gallium/drivers/crocus/crocus_screen.c
+@@ -669,6 +669,8 @@ crocus_screen_create(int fd, const struct pipe_screen_config *config)
+    if (!intel_get_device_info_from_fd(fd, &screen->devinfo, 4, 8))
+       return NULL;
+    screen->pci_id = screen->devinfo.pci_device_id;
++   screen->hsw_skip_clean_programs = screen->devinfo.platform == INTEL_PLATFORM_HSW &&
++      debug_get_bool_option("CROCUS_HSW_SKIP_CLEAN_PROGRAMS", false);
+ 
+    if (screen->devinfo.ver > 8)
+       return NULL;
+diff --git a/src/gallium/drivers/crocus/crocus_screen.h b/src/gallium/drivers/crocus/crocus_screen.h
+index b2da145..9f2ebaa 100644
+--- a/src/gallium/drivers/crocus/crocus_screen.h
++++ b/src/gallium/drivers/crocus/crocus_screen.h
+@@ -184,6 +184,7 @@ struct crocus_screen {
+ 
+    /** PCI ID for our GPU device */
+    int pci_id;
++   bool hsw_skip_clean_programs;
+ 
+    struct crocus_vtable vtbl;
+ 
+diff --git a/src/gallium/drivers/crocus/meson.build b/src/gallium/drivers/crocus/meson.build
+index f285015..939bd8b 100644
+--- a/src/gallium/drivers/crocus/meson.build
++++ b/src/gallium/drivers/crocus/meson.build
+@@ -32,6 +32,7 @@ files_libcrocus = files(
+   'crocus_pipe.h',
+   'crocus_pipe_control.c',
+   'crocus_program.c',
++  'crocus_hsw_programs.cpp',
+   'crocus_program_cache.c',
+   'crocus_resolve.c',
+   'crocus_resource.c',

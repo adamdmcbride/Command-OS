@@ -1,0 +1,17 @@
+#!/bin/bash
+# Prefer the user's actual Steam tool when present. The public fallback needs no account.
+set -eu
+base=${COMMAND_OS_FEX_PREFIX:-/opt/command-os/fex}
+steam=${HOME:?}/.steam/steam/steamapps/common/FEX-Emu
+if [[ ${0##*/} == FEXBash ]]; then
+    [[ ! -x $steam/fex-compat-tool || ! -x /usr/bin/FEXBash || ! -x $HOME/.steam/steam/steamapps/common/SteamLinuxRuntime_4/run ]] || exec /usr/bin/FEXBash "$@"
+    set -- /bin/bash "$@"
+fi
+for binary in "$steam/usr/bin/FEX" "$steam/usr/bin/FEXInterpreter"; do
+    if [[ -x $binary ]]; then exec "$binary" "$@"; fi
+done
+export FEX_ROOTFS=${FEX_ROOTFS:-/usr/share/guestos/fex-mesa}
+if [[ ! -d $FEX_ROOTFS || ! -x $base/bin/FEX ]]; then
+    echo 'The public FEX runtime or its x86 guest root is missing.' >&2; exit 1
+fi
+exec "$base/bin/FEX" "$@"

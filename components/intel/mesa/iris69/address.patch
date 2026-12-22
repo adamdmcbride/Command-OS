@@ -1,0 +1,699 @@
+diff --git a/src/compiler/spirv/spirv_to_nir.c b/src/compiler/spirv/spirv_to_nir.c
+index a8400c9..beb708f 100644
+--- a/src/compiler/spirv/spirv_to_nir.c
++++ b/src/compiler/spirv/spirv_to_nir.c
+@@ -149,6 +149,7 @@ static const struct spirv_capabilities implemented_capabilities = {
+    /* EXT and KHR share capability 5381. The two-state flag travels
+     * through the ordinary ray flags to the driver traversal. */
+    .RayTracingOpacityMicromapKHR = true,
++   .RayTracingOpacityMicromapExecutionModeKHR = true,
+    .RayTracingPositionFetchKHR = true,
+    .RayTraversalPrimitiveCullingKHR = true,
+    .ReplicatedCompositesEXT = true,
+@@ -5552,6 +5553,7 @@ vtn_handle_execution_mode(struct vtn_builder *b, struct vtn_value *entry_point,
+       b->shader->info.maximally_reconverges = true;
+       break;
+ 
++   case SpvExecutionModeOpacityMicromapIdKHR:
+    case SpvExecutionModeLocalSizeId:
+    case SpvExecutionModeLocalSizeHintId:
+    case SpvExecutionModeSubgroupsPerWorkgroupId:
+@@ -5648,6 +5650,13 @@ vtn_handle_execution_mode_id(struct vtn_builder *b, struct vtn_value *entry_poin
+    vtn_assert(b->entry_point == entry_point);
+ 
+    switch (mode->exec_mode) {
++   case SpvExecutionModeOpacityMicromapIdKHR:
++      /* HasVK always checks the leaf tag. True enables mapped leaves,
++       * while a false operand requires no behavior for mapped leaves.
++       * No change to traversal is needed for ordinary triangles. */
++      (void)vtn_value(b, mode->operands[0], vtn_value_type_constant);
++      break;
++
+    case SpvExecutionModeLocalSizeId:
+       if (mesa_shader_stage_uses_workgroup(b->shader->info.stage)) {
+          b->shader->info.workgroup_size_variable = false;
+diff --git a/src/intel/vulkan_hasvk/anv_cmd_buffer.c b/src/intel/vulkan_hasvk/anv_cmd_buffer.c
+index 7d0bc91..a55e9fa 100644
+--- a/src/intel/vulkan_hasvk/anv_cmd_buffer.c
++++ b/src/intel/vulkan_hasvk/anv_cmd_buffer.c
+@@ -1455,3 +1455,10 @@ anv_hsw_unmap_as(struct vk_device *vk, struct hsw_as_mapping *map)
+    struct anv_device *dev = container_of(vk, struct anv_device, vk);
+    anv_device_unmap_bo(dev, dev->command_arena, map->base, map->length);
+ }
++
++struct vk_buffer *
++anv_hsw_arena_view(struct vk_device *device)
++{
++   struct anv_device *dev = (struct anv_device *)device;
++   return dev->command_view ? &dev->command_view->vk : NULL;
++}
+diff --git a/src/intel/vulkan_hasvk/anv_command_copy_indirect.cpp b/src/intel/vulkan_hasvk/anv_command_copy_indirect.cpp
+index 25242c9..a47b1c9 100644
+--- a/src/intel/vulkan_hasvk/anv_command_copy_indirect.cpp
++++ b/src/intel/vulkan_hasvk/anv_command_copy_indirect.cpp
+@@ -31,6 +31,7 @@
+ #include "vk_alloc.h"
+ #include "vk_command_buffer.h"
+ #include "vk_device.h"
++#include "vk_physical_device.h"
+ #include "vk_internal_exts.h"
+ #include "vk_meta.h"
+ #include "vk_image.h"
+@@ -466,7 +467,23 @@ anv_CmdCopyMemoryToImageIndirectKHR(VkCommandBuffer commandBuffer,
+    mai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    mai.pNext = &flags;
+    mai.allocationSize = req.size;
+-   mai.memoryTypeIndex = ffs(req.memoryTypeBits) - 1; /* every type is host-visible (LLC) */
++   /* The first compatible type may be device-local only, even with a
++    * shared LLC. The CPU populates descriptors before submission. */
++   VkPhysicalDeviceMemoryProperties props;
++   device->physical->dispatch_table.GetPhysicalDeviceMemoryProperties(
++      vk_physical_device_to_handle(device->physical), &props);
++   const VkMemoryPropertyFlags required =
++      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
++   uint32_t candidates = req.memoryTypeBits;
++   for (uint32_t i = 0; i < props.memoryTypeCount; ++i) {
++      if ((props.memoryTypes[i].propertyFlags & required) != required)
++         candidates &= ~(1u << i);
++   }
++   if (!candidates) {
++      vk_command_buffer_set_error(cmd, VK_ERROR_OUT_OF_DEVICE_MEMORY);
++      return;
++   }
++   mai.memoryTypeIndex = ffs(candidates) - 1;
+    VkDeviceMemory mem;
+    r = d.AllocateMemory(dev, &mai, NULL, &mem);
+    if (r != VK_SUCCESS) {
+diff --git a/src/intel/vulkan_hasvk/anv_device.c b/src/intel/vulkan_hasvk/anv_device.c
+index 8eafcc1..78532c3 100644
+--- a/src/intel/vulkan_hasvk/anv_device.c
++++ b/src/intel/vulkan_hasvk/anv_device.c
+@@ -241,6 +241,9 @@ get_device_extensions(const struct anv_physical_device *device,
+       /* Command HasVK: opt-in (HASVK_RT_PIPELINE=1) until it passes on the Iris */
+       .KHR_ray_tracing_pipeline              = hsw_rt_pipeline,
+       .EXT_opacity_micromap = hsw_rt_pipeline && debug_get_bool_option("HASVK_OPACITY_MAPS", false),
++      .KHR_device_address_commands = hsw_rt_pipeline && debug_get_bool_option("HASVK_ADDRESS_COMMANDS", false),
++      .KHR_opacity_micromap = hsw_rt_pipeline && debug_get_bool_option("HASVK_ADDRESS_COMMANDS", false) &&
++                              debug_get_bool_option("HASVK_OPACITY_MAPS", false),
+       /* Library groups keep their handles when linked (anv_pipeline.c). */
+       .EXT_pipeline_library_group_handles    = hsw_rt_pipeline,
+       .KHR_ray_tracing_maintenance1          = hsw_rt_pipeline,
+@@ -585,6 +588,8 @@ get_features(const struct anv_physical_device *pdevice,
+       .accelerationStructure = pdevice->info.platform == INTEL_PLATFORM_HSW,
+       .accelerationStructureCaptureReplay = false,
+       .micromapEXT = pdevice->vk.supported_extensions.EXT_opacity_micromap,
++      .deviceAddressCommands = pdevice->vk.supported_extensions.KHR_device_address_commands,
++      .micromap = pdevice->vk.supported_extensions.KHR_opacity_micromap,
+       .accelerationStructureIndirectBuild = false,
+       .accelerationStructureHostCommands = pdevice->info.platform == INTEL_PLATFORM_HSW &&
+                                            pdevice->info.has_llc &&
+@@ -1522,6 +1527,10 @@ get_properties(const struct anv_physical_device *pdevice,
+       if (pdevice->vk.supported_extensions.EXT_opacity_micromap) {
+          props->maxOpacity2StateSubdivisionLevel = 8;
+          props->maxOpacity4StateSubdivisionLevel = 8;
++         if (pdevice->vk.supported_extensions.KHR_opacity_micromap) {
++            props->maxOpacityLossy4StateSubdivisionLevel = 12;
++            props->maxMicromapTriangles = (1 << 24) - 1;
++         }
+       }
+       props->maxPerStageDescriptorAccelerationStructures = max_bt_per_type;
+       props->maxPerStageDescriptorUpdateAfterBindAccelerationStructures = max_bt_per_type;
+@@ -3230,6 +3239,7 @@ VkResult anv_CreateDevice(
+       goto fail_surface_state_pool;
+ 
+    device->command_arena = NULL;
++   device->command_view = NULL;
+    device->command_host = NULL;
+    /* Command HasVK: the arena backs buffer device addresses and the
+     * descriptor arrays past the binding table, so it exists when either is
+@@ -3238,7 +3248,7 @@ VkResult anv_CreateDevice(
+     */
+    const struct vk_features *ef = &device->vk.enabled_features;
+    if (physical_device->info.platform == INTEL_PLATFORM_HSW &&
+-       (ef->bufferDeviceAddress || ef->runtimeDescriptorArray ||
++       (ef->bufferDeviceAddress || ef->runtimeDescriptorArray || ef->deviceAddressCommands ||
+         ef->descriptorBindingUniformBufferUpdateAfterBind ||
+         ef->descriptorBindingSampledImageUpdateAfterBind ||
+         ef->descriptorBindingStorageImageUpdateAfterBind ||
+@@ -3271,6 +3281,23 @@ VkResult anv_CreateDevice(
+        */
+       util_vma_heap_init(&device->command_heap, 2 * 65536, heap_size - 65536);
+       device->command_heap.alloc_high = false;
++      if (ef->deviceAddressCommands) {
++         const VkBufferCreateInfo info = {
++            .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
++            .size = heap_size,
++            .usage = VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
++                     VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
++                     VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
++                     VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
++         };
++         device->command_view = vk_buffer_create(&device->vk, &info, NULL, sizeof(struct anv_buffer));
++         if (!device->command_view) {
++            result = VK_ERROR_OUT_OF_HOST_MEMORY;
++            goto fail_binding_table_pool;
++         }
++         device->command_view->address = (struct anv_address){ .bo = device->command_arena };
++         device->command_view->vk.device_address = 1ull << 32;
++      }
+    }
+ 
+    result = anv_device_alloc_bo(device, "workaround", 4096,
+@@ -3394,6 +3421,8 @@ VkResult anv_CreateDevice(
+       if (device->command_host)
+          anv_device_unmap_bo(device, device->command_arena, device->command_host,
+                              device->command_arena->size);
++      if (device->command_view)
++         vk_buffer_destroy(&device->vk, NULL, &device->command_view->vk);
+       util_vma_heap_finish(&device->command_heap);
+       anv_device_release_bo(device, device->command_arena);
+    }
+@@ -3474,6 +3503,8 @@ void anv_DestroyDevice(
+       if (device->command_host)
+          anv_device_unmap_bo(device, device->command_arena, device->command_host,
+                              device->command_arena->size);
++      if (device->command_view)
++         vk_buffer_destroy(&device->vk, NULL, &device->command_view->vk);
+       util_vma_heap_finish(&device->command_heap);
+       anv_device_release_bo(device, device->command_arena);
+    }
+diff --git a/src/intel/vulkan_hasvk/anv_hsw_address.hpp b/src/intel/vulkan_hasvk/anv_hsw_address.hpp
+new file mode 100644
+index 0000000..262eede
+--- /dev/null
++++ b/src/intel/vulkan_hasvk/anv_hsw_address.hpp
+@@ -0,0 +1,253 @@
++/* SPDX-License-Identifier: MIT */
++/* Address commands share the ordinary HasVK binding, BLORP and draw paths.
++ * The immutable buffer view is device-owned: binding state outlives the call.
++ * The low 64 KiB of the backing BO are reserved for atomic emulation. */
++struct hsw_arena_range {
++   VkBuffer buffer = VK_NULL_HANDLE;
++   VkDeviceSize offset = 0, size = 0;
++   bool valid = false;
++
++   template<class T>
++   hsw_arena_range(VkCommandBuffer cb, const T &range, bool nullable = false) {
++      VK_FROM_HANDLE(vk_command_buffer, cmd, cb);
++      auto *view = anv_hsw_arena_view(cmd->base.device);
++      if (nullable && !range.address) {
++         valid = true;
++         return;
++      }
++      if (view && (range.address >> 32) == 1) {
++         offset = uint32_t(range.address);
++         if (offset >= 65536 && offset <= view->size) {
++            size = range.size == VK_WHOLE_SIZE ? view->size - offset : range.size;
++            if (size <= view->size - offset) {
++               buffer = vk_buffer_to_handle(view);
++               valid = true;
++               return;
++            }
++         }
++      }
++      vk_command_buffer_set_error(cmd, VK_ERROR_OUT_OF_DEVICE_MEMORY);
++   }
++};
++
++extern "C" {
++VKAPI_ATTR void VKAPI_CALL
++anv_CmdBindIndexBuffer3KHR(VkCommandBuffer cb, const VkBindIndexBuffer3InfoKHR *p)
++{
++   const hsw_arena_range v(cb, p->addressRange, true);
++   if (v.valid)
++      cmd_device(cb)->dispatch_table.CmdBindIndexBuffer2(cb, v.buffer, v.offset, v.size, p->indexType);
++}
++
++VKAPI_ATTR void VKAPI_CALL
++anv_CmdBindVertexBuffers3KHR(VkCommandBuffer cb, uint32_t first, uint32_t n,
++                             const VkBindVertexBuffer3InfoKHR *p)
++{
++   for (uint32_t i = 0; i < n; i++) {
++      const hsw_arena_range v(cb, p[i].addressRange, true);
++      if (!v.valid)
++         return;
++      cmd_device(cb)->dispatch_table.CmdBindVertexBuffers2(
++         cb, first + i, 1, &v.buffer, &v.offset, &v.size,
++         p[i].setStride ? &p[i].addressRange.stride : nullptr);
++   }
++}
++
++VKAPI_ATTR void VKAPI_CALL
++anv_CmdDispatchIndirect2KHR(VkCommandBuffer cb, const VkDispatchIndirect2InfoKHR *p)
++{
++   const hsw_arena_range v(cb, p->addressRange);
++   if (v.valid)
++      cmd_device(cb)->dispatch_table.CmdDispatchIndirect(cb, v.buffer, v.offset);
++}
++
++VKAPI_ATTR void VKAPI_CALL
++anv_CmdDrawIndirect2KHR(VkCommandBuffer cb, const VkDrawIndirect2InfoKHR *p)
++{
++   const hsw_arena_range v(cb, p->addressRange);
++   if (v.valid)
++      cmd_device(cb)->dispatch_table.CmdDrawIndirect(
++         cb, v.buffer, v.offset, p->drawCount, uint32_t(p->addressRange.stride));
++}
++
++VKAPI_ATTR void VKAPI_CALL
++anv_CmdDrawIndirectCount2KHR(VkCommandBuffer cb, const VkDrawIndirectCount2InfoKHR *p)
++{
++   const hsw_arena_range v(cb, p->addressRange), c(cb, p->countAddressRange);
++   if (v.valid && c.valid)
++      cmd_device(cb)->dispatch_table.CmdDrawIndirectCount(
++         cb, v.buffer, v.offset, c.buffer, c.offset, p->maxDrawCount, uint32_t(p->addressRange.stride));
++}
++
++VKAPI_ATTR void VKAPI_CALL
++anv_CmdDrawIndexedIndirect2KHR(VkCommandBuffer cb, const VkDrawIndirect2InfoKHR *p)
++{
++   const hsw_arena_range v(cb, p->addressRange);
++   if (v.valid)
++      cmd_device(cb)->dispatch_table.CmdDrawIndexedIndirect(
++         cb, v.buffer, v.offset, p->drawCount, uint32_t(p->addressRange.stride));
++}
++
++VKAPI_ATTR void VKAPI_CALL
++anv_CmdDrawIndexedIndirectCount2KHR(VkCommandBuffer cb, const VkDrawIndirectCount2InfoKHR *p)
++{
++   const hsw_arena_range v(cb, p->addressRange), c(cb, p->countAddressRange);
++   if (v.valid && c.valid)
++      cmd_device(cb)->dispatch_table.CmdDrawIndexedIndirectCount(
++         cb, v.buffer, v.offset, c.buffer, c.offset, p->maxDrawCount, uint32_t(p->addressRange.stride));
++}
++
++VKAPI_ATTR void VKAPI_CALL
++anv_CmdCopyMemoryKHR(VkCommandBuffer cb, const VkCopyDeviceMemoryInfoKHR *p)
++{
++   for (uint32_t i = 0; i < p->regionCount; i++) {
++      const auto &r = p->pRegions[i];
++      const hsw_arena_range src(cb, r.srcRange), dst(cb, r.dstRange);
++      if (!src.valid || !dst.valid)
++         return;
++      const VkBufferCopy2 region = {VK_STRUCTURE_TYPE_BUFFER_COPY_2, r.pNext,
++                                    src.offset, dst.offset, MIN2(src.size, dst.size)};
++      const VkCopyBufferInfo2 info = {VK_STRUCTURE_TYPE_COPY_BUFFER_INFO_2, p->pNext,
++                                      src.buffer, dst.buffer, 1, &region};
++      cmd_device(cb)->dispatch_table.CmdCopyBuffer2(cb, &info);
++   }
++}
++
++static void
++copy_image_memory(VkCommandBuffer cb, const VkCopyDeviceMemoryImageInfoKHR *p, bool upload)
++{
++   for (uint32_t i = 0; i < p->regionCount; i++) {
++      const auto &r = p->pRegions[i];
++      const hsw_arena_range v(cb, r.addressRange);
++      if (!v.valid)
++         return;
++      const VkBufferImageCopy2 region = {VK_STRUCTURE_TYPE_BUFFER_IMAGE_COPY_2, r.pNext,
++         v.offset, r.addressRowLength, r.addressImageHeight, r.imageSubresource,
++         r.imageOffset, r.imageExtent};
++      if (upload) {
++         const VkCopyBufferToImageInfo2 info = {VK_STRUCTURE_TYPE_COPY_BUFFER_TO_IMAGE_INFO_2,
++            p->pNext, v.buffer, p->image, r.imageLayout, 1, &region};
++         cmd_device(cb)->dispatch_table.CmdCopyBufferToImage2(cb, &info);
++      } else {
++         const VkCopyImageToBufferInfo2 info = {VK_STRUCTURE_TYPE_COPY_IMAGE_TO_BUFFER_INFO_2,
++            p->pNext, p->image, r.imageLayout, v.buffer, 1, &region};
++         cmd_device(cb)->dispatch_table.CmdCopyImageToBuffer2(cb, &info);
++      }
++   }
++}
++
++VKAPI_ATTR void VKAPI_CALL
++anv_CmdCopyMemoryToImageKHR(VkCommandBuffer cb, const VkCopyDeviceMemoryImageInfoKHR *info)
++{
++   copy_image_memory(cb, info, true);
++}
++
++VKAPI_ATTR void VKAPI_CALL
++anv_CmdCopyImageToMemoryKHR(VkCommandBuffer cb, const VkCopyDeviceMemoryImageInfoKHR *info)
++{
++   copy_image_memory(cb, info, false);
++}
++
++VKAPI_ATTR void VKAPI_CALL
++anv_CmdUpdateMemoryKHR(VkCommandBuffer cb, const VkDeviceAddressRangeKHR *dst,
++                       VkAddressCommandFlagsKHR, VkDeviceSize len, const void *data)
++{
++   const hsw_arena_range v(cb, *dst);
++   if (v.valid && len <= v.size)
++      cmd_device(cb)->dispatch_table.CmdUpdateBuffer(cb, v.buffer, v.offset, len, data);
++}
++
++VKAPI_ATTR void VKAPI_CALL
++anv_CmdFillMemoryKHR(VkCommandBuffer cb, const VkDeviceAddressRangeKHR *dst,
++                     VkAddressCommandFlagsKHR, uint32_t data)
++{
++   const hsw_arena_range v(cb, *dst);
++   if (v.valid)
++      cmd_device(cb)->dispatch_table.CmdFillBuffer(cb, v.buffer, v.offset, v.size, data);
++}
++
++VKAPI_ATTR void VKAPI_CALL
++anv_CmdCopyQueryPoolResultsToMemoryKHR(VkCommandBuffer cb, VkQueryPool pool,
++                                       uint32_t first, uint32_t n, const VkStridedDeviceAddressRangeKHR *dst,
++                                       VkAddressCommandFlagsKHR, VkQueryResultFlags flags)
++{
++   const hsw_arena_range v(cb, *dst);
++   if (v.valid)
++      cmd_device(cb)->dispatch_table.CmdCopyQueryPoolResults(
++         cb, pool, first, n, v.buffer, v.offset, dst->stride, flags);
++}
++
++VKAPI_ATTR void VKAPI_CALL
++anv_CmdBeginConditionalRendering2EXT(VkCommandBuffer cb, const VkConditionalRenderingBeginInfo2EXT *p)
++{
++   const hsw_arena_range v(cb, p->addressRange);
++   if (!v.valid)
++      return;
++   const VkConditionalRenderingBeginInfoEXT info = {
++      VK_STRUCTURE_TYPE_CONDITIONAL_RENDERING_BEGIN_INFO_EXT, p->pNext, v.buffer, v.offset, p->flags};
++   cmd_device(cb)->dispatch_table.CmdBeginConditionalRenderingEXT(cb, &info);
++}
++
++VKAPI_ATTR void VKAPI_CALL
++anv_CmdBindTransformFeedbackBuffers2EXT(VkCommandBuffer cb, uint32_t first, uint32_t n,
++                                        const VkBindTransformFeedbackBuffer2InfoEXT *p)
++{
++   for (uint32_t i = 0; i < n; i++) {
++      const hsw_arena_range v(cb, p[i].addressRange);
++      if (!v.valid)
++         return;
++      cmd_device(cb)->dispatch_table.CmdBindTransformFeedbackBuffersEXT(
++         cb, first + i, 1, &v.buffer, &v.offset, &v.size);
++   }
++}
++
++static void
++feedback_counters(VkCommandBuffer cb, uint32_t first, uint32_t n,
++                  const VkBindTransformFeedbackBuffer2InfoEXT *p, bool begin)
++{
++   VkBuffer buffers[4] = {};
++   VkDeviceSize offsets[4] = {};
++   if (n > ARRAY_SIZE(buffers)) {
++      VK_FROM_HANDLE(vk_command_buffer, cmd, cb);
++      vk_command_buffer_set_error(cmd, VK_ERROR_FEATURE_NOT_PRESENT);
++      return;
++   }
++   if (p) {
++      for (uint32_t i = 0; i < n; i++) {
++         const hsw_arena_range v(cb, p[i].addressRange, true);
++         if (!v.valid)
++            return;
++         buffers[i] = v.buffer;
++         offsets[i] = v.offset;
++      }
++   }
++   auto &table = cmd_device(cb)->dispatch_table;
++   auto fn = begin ? table.CmdBeginTransformFeedbackEXT : table.CmdEndTransformFeedbackEXT;
++   fn(cb, first, n, p ? buffers : nullptr, p ? offsets : nullptr);
++}
++
++VKAPI_ATTR void VKAPI_CALL
++anv_CmdBeginTransformFeedback2EXT(VkCommandBuffer cb, uint32_t first, uint32_t n,
++                                 const VkBindTransformFeedbackBuffer2InfoEXT *p)
++{
++   feedback_counters(cb, first, n, p, true);
++}
++
++VKAPI_ATTR void VKAPI_CALL
++anv_CmdEndTransformFeedback2EXT(VkCommandBuffer cb, uint32_t first, uint32_t n,
++                                 const VkBindTransformFeedbackBuffer2InfoEXT *p)
++{
++   feedback_counters(cb, first, n, p, false);
++}
++
++VKAPI_ATTR void VKAPI_CALL
++anv_CmdDrawIndirectByteCount2EXT(VkCommandBuffer cb, uint32_t instances, uint32_t first,
++                                 const VkBindTransformFeedbackBuffer2InfoEXT *p,
++                                 uint32_t counter, uint32_t stride)
++{
++   const hsw_arena_range v(cb, p->addressRange);
++   if (v.valid)
++      cmd_device(cb)->dispatch_table.CmdDrawIndirectByteCountEXT(
++         cb, instances, first, v.buffer, v.offset, counter, stride);
++}
++} // extern "C"
+diff --git a/src/intel/vulkan_hasvk/anv_hsw_micromap.hpp b/src/intel/vulkan_hasvk/anv_hsw_micromap.hpp
+index 5daf231..cb4ba5d 100644
+--- a/src/intel/vulkan_hasvk/anv_hsw_micromap.hpp
++++ b/src/intel/vulkan_hasvk/anv_hsw_micromap.hpp
+@@ -16,7 +16,7 @@ struct hsw_map_layout {
+    template<class Info> explicit hsw_map_layout(const Info &info) {
+       for (unsigned i = 0; i < info.usageCountsCount; i++) {
+          const auto &u = info.pUsageCounts ? info.pUsageCounts[i] : *info.ppUsageCounts[i];
+-         if (u.subdivisionLevel > 8 || (u.format != 1 && u.format != 2) ||
++         if (u.subdivisionLevel > 12 || (u.format != 1 && u.format != 2) ||
+              u.count > UINT32_MAX - count) {
+             count = stride = 0;
+             return;
+@@ -123,6 +123,60 @@ anv_CmdBuildMicromapsEXT(VkCommandBuffer cb, uint32_t count, const VkMicromapBui
+    anv_hsw_rt_restore_compute(cmd, &saved);
+ }
+ 
++/* KHR stores a micromap as an address-backed acceleration structure.
++ * Reserve its normal header so the AS copy and size paths also apply.
++ * Keep exact values when a lossy build is allowed. */
++static constexpr uint64_t map_offset = 48;
++
++static const VkAccelerationStructureGeometryMicromapDataKHR *
++map_geometry(const VkAccelerationStructureBuildGeometryInfoKHR &info)
++{
++   if (info.geometryCount != 1)
++      return nullptr;
++   const auto &g = info.pGeometries ? info.pGeometries[0] : *info.ppGeometries[0];
++   return vk_find_struct_const(g.pNext, ACCELERATION_STRUCTURE_GEOMETRY_MICROMAP_DATA_KHR);
++}
++
++static void
++build_map_as(VkCommandBuffer cb, const VkAccelerationStructureBuildGeometryInfoKHR &info)
++{
++   VK_FROM_HANDLE(vk_command_buffer, cmd, cb);
++   VK_FROM_HANDLE(vk_acceleration_structure, dst, info.dstAccelerationStructure);
++   auto *geo = map_geometry(info);
++   if (!geo) {
++      vk_command_buffer_set_error(cmd, VK_ERROR_FEATURE_NOT_PRESENT);
++      return;
++   }
++   hsw_map_layout m(*geo);
++   uint64_t size = align64(map_offset + m.size(), 16);
++   if (!m.stride || size > dst->size || size > UINT32_MAX - 64 || geo->triangleArrayStride > UINT32_MAX) {
++      vk_command_buffer_set_error(cmd, VK_ERROR_OUT_OF_DEVICE_MEMORY);
++      return;
++   }
++   const uint64_t base = vk_acceleration_structure_get_va(dst);
++   uint32_t header[4] = {uint32_t(size), uint32_t(size + sizeof(vk_accel_struct_serialization_header)),
++                         0, uint32_t(map_offset)};
++   cmd_write_dwords(cb, base + offsetof(hasvk_bvh_header, compacted_size), 4, header, 0);
++   hasvk_fill_args a = {};
++   a.addr = base + map_offset;
++   a.mode = 2;
++   a.count = m.count;
++   a.value = m.stride;
++   store_va(a.data, geo->triangleArray);
++   store_va(a.data + 2, geo->data);
++   a.data[4] = geo->triangleArrayStride;
++   dispatch_map(cb, a);
++}
++
++static const VkAccelerationStructureTrianglesOpacityMicromapKHR *
++khr_opacity_data(const VkAccelerationStructureBuildGeometryInfoKHR &info, unsigned i)
++{
++   const auto &g = info.pGeometries ? info.pGeometries[i] : *info.ppGeometries[i];
++   if (g.geometryType != VK_GEOMETRY_TYPE_TRIANGLES_KHR)
++      return nullptr;
++   return vk_find_struct_const(g.geometry.triangles.pNext, ACCELERATION_STRUCTURE_TRIANGLES_OPACITY_MICROMAP_KHR);
++}
++
+ static const VkAccelerationStructureTrianglesOpacityMicromapEXT *
+ opacity_data(const VkAccelerationStructureBuildGeometryInfoKHR &info, unsigned i)
+ {
+@@ -152,28 +206,35 @@ attach_opacity(VkCommandBuffer cb, const VkAccelerationStructureBuildGeometryInf
+    uint32_t start = 0;
+    for (uint32_t i = 0; i < info.geometryCount; start += ranges[i++].primitiveCount) {
+       const auto *ext = opacity_data(info, i);
+-      if (!ext)
++      const auto *khr = khr_opacity_data(info, i);
++      if (!ext && !khr)
+          continue;
+-      const hsw_map_layout m(*ext);
+-      uint64_t end = align64(extra + uint64_t(ranges[i].primitiveCount) * m.stride, 16);
+-      if (!m.stride || end > dst->size || end > UINT32_MAX - 64 || ext->indexStride > UINT32_MAX) {
++      const uint32_t stride = khr ? 8 : hsw_map_layout(*ext).stride;
++      const uint64_t index_stride = khr ? khr->indexStride : ext->indexStride;
++      uint64_t end = align64(extra + uint64_t(ranges[i].primitiveCount) * stride, 16);
++      if (!stride || end > dst->size || end > UINT32_MAX - 64 || index_stride > UINT32_MAX) {
+          vk_command_buffer_set_error(cmd, VK_ERROR_OUT_OF_DEVICE_MEMORY);
+          return;
+       }
+       hasvk_fill_args a = {};
+-      a.mode = 3;
++      a.mode = khr ? 4 : 3;
+       a.addr = base + layout.leaf_nodes_offset + start * HASVK_BVH_TRIANGLE_SIZE;
+       a.count = ranges[i].primitiveCount;
+-      a.value = m.stride;
++      a.value = stride;
+       store_va(a.data, base + extra);
+-      if (ext->micromap)
++      if (khr && khr->micromap) {
++         VK_FROM_HANDLE(vk_acceleration_structure, mm, khr->micromap);
++         store_va(a.data + 2, vk_acceleration_structure_get_va(mm) + map_offset);
++      } else if (ext && ext->micromap) {
+          store_va(a.data + 2, hsw_micromap_from_handle(ext->micromap)->address);
+-      store_va(a.data + 4, ext->indexBuffer.deviceAddress);
+-      a.data[6] = ext->indexStride;
+-      a.data[7] = ext->indexType == VK_INDEX_TYPE_UINT32 ? 4 :
+-                  ext->indexType == VK_INDEX_TYPE_UINT16 ? 2 :
+-                  ext->indexType == VK_INDEX_TYPE_UINT8 ? 1 : 0;
+-      a.data[8] = ext->baseTriangle;
++      }
++      store_va(a.data + 4, khr ? khr->indexBuffer : ext->indexBuffer.deviceAddress);
++      a.data[6] = index_stride;
++      VkIndexType type = khr ? khr->indexType : ext->indexType;
++      a.data[7] = type == VK_INDEX_TYPE_UINT32 ? 4 :
++                  type == VK_INDEX_TYPE_UINT16 ? 2 :
++                  type == VK_INDEX_TYPE_UINT8 ? 1 : 0;
++      a.data[8] = khr ? khr->baseTriangle : ext->baseTriangle;
+       dispatch_map(cb, a);
+       extra = end;
+    }
+diff --git a/src/intel/vulkan_hasvk/anv_hsw_rt.h b/src/intel/vulkan_hasvk/anv_hsw_rt.h
+index 0a99f77..c93a5a2 100644
+--- a/src/intel/vulkan_hasvk/anv_hsw_rt.h
++++ b/src/intel/vulkan_hasvk/anv_hsw_rt.h
+@@ -52,6 +52,7 @@ struct hsw_as_mapping {
+ };
+ VkResult anv_hsw_map_as(struct vk_acceleration_structure *as, struct hsw_as_mapping *map);
+ void anv_hsw_unmap_as(struct vk_device *vk, struct hsw_as_mapping *map);
++struct vk_buffer *anv_hsw_arena_view(struct vk_device *device);
+ struct anv_hsw_rt_device *anv_hsw_rt_get(struct vk_device *device);
+ void anv_hsw_rt_save_compute(struct vk_command_buffer *cmd, struct anv_hsw_saved_compute *s);
+ void anv_hsw_rt_restore_compute(struct vk_command_buffer *cmd, const struct anv_hsw_saved_compute *s);
+diff --git a/src/intel/vulkan_hasvk/anv_hsw_rt_as.cpp b/src/intel/vulkan_hasvk/anv_hsw_rt_as.cpp
+index 0fdb34f..b201862 100644
+--- a/src/intel/vulkan_hasvk/anv_hsw_rt_as.cpp
++++ b/src/intel/vulkan_hasvk/anv_hsw_rt_as.cpp
+@@ -363,6 +363,7 @@ build_args(void)
+    return args;
+ }
+ 
++#include "anv_hsw_address.hpp"
+ #include "anv_hsw_micromap.hpp"
+ 
+ extern "C" VKAPI_ATTR void VKAPI_CALL
+@@ -376,12 +377,27 @@ anv_CmdBuildAccelerationStructuresKHR(VkCommandBuffer commandBuffer, uint32_t in
+ 
+    anv_hsw_rt_save_compute(cmd, &saved);
+    struct vk_acceleration_structure_build_args args = build_args();
+-   vk_cmd_build_acceleration_structures(commandBuffer, device, &rt_dev(device)->meta,
+-                                        infoCount, pInfos, ppBuildRangeInfos, &args);
++   bool has_maps = false;
++   for (uint32_t i = 0; i < infoCount; i++)
++      has_maps |= pInfos[i].type == VK_ACCELERATION_STRUCTURE_TYPE_OPACITY_MICROMAP_KHR;
++   if (has_maps) {
++      compute_barrier(commandBuffer);
++      for (uint32_t i = 0; i < infoCount; i++) {
++         if (pInfos[i].type == VK_ACCELERATION_STRUCTURE_TYPE_OPACITY_MICROMAP_KHR)
++            build_map_as(commandBuffer, pInfos[i]);
++         else
++            vk_cmd_build_acceleration_structures(commandBuffer, device, &rt_dev(device)->meta,
++                                                 1, pInfos + i, ppBuildRangeInfos + i, &args);
++      }
++   } else {
++      vk_cmd_build_acceleration_structures(commandBuffer, device, &rt_dev(device)->meta,
++                                           infoCount, pInfos, ppBuildRangeInfos, &args);
++   }
+    compute_barrier(commandBuffer);
+-   if (device->enabled_features.micromapEXT)
++   if (device->enabled_features.micromapEXT || device->enabled_features.micromap)
+       for (uint32_t i = 0; i < infoCount; i++)
+-         attach_opacity(commandBuffer, pInfos[i], ppBuildRangeInfos[i]);
++         if (pInfos[i].type != VK_ACCELERATION_STRUCTURE_TYPE_OPACITY_MICROMAP_KHR)
++            attach_opacity(commandBuffer, pInfos[i], ppBuildRangeInfos[i]);
+    anv_hsw_rt_restore_compute(cmd, &saved);
+ }
+ 
+@@ -455,8 +471,17 @@ anv_GetAccelerationStructureBuildSizesKHR(VkDevice device, VkAccelerationStructu
+                                           VkAccelerationStructureBuildSizesInfoKHR *pSizeInfo)
+ {
+    struct vk_acceleration_structure_build_args args = build_args();
++   if (pBuildInfo->type == VK_ACCELERATION_STRUCTURE_TYPE_OPACITY_MICROMAP_KHR) {
++      const auto *geo = map_geometry(*pBuildInfo);
++      pSizeInfo->accelerationStructureSize = geo ? align64(map_offset + hsw_map_layout(*geo).size(), 256) : 0;
++      pSizeInfo->buildScratchSize = 256;
++      pSizeInfo->updateScratchSize = 256;
++      return;
++   }
+    vk_get_as_build_sizes(device, buildType, pBuildInfo, pMaxPrimitiveCounts, pSizeInfo, &args);
+    for (unsigned i = 0; i < pBuildInfo->geometryCount; i++) {
++      if (khr_opacity_data(*pBuildInfo, i))
++         pSizeInfo->accelerationStructureSize += align64(uint64_t(8) * pMaxPrimitiveCounts[i], 16);
+       if (auto *ext = opacity_data(*pBuildInfo, i)) {
+          const hsw_map_layout m(*ext);
+          pSizeInfo->accelerationStructureSize += align64(uint64_t(m.stride) * pMaxPrimitiveCounts[i], 16);
+diff --git a/src/intel/vulkan_hasvk/anv_hsw_rt_query.cpp b/src/intel/vulkan_hasvk/anv_hsw_rt_query.cpp
+index 4b736cf..2321cc6 100644
+--- a/src/intel/vulkan_hasvk/anv_hsw_rt_query.cpp
++++ b/src/intel/vulkan_hasvk/anv_hsw_rt_query.cpp
+@@ -483,6 +483,9 @@ hrt_build_triangle_case(nir_builder *b, const struct hrt_ray_traversal_args *arg
+                nir_inot(b, nir_test_mask(b, instance, HASVK_INSTANCE_DISABLE_OMM)));
+             nir_push_if(b, mapped);
+             nir_def *addr = nir_iadd(b, node_addr, nir_u2u64(b, delta));
++            nir_def *ref = nir_ior(b, nir_imm_int64(b, 1ull << 32),
++               nir_u2u64(b, nir_iand_imm(b, delta, ~1u)));
++            addr = nir_bcsel(b, nir_test_mask(b, delta, 1), ref, addr);
+             nir_def *state = hsw_opacity_value(b, addr, intersection.barycentrics);
+             nir_def *force_two = nir_ior(b, nir_test_mask(b, instance, HASVK_INSTANCE_FORCE_TWO),
+                nir_test_mask(b, args->flags, SpvRayFlagsForceOpacityMicromap2StateEXTMask));
+diff --git a/src/intel/vulkan_hasvk/anv_private.h b/src/intel/vulkan_hasvk/anv_private.h
+index 63b967c..b854614 100644
+--- a/src/intel/vulkan_hasvk/anv_private.h
++++ b/src/intel/vulkan_hasvk/anv_private.h
+@@ -1015,6 +1015,7 @@ struct anv_device {
+     /** List of all anv_device_memory objects */
+     struct list_head                            memory_objects;
+     struct anv_bo                              *command_arena;
++    struct anv_buffer                          *command_view;
+     /* Command HasVK ray tracing (anv_hsw_rt_as.cpp), NULL when off. */
+     struct anv_hsw_rt_device                   *hsw_rt;
+     uint32_t                                    rt_group_handle_counter;
+diff --git a/src/intel/vulkan_hasvk/bvh/fill.comp b/src/intel/vulkan_hasvk/bvh/fill.comp
+index 4119eb7..7bf3d92 100644
+--- a/src/intel/vulkan_hasvk/bvh/fill.comp
++++ b/src/intel/vulkan_hasvk/bvh/fill.comp
+@@ -94,6 +94,13 @@ attach_map(uint i, uint lane)
+          return;
+       uint stride = read_word(buf, 1);
+       uint64_t src = buf + 16 + uint64_t(id + args.data[8]) * stride;
++      /* KHR geometries reference a live micromap AS. Both arena and
++       * relative addresses are word aligned, so bit zero tags a reference. */
++      if (args.mode == 4) {
++         if (lane == 0)
++            store_word(leaf, 9, uint(src) | 1u);
++         return;
++      }
+       uint meta = read_word(src, 0);
+       uint end = min(args.value, min(stride, 4 + payload_bytes(meta)));
+       for (uint k = lane; k * 4 < end; k += 64)
+diff --git a/src/intel/vulkan_hasvk/genX_cmd_buffer.c b/src/intel/vulkan_hasvk/genX_cmd_buffer.c
+index 1ebd8b4..0cfa3ec 100644
+--- a/src/intel/vulkan_hasvk/genX_cmd_buffer.c
++++ b/src/intel/vulkan_hasvk/genX_cmd_buffer.c
+@@ -2004,6 +2004,15 @@ cmd_buffer_barrier(struct anv_cmd_buffer *cmd_buffer,
+          dst_flags |= dep_info->pMemoryBarriers[i].dstAccessMask;
+       }
+ 
++      const VkMemoryRangeBarriersInfoKHR *ranges =
++         vk_find_struct_const(dep_info->pNext, MEMORY_RANGE_BARRIERS_INFO_KHR);
++      if (ranges) {
++         for (uint32_t i = 0; i < ranges->memoryRangeBarrierCount; i++) {
++            src_flags |= ranges->pMemoryRangeBarriers[i].srcAccessMask;
++            dst_flags |= ranges->pMemoryRangeBarriers[i].dstAccessMask;
++         }
++      }
++
+       for (uint32_t i = 0; i < dep_info->bufferMemoryBarrierCount; i++) {
+          src_flags |= dep_info->pBufferMemoryBarriers[i].srcAccessMask;
+          dst_flags |= dep_info->pBufferMemoryBarriers[i].dstAccessMask;

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Steam Big Picture (800p)
+Comment=Start with Steam closed. Requests 1280×800 at 30 FPS and maximum fan speed until exit.
+TryExec=/mnt/command-host/command-os-session
+Exec=/mnt/command-host/command-os-session switch gaming-800p
+Icon=/mnt/command-host/steam.png
+Categories=Game;
+Keywords=Steam;Gamepad;Gamescope;
+Terminal=false

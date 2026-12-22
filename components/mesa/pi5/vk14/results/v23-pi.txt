@@ -1,0 +1,24 @@
+== bc.gpu.out: END bc checks=855 fail=0 gpu=1
+== compile.gpu.out: END compile shaders=20 failed=0
+== cond.gpu.out: END cond checks=516 fail=0 gpu=1
+== copyind.gpu.out: END copyind checks=3 fail=0 gpu=1
+== cs2.gpu.out: END cs2 checks=196 fail=0 gpu=1
+== cull.gpu.out: END cull checks=2052 fail=0 gpu=1
+== descidx.gpu.out: END descidx checks=8 fail=94 gpu=1
+FAIL inv 0 comp 7 got 0 want 12648430
+FAIL inv 1 comp 1 got 1 want 22
+FAIL inv 1 comp 7 got 0 want 12648430
+FAIL inv 2 comp 1 got 1 want 43
+== drawcount.gpu.out: END drawcount checks=514 fail=0 gpu=1
+== drawparams.gpu.out: END drawparams checks=512 fail=0 gpu=1
+== fp64.gpu.out: END fp64 checks=2048 fail=0 gpu=1
+== lincopy.gpu.out: END lincopy checks=129 fail=0 gpu=1
+== m9.gpu.out: END m9 checks=39 fail=0 gpu=1
+== misc.gpu.out: END misc checks=25 fail=0 gpu=1
+== mviewport.gpu.out: END mviewport checks=1027 fail=32 gpu=1
+FAIL /mnt/command-os/work/claude-vk14/tools/mviewport.c:99 pixel 0,1 = 1 0 77 0 expected 1 250 0 1
+FAIL /mnt/command-os/work/claude-vk14/tools/mviewport.c:99 pixel 1,1 = 3 0 77 0 expected 1 250 0 1
+FAIL /mnt/command-os/work/claude-vk14/tools/mviewport.c:99 pixel 2,1 = 5 0 77 0 expected 1 250 0 1
+FAIL /mnt/command-os/work/claude-vk14/tools/mviewport.c:99 pixel 3,1 = 7 0 77 0 expected 1 250 0 1
+== robust2.gpu.out: END robust2 checks=201 fail=0 gpu=1
+== xfb.gpu.out: END xfb checks=35 fail=0 gpu=1

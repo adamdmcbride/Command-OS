@@ -1,0 +1,137 @@
+// Build from the checkout root in a dedicated native Linux builder.
+#include "inputs.hpp"
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <stdexcept>
+#include <fcntl.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#ifdef __linux__
+#include <grp.h>
+#include <sched.h>
+#include <sys/mount.h>
+#include <sys/stat.h>
+#include <sys/utsname.h>
+#endif
+namespace fs=std::filesystem;
+using namespace std;
+using Path=fs::path;
+static void require(bool ok,string message) { if(!ok) throw runtime_error(message); }
+static void run(vector<string> args,Path output={},Path input={}) {
+    vector<char*> argv;
+    for(auto &a:args) argv.push_back(a.data());
+    argv.push_back(nullptr);
+    pid_t pid=fork();
+    require(pid>=0,"fork");
+    if(!pid) {
+        if(!output.empty() && dup2(open(output.c_str(),O_CREAT|O_EXCL|O_WRONLY,0644),1)<0) _exit(126);
+        if(!input.empty() && dup2(open(input.c_str(),O_RDONLY),0)<0) _exit(126);
+        execvp(argv[0],argv.data());
+        perror(argv[0]); _exit(127);
+    }
+    int status;
+    while(waitpid(pid,&status,0)<0) if(errno!=EINTR) throw runtime_error("waitpid");
+    require(WIFEXITED(status)&&WEXITSTATUS(status)==0,"failed: "+args.front()+" "+(args.size()>1?args[1]:""));
+}
+static string read_text(Path path) {
+    ifstream f(path);
+    require(bool(f),"cannot read "+path.string());
+    return string(istreambuf_iterator<char>(f),{});
+}
+static void write_text(Path path,const string& text) {
+    fs::create_directories(path.parent_path());
+    require(!fs::is_symlink(path),"unexpected link "+path.string());
+    ofstream out(path);
+    out.exceptions(ios::badbit|ios::failbit);
+    out<<text;out.close();
+}
+static void verify(Path path,string digest) {
+    require(fs::is_regular_file(fs::symlink_status(path)),"missing regular file "+path.string());
+    require(digest.size()==64 && digest.find_first_not_of("0123456789abcdef")==string::npos,"invalid pin");
+    // Use stdin so arbitrary filenames never enter the checksum file format.
+    int p[2];require(pipe(p)==0,"pipe");
+    auto child=fork();require(child>=0,"fork");
+    if(!child) {
+        close(p[0]);
+        if(dup2(p[1],1)<0||dup2(open(path.c_str(),O_RDONLY|O_NOFOLLOW),0)<0) _exit(126);
+        execlp("sha256sum","sha256sum",nullptr);_exit(127);
+    }
+    close(p[1]);char hash[128]{};
+    auto n=read(p[0],hash,sizeof(hash));close(p[0]);
+    int status;
+    require(waitpid(child,&status,0)==child&&status==0&&n>=64&&string(hash,64)==digest,
+            "checksum mismatch "+path.string());
+    cout<<"verified "<<digest<<"  "<<path.filename()<<endl;
+}
+static void cached(Path dest,string pin,vector<string> command,bool fetch,bool redirect=false) {
+    if(fetch && !fs::exists(fs::symlink_status(dest))) {
+        Path part=dest.string()+".partial";
+        require(!fs::exists(fs::symlink_status(part)),"inspect previous partial first: "+part.string());
+        if(!redirect) command.push_back(part);
+        run(command,redirect?part:Path{});
+        verify(part,pin);
+        fs::rename(part,dest);
+    } else verify(dest,pin);
+}
+static void inputs(const Release& r,Path dir,bool fetch) {
+    for(auto &a:r.files)
+        cached(dir/a.name,a.sha,{"curl","-q","--proto","=https","--fail","--location","--retry","3",a.url,"-o"},fetch);
+    auto index=dir/"rootfs.img.caibx";
+    cached(index,r.index,{"unsquashfs","-cat",dir/"base.raucb","rootfs.img.caibx"},fetch,true);
+    cached(dir/"root.img",r.root,{"desync","extract","-k","-n","8","--error-retry","7","--store",r.store,index},fetch);
+}
+#ifdef __linux__
+#ifdef COMMAND_OFFLINE_STEAM
+#include "steam.hpp"
+#endif
+#include "image.hpp"
+#include "kernel.hpp"
+#include "disk.hpp"
+#endif
+int main(int argc,char** argv) try {
+    require(argc>=3,"usage: command-build plan|fetch|verify|build|build-compact pi5|intel [CACHE [NEW-OUTPUT]]");
+    string op=argv[1],target=argv[2];
+    require(target=="pi5"||target=="intel","unknown target");
+    auto r=release(target=="pi5");
+#if defined(__linux__) && defined(COMMAND_OFFLINE_STEAM)
+    if(target=="intel")
+        for(const auto& pkg:steam_cache::packages())r.files.push_back(pkg.asset);
+#endif
+    if(op=="plan" && argc==3) {
+        cout<<target<<" "<<r.arch<<'\n';
+        for(auto &a:r.files) cout<<a.name<<" "<<a.sha<<" "<<a.url<<'\n';
+        cout<<"rootfs.img.caibx "<<r.index<<"\nroot.img "<<r.root<<" "<<r.store
+            <<"\nomarchy-root.sfs "<<r.capsule<<" arch/"<<r.arch<<"/omarchy-root.sfs\n";
+#ifdef __linux__
+        cout<<mesa_bundle_name(target=="pi5")<<" "<<mesa_bundle_digest(target=="pi5")<<" private override\n";
+#endif
+        return 0;
+    }
+    const bool build=op=="build" || op=="build-compact";
+    require(((op=="fetch"||op=="verify")&&argc==4)||(build&&argc==5),"wrong operation or arguments");
+    Path dir=fs::absolute(argv[3])/target;
+    if(op=="fetch") fs::create_directories(dir);
+    require(fs::is_directory(dir)&&!fs::is_symlink(dir),"missing cache "+dir.string());
+    if(build) {
+#ifdef __linux__
+        struct utsname host{};
+        require(!uname(&host)&&r.arch==host.machine,"native Linux architecture required");
+        require(!geteuid()&&fs::is_regular_file("builder/clean/main.cpp"),"run as root in a disposable Linux builder at checkout root");
+        require(!fs::exists(fs::symlink_status(argv[4])),"choose a new output directory");
+        if(!pinned_mesa(target=="pi5",dir) && target=="intel")intel_pkgconfig("/");
+#else
+        throw runtime_error("Linux required");
+#endif
+    }
+#ifdef __linux__
+    if(!build)pinned_mesa(target=="pi5",dir);
+#endif
+    inputs(r,dir,op=="fetch");
+#ifdef __linux__
+    if(build) image(r,dir,fs::absolute(argv[4]),op=="build-compact");
+#endif
+    return 0;
+} catch(const exception& e) {
+    cerr<<"command-build: "<<e.what()<<'\n';return 1;
+}

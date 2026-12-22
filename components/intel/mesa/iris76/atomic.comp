@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: MIT
+#version 460
+#extension GL_EXT_buffer_reference : require
+// Reuse the cross.cpp oracle. Every invocation owns one destination.
+layout(local_size_x = 64) in;
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer Pointer {
+    coherent uint data[];
+};
+layout(push_constant, std430) uniform Args {
+    Pointer ptr;
+    uint delta;
+    uint first;
+} args;
+layout(set = 0, binding = 0, std430) buffer Report {
+    uvec4 header;
+    uint words[];
+} report;
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    uint j = i + args.delta;
+    uint x = args.ptr.data[i];
+    uint old = atomicCompSwap(args.ptr.data[j], 0xdeaddeadu, x);
+    uint saved = atomicXor(args.ptr.data[j], 0x6895ac3du);
+    memoryBarrierBuffer();
+    uint decoded = args.ptr.data[j] ^ 0x6895ac3du;
+    bool valid = old == 0xdeaddeadu && saved == x && decoded == x;
+    report.words[args.first + i] = decoded * 17u + 19u + (valid ? 0u : 1u);
+}

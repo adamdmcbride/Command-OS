@@ -1,0 +1,98 @@
+--- a/points.cpp	2026-12-21 10:54:22
++++ b/points.cpp	2026-12-21 10:54:35
+@@ -61,8 +61,9 @@
+     const GLuint p=glCreateProgram();
+     attach(p,GL_VERTEX_SHADER,ver+R"(
+         uniform highp int tag;
++        layout(location=0) in highp int weight;
+         flat out highp int vs;
+-        void main(){vs=tag;gl_Position=vec4(0,0,0,1);}
++        void main(){vs=tag+gl_VertexID+weight;gl_Position=vec4(0,0,0,1);}
+     )");
+     attach(p,GL_TESS_CONTROL_SHADER,ver+R"(
+         layout(vertices=1) out;
+@@ -107,7 +108,22 @@
+     glUseProgram(p);
+     GLint loc=glGetUniformLocation(p,"tag");
+     TEST(loc>=0);
+-    glUniform1i(loc,seed);
++    // Each primitive uses a nonzero byte offset and a signed base.
++    // Wrong element, base or attribute fetch must change the observed value.
++    const GLint vertex = 5 + int(row % 9);
++    const GLint base = (row / 18) % 2 ? -3 : 2;
++    const GLushort indices[] = {18, GLushort(vertex-base), 19};
++    std::array<GLint, 24> weights{};
++    for (int j=0;j<int(weights.size());++j) weights[j]=100+17*j;
++    GLuint buffers[2];
++    glGenBuffers(2,buffers);
++    glBindBuffer(GL_ARRAY_BUFFER,buffers[0]);
++    glBufferData(GL_ARRAY_BUFFER,sizeof weights,weights.data(),GL_STATIC_DRAW);
++    glVertexAttribIPointer(0,1,GL_INT,0,nullptr);
++    glEnableVertexAttribArray(0);
++    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,buffers[1]);
++    glBufferData(GL_ELEMENT_ARRAY_BUFFER,sizeof indices,indices,GL_STATIC_DRAW);
++    glUniform1i(loc,seed - vertex - weights[vertex]);
+     // Transform feedback expands the strip into two independent triangles.
+     const int count=gs?points*2:points;
+     const int words=gs?3*count:count;
+@@ -139,7 +155,12 @@
+     glBeginQuery(GL_TRANSFORM_FEEDBACK_PRIMITIVES_WRITTEN,query);
+     glBeginTransformFeedback(gs?GL_TRIANGLES:GL_POINTS);
+     TEST(glGetError()==GL_NO_ERROR);
+-    glDrawArrays(GL_PATCHES,0,1);
++    const void *offset=reinterpret_cast<const void *>(sizeof(GLushort));
++    switch ((row - 1) / 6 % 3) {
++    case 0: glDrawElementsBaseVertex(GL_PATCHES,1,GL_UNSIGNED_SHORT,offset,base);break;
++    case 1: glDrawRangeElementsBaseVertex(GL_PATCHES,0,20,1,GL_UNSIGNED_SHORT,offset,base);break;
++    default: glDrawElementsInstancedBaseVertex(GL_PATCHES,1,GL_UNSIGNED_SHORT,offset,1,base);
++    }
+     TEST(glGetError()==GL_NO_ERROR);
+     glEndTransformFeedback();
+     glEndQuery(GL_TRANSFORM_FEEDBACK_PRIMITIVES_WRITTEN);
+@@ -173,6 +194,8 @@
+         for(auto x:pixels) mix(x);
+     }
+     glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER,0,0);
++    glDisableVertexAttribArray(0);
++    glDeleteBuffers(2,buffers);
+     glDeleteBuffers(1,&target);glDeleteQueries(1,&query);
+     glUseProgram(0);glDeleteProgram(p);
+     TEST(glGetError()==GL_NO_ERROR);
+@@ -252,7 +275,7 @@
+ #endif
+     TEST(eglMakeCurrent(display,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT));
+     TEST(eglDestroyContext(display,c) && eglTerminate(display));
+-    if(readback) TEST(std::printf("POINT_PASS %s %s draws=121 pixels=123904 hash=%08x\n",mode,profile,digest)>0);
++    if(readback) TEST(std::printf("INDEX_PASS %s %s draws=121 pixels=123904 hash=%08x\n",mode,profile,digest)>0);
+     else std::puts("COMPILE_ONLY_PASS");
+     TEST(std::fflush(stdout)==0);
+ }
+--- a/point_read.rs	2026-12-21 10:54:22
++++ b/point_read.rs	2026-12-21 10:54:22
+@@ -132,7 +132,7 @@
+         ("reference", None) if err.is_empty() => rest,
+         _ => return None,
+     };
+-    let trailer = format!("POINT_PASS {mode} {api} draws=121 pixels=123904 hash=936cb519\n");
++    let trailer = format!("INDEX_PASS {mode} {api} draws=121 pixels=123904 hash=936cb519\n");
+     (body.strip_prefix(rows)? == trailer).then_some(())
+ }
+ 
+@@ -155,7 +155,7 @@
+         Some((id, _, _)) => (id, 364),
+         None => (0, 0),
+     };
+-    println!("POINT_RECEIPT_OK {} {} draws=121 pixels=123904 hash=936cb519 checkpoints={checks} client={id}",a[1],a[2]);
++    println!("INDEX_RECEIPT_OK {} {} draws=121 pixels=123904 hash=936cb519 checkpoints={checks} client={id}",a[1],a[2]);
+     Some(())
+ }
+ fn main() {
+@@ -183,7 +183,7 @@
+         }
+     }
+     let obs = Some((7, 1000, 2217));
+-    let out=format!("CONTEXT device gl46 renderer=V3D 7.1.10.2 version=4.6 (Core Profile) Mesa 27.0.0-devel (git-5040b58efe) glsl=4.60\nREADY\n{rows}POINT_PASS device gl46 draws=121 pixels=123904 hash=936cb519\n");
++    let out=format!("CONTEXT device gl46 renderer=V3D 7.1.10.2 version=4.6 (Core Profile) Mesa 27.0.0-devel (git-5040b58efe) glsl=4.60\nREADY\n{rows}INDEX_PASS device gl46 draws=121 pixels=123904 hash=936cb519\n");
+     let valid = |o: &str, e: &str| verify("device", "gl46", o, e, "0\n", obs, &rows).is_some();
+     assert!(valid(&out, &err));
+     for row in out.split_inclusive('\n') {

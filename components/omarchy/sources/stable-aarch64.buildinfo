@@ -1,0 +1,11 @@
+commit=8942f190496a2205f2f38536d3c7feb6ca427f96
+channel=stable
+arch=aarch64
+platform=--arch aarch64
+source_date_epoch=1796220287
+sha256=22a8bed537f8983c06c2ce262f73810ea6f382ffd48807b1df221e48e2f0c37d
+db https://pkgs.omarchy.org/stable/aarch64/omarchy.db 4d9f742d0db080e4f8a1261cd88a6d533628edfbeb7cb49cfaa9cc29d236fcf4
+db https://arm-stable-mirror.omarchy.org/aarch64/core/core.db 35aff8083b417a78b238d9af57350276d569b259cd553e5c397e936157747e4e
+db https://arm-stable-mirror.omarchy.org/aarch64/extra/extra.db 6a03f4986a61e6c437c7685c4cdb8e227f9c6f334ba9b27479fbc1a3635652cf
+db https://arm-stable-mirror.omarchy.org/aarch64/alarm/alarm.db f8c9c2192bbe546dbab23d642726677104c14bd4f8753868c80f90a25ba8575f
+db https://arm-stable-mirror.omarchy.org/aarch64/aur/aur.db 22edeefb28fca2576213caae657e5e5819a05302de93ab6f5916ca6d75dfe4cc

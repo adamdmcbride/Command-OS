@@ -1,0 +1,4 @@
+title Command OS Intel 7.4-rc7
+linux /EFI/Command/linux74
+initrd /EFI/Command/initramfs.img
+options console=ttyS0,115200n8 console=tty0 rw root=UUID=@ROOT@ rootfstype=ext4 systemd.show_status=yes systemd.unit=multi-user.target systemd.gpt_auto=no systemd.swap=no command.desktop=1 efi=noruntime panic=15

@@ -1,0 +1,4 @@
+BAD Fail dEQP-VK.spirv_assembly.instruction.graphics.float16.arithmetic_2.ldexp_geom
+BAD Fail dEQP-VK.spirv_assembly.instruction.graphics.float16.arithmetic_4.ldexp_vert
+CTS Fail 2
+CTS Pass 398

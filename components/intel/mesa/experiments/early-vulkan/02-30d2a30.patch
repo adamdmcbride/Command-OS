@@ -1,0 +1,1126 @@
+diff --git a/src/intel/compiler/elk/elk_fs_nir.cpp b/src/intel/compiler/elk/elk_fs_nir.cpp
+index 8a32803d50c4301d3dffe7506235c797f3642654..8c2f6101fd7e2835553c159666f1372b903f1b22 100644
+--- a/src/intel/compiler/elk/elk_fs_nir.cpp
++++ b/src/intel/compiler/elk/elk_fs_nir.cpp
+@@ -902,6 +902,39 @@ fs_nir_emit_alu(nir_to_elk_state &ntb, nir_alu_instr *instr,
+    elk_fs_reg op[NIR_MAX_VEC_COMPONENTS];
+    elk_fs_reg result = prepare_alu_destination_and_sources(ntb, bld, instr, op, need_dest);
+ 
++   /* Gfx7 has no HF execution type.  Float16 arithmetic is normally lowered to
++    * fp32 before the backend (HasVK's anv_hsw_lower_fp16), but exact NIR
++    * rules can narrow a few operations back to 16-bit sources (for example
++    * flt(f2f32(a@16), f2f32(b@16)) or f2i32(f2f32(a@16))).  Evaluate those in
++    * fp32: widen HF sources with F16TO32 and round an HF result with
++    * F32TO16 (round to nearest even), which gives the same value.
++    */
++   elk_fs_reg hf_result;
++   if (devinfo->ver < 8 && instr->op != nir_op_f2f32 &&
++       instr->op != nir_op_f2f16 && instr->op != nir_op_f2f16_rtne &&
++       instr->op != nir_op_f2f16_rtz && !nir_op_is_vec_or_mov(instr->op) &&
++       instr->op != nir_op_b32csel) {
++      for (unsigned i = 0; i < nir_op_infos[instr->op].num_inputs; i++) {
++         if (op[i].type != ELK_REGISTER_TYPE_HF)
++            continue;
++         const unsigned n = nir_src_num_components(instr->src[i].src);
++         /* Source modifiers apply to the float value, not the raw bits. */
++         elk_fs_reg raw = op[i];
++         raw.negate = false;
++         raw.abs = false;
++         elk_fs_reg wide = bld.vgrf(ELK_REGISTER_TYPE_F, n);
++         for (unsigned c = 0; c < n; c++)
++            bld.F16TO32(offset(wide, bld, c), offset(raw, bld, c));
++         wide.negate = op[i].negate;
++         wide.abs = op[i].abs;
++         op[i] = wide;
++      }
++      if (result.file != BAD_FILE && result.type == ELK_REGISTER_TYPE_HF) {
++         hf_result = result;
++         result = bld.vgrf(ELK_REGISTER_TYPE_F, instr->def.num_components);
++      }
++   }
++
+ #ifndef NDEBUG
+    /* Everything except raw moves, some type conversions, iabs, and ineg
+     * should have 8-bit sources lowered by nir_lower_bit_size in
+@@ -1339,7 +1372,10 @@ fs_nir_emit_alu(nir_to_elk_state &ntb, nir_alu_instr *instr,
+    case nir_op_fneu32: {
+       elk_fs_reg dest = result;
+ 
+-      const uint32_t bit_size =  nir_src_bit_size(instr->src[0].src);
++      /* From the operand, not the NIR source: the gfx7 HF fallback above
++       * widens 16-bit float sources to F.
++       */
++      const uint32_t bit_size = type_sz(op[0].type) * 8;
+       if (bit_size != 32) {
+          dest = bld.vgrf(op[0].type, 1);
+          bld.UNDEF(dest);
+@@ -1785,6 +1821,12 @@ fs_nir_emit_alu(nir_to_elk_state &ntb, nir_alu_instr *instr,
+       UNREACHABLE("unhandled instruction");
+    }
+ 
++   if (hf_result.file != BAD_FILE) {
++      for (unsigned c = 0; c < instr->def.num_components; c++)
++         bld.F32TO16(offset(hf_result, bld, c), offset(result, bld, c));
++      result = hf_result;
++   }
++
+    /* If we need to do a boolean resolve, replace the result with -(x & 1)
+     * to sign extend the low bit to 0/~0
+     */
+diff --git a/src/intel/compiler/elk/elk_vec4_generator.cpp b/src/intel/compiler/elk/elk_vec4_generator.cpp
+index 02af2e19255c44e09c218b09b2ba2a2a4a02ecdc..e6d2f12c7f06cac33ada97a8a3f1f5de132ee67e 100644
+--- a/src/intel/compiler/elk/elk_vec4_generator.cpp
++++ b/src/intel/compiler/elk/elk_vec4_generator.cpp
+@@ -226,7 +226,13 @@ generate_tex(struct elk_codegen *p,
+             elk_MOV(p, get_element_ud(header, 2), elk_imm_ud(dw2));
+          }
+ 
+-         elk_adjust_sampler_state_pointer(p, header, sampler_index);
++         /* convert_to_hw_regs turns BAD_FILE into the null register. */
++         if (!inst->src[0].is_null()) {
++            /* Bindless sampler handle: absolute Sampler State Pointer. */
++            elk_MOV(p, get_element_ud(header, 3), get_element_ud(src, 0));
++         } else {
++            elk_adjust_sampler_state_pointer(p, header, sampler_index);
++         }
+          elk_pop_insn_state(p);
+       }
+    }
+@@ -261,10 +267,14 @@ generate_tex(struct elk_codegen *p,
+       uint32_t surface = surface_index.ud;
+       uint32_t sampler = sampler_index.ud;
+ 
++      /* With a bindless handle, src is the handle already written to the
++       * header (M0.3), not message data: pass null so no implied move
++       * overwrites the header.
++       */
+       elk_SAMPLE(p,
+                  dst,
+                  inst->base_mrf,
+-                 src,
++                 inst->src[0].is_null() ? src : retype(elk_null_reg(), src.type),
+                  surface,
+                  sampler % 16,
+                  msg_type,
+@@ -298,6 +308,10 @@ generate_tex(struct elk_codegen *p,
+ 
+       elk_pop_insn_state(p);
+ 
++      /* A bindless handle is not message data (see above). */
++      if (!inst->src[0].is_null())
++         src = retype(elk_null_reg(), src.type);
++
+       if (inst->base_mrf != -1)
+          elk_gfx6_resolve_implied_move(p, &src, inst->base_mrf);
+ 
+diff --git a/src/intel/compiler/elk/elk_vec4_nir.cpp b/src/intel/compiler/elk/elk_vec4_nir.cpp
+index 7977b30acb9baefc389ec36c21d62dc61f7e9381..f6cc96c9df4316dff9bdb4bfc6bd8c16eb587c06 100644
+--- a/src/intel/compiler/elk/elk_vec4_nir.cpp
++++ b/src/intel/compiler/elk/elk_vec4_nir.cpp
+@@ -1832,6 +1832,7 @@ vec4_visitor::nir_emit_texture(nir_tex_instr *instr)
+    unsigned sampler = instr->sampler_index;
+    src_reg texture_reg = elk_imm_ud(texture);
+    src_reg sampler_reg = elk_imm_ud(sampler);
++   src_reg sampler_handle;
+    src_reg coordinate;
+    const glsl_type *coord_type = NULL;
+    src_reg shadow_comparator;
+@@ -1925,6 +1926,21 @@ vec4_visitor::nir_emit_texture(nir_tex_instr *instr)
+          break;
+       }
+ 
++      case nir_tex_src_sampler_handle: {
++         /* Bindless sampler (Gfx7.5): an absolute SAMPLER_STATE pointer
++          * relative to Dynamic State Base, written to header M0.3.
++          */
++         assert(devinfo->verx10 >= 75);
++         /* emit_uniformize's BROADCAST drops an Align16 swizzle (the
++          * handle is often .y of a descriptor load), so copy it first.
++          */
++         src_reg h = get_nir_src(instr->src[i].src, ELK_REGISTER_TYPE_UD, 1);
++         src_reg hx(this, glsl_uint_type());
++         emit(MOV(dst_reg(hx), h));
++         sampler_handle = emit_uniformize(hx);
++         break;
++      }
++
+       case nir_tex_src_projector:
+          UNREACHABLE("Should be lowered by nir_lower_tex");
+ 
+@@ -2004,6 +2020,7 @@ vec4_visitor::nir_emit_texture(nir_tex_instr *instr)
+        opcode == ELK_SHADER_OPCODE_TG4 ||
+        opcode == ELK_SHADER_OPCODE_TG4_OFFSET ||
+        opcode == ELK_SHADER_OPCODE_SAMPLEINFO ||
++       sampler_handle.file != BAD_FILE ||
+        is_high_sampler(devinfo, sampler_reg)) ? 1 : 0;
+    inst->base_mrf = 2;
+    inst->mlen = inst->header_size;
+@@ -2012,6 +2029,7 @@ vec4_visitor::nir_emit_texture(nir_tex_instr *instr)
+ 
+    inst->src[1] = texture_reg;
+    inst->src[2] = sampler_reg;
++   inst->src[0] = sampler_handle; /* BAD_FILE unless bindless */
+ 
+    /* MRF for the first parameter */
+    int param_base = inst->base_mrf + inst->header_size;
+diff --git a/src/intel/vulkan_hasvk/anv_batch_chain.c b/src/intel/vulkan_hasvk/anv_batch_chain.c
+index 6ffec25f71ae724e8c2c1cbcd481789bbeda925c..8a0ad241343bfd99d776a49f9c5b27a55e861d1f 100644
+--- a/src/intel/vulkan_hasvk/anv_batch_chain.c
++++ b/src/intel/vulkan_hasvk/anv_batch_chain.c
+@@ -881,6 +881,8 @@ anv_cmd_buffer_init_batch_bo_chain(struct anv_cmd_buffer *cmd_buffer)
+    if (result != VK_SUCCESS)
+       goto fail_bt_blocks;
+    cmd_buffer->last_ss_pool_center = 0;
++   util_dynarray_init(&cmd_buffer->uab_fixups, NULL);
++   cmd_buffer->uab_reloc_base = 0;
+ 
+    result = anv_cmd_buffer_new_binding_table_block(cmd_buffer);
+    if (result != VK_SUCCESS)
+@@ -907,6 +909,7 @@ anv_cmd_buffer_fini_batch_bo_chain(struct anv_cmd_buffer *cmd_buffer)
+    u_vector_finish(&cmd_buffer->bt_block_states);
+ 
+    anv_reloc_list_finish(&cmd_buffer->surface_relocs, &cmd_buffer->vk.pool->alloc);
++   util_dynarray_fini(&cmd_buffer->uab_fixups);
+ 
+    u_vector_finish(&cmd_buffer->seen_bbos);
+ 
+@@ -944,6 +947,8 @@ anv_cmd_buffer_reset_batch_bo_chain(struct anv_cmd_buffer *cmd_buffer)
+ 
+    anv_reloc_list_clear(&cmd_buffer->surface_relocs);
+    cmd_buffer->last_ss_pool_center = 0;
++   util_dynarray_clear(&cmd_buffer->uab_fixups);
++   cmd_buffer->uab_reloc_base = 0;
+ 
+    /* Reset the list of seen buffers */
+    cmd_buffer->seen_bbos.head = 0;
+@@ -1170,6 +1175,10 @@ anv_cmd_buffer_add_secondary(struct anv_cmd_buffer *primary,
+ 
+    anv_reloc_list_append(&primary->surface_relocs, &primary->vk.pool->alloc,
+                          &secondary->surface_relocs, 0);
++
++   /* Update-after-bind entries of the secondary are refreshed with the
++    * primary at submit (their relocs go to the primary's list). */
++   util_dynarray_append_dynarray(&primary->uab_fixups, &secondary->uab_fixups);
+ }
+ 
+ /* Most submissions fit here. The kernel consumes both tables before
+@@ -2324,6 +2333,10 @@ anv_queue_submit_locked(struct anv_queue *queue,
+       STATIC_ASSERT(offsetof(struct anv_cmd_buffer, vk) == 0);
+       struct vk_command_buffer **vk_cmd_buffers = submit->command_buffers;
+       struct anv_cmd_buffer **cmd_buffers = (void *)vk_cmd_buffers;
++      /* Command HasVK: refresh update-after-bind binding-table entries from
++       * the descriptor sets' contents at submit time. */
++      for (uint32_t n = 0; n < submit->command_buffer_count; n++)
++         anv_genX(queue->device->info, cmd_buffer_apply_uab_fixups)(cmd_buffers[n]);
+       uint32_t start = 0;
+       uint32_t end = submit->command_buffer_count;
+       struct anv_query_pool *perf_query_pool =
+diff --git a/src/intel/vulkan_hasvk/anv_descriptor_set.c b/src/intel/vulkan_hasvk/anv_descriptor_set.c
+index 970e669b790e63c5d5b122f804fd40b953568c00..bb35c471f927d22017d5dfbe6013fb55e36d8d9a 100644
+--- a/src/intel/vulkan_hasvk/anv_descriptor_set.c
++++ b/src/intel/vulkan_hasvk/anv_descriptor_set.c
+@@ -276,7 +276,12 @@ anv_descriptor_requires_bindless(const struct anv_physical_device *pdevice,
+       VK_DESCRIPTOR_BINDING_UPDATE_UNUSED_WHILE_PENDING_BIT |
+       VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT;
+ 
+-   return (binding->flags & flags_requiring_bindless) != 0;
++   /* Command HasVK: descriptors without a bindless form (surfaces on
++    * Gfx7/8) stay in the binding table; update-after-bind is handled by
++    * refreshing their binding-table entries at submit time.
++    */
++   return (binding->flags & flags_requiring_bindless) != 0 &&
++          anv_descriptor_supports_bindless(pdevice, binding, sampler);
+ }
+ 
+ void anv_GetDescriptorSetLayoutSupport(
+@@ -289,6 +294,9 @@ void anv_GetDescriptorSetLayoutSupport(
+ 
+    uint32_t surface_count[MESA_VULKAN_SHADER_STAGES] = { 0, };
+    VkDescriptorType varying_desc_type = VK_DESCRIPTOR_TYPE_MAX_ENUM;
++   uint32_t varying_count = 0;
++   VkShaderStageFlags varying_stages = 0;
++   bool varying_in_table = false;
+    bool needs_descriptor_buffer = false;
+ 
+    const VkDescriptorSetLayoutBindingFlagsCreateInfo *binding_flags_info =
+@@ -315,8 +323,14 @@ void anv_GetDescriptorSetLayoutSupport(
+       if (anv_needs_descriptor_buffer(binding->descriptorType, desc_data))
+          needs_descriptor_buffer = true;
+ 
+-      if (flags & VK_DESCRIPTOR_BINDING_VARIABLE_DESCRIPTOR_COUNT_BIT)
++      if (flags & VK_DESCRIPTOR_BINDING_VARIABLE_DESCRIPTOR_COUNT_BIT) {
+          varying_desc_type = binding->descriptorType;
++         varying_count = binding->descriptorCount;
++         varying_stages = binding->stageFlags;
++         varying_in_table = binding->descriptorType != VK_DESCRIPTOR_TYPE_SAMPLER &&
++                            binding->descriptorType != VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK &&
++                            !anv_descriptor_data_supports_bindless(pdevice, desc_data, false);
++      }
+ 
+       switch (binding->descriptorType) {
+       case VK_DESCRIPTOR_TYPE_SAMPLER:
+@@ -365,6 +379,17 @@ void anv_GetDescriptorSetLayoutSupport(
+    if (vdcls != NULL) {
+       if (varying_desc_type == VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK) {
+          vdcls->maxVariableDescriptorCount = MAX_INLINE_UNIFORM_BLOCK_SIZE;
++      } else if (varying_desc_type != VK_DESCRIPTOR_TYPE_MAX_ENUM &&
++                 varying_in_table) {
++         /* Command HasVK: surfaces without a bindless form live in the
++          * binding table; the variable binding gets what is left of it. */
++         uint32_t left = UINT16_MAX;
++         anv_foreach_stage(s, varying_stages) {
++            uint32_t others = surface_count[s] - varying_count;
++            uint32_t room = MAX_BINDING_TABLE_SIZE - MAX_RTS - 1 - 2 * (device->info->platform == INTEL_PLATFORM_HSW);
++            left = MIN2(left, others < room ? room - others : 0);
++         }
++         vdcls->maxVariableDescriptorCount = left;
+       } else if (varying_desc_type != VK_DESCRIPTOR_TYPE_MAX_ENUM) {
+          vdcls->maxVariableDescriptorCount = UINT16_MAX;
+       } else {
+diff --git a/src/intel/vulkan_hasvk/anv_device.c b/src/intel/vulkan_hasvk/anv_device.c
+index d893c82dbc6b901ce083fd965150ad6b27c358b7..3d238d66f84b6a9b549fc01332447346aa47148a 100644
+--- a/src/intel/vulkan_hasvk/anv_device.c
++++ b/src/intel/vulkan_hasvk/anv_device.c
+@@ -444,32 +444,33 @@ get_features(const struct anv_physical_device *pdevice,
+       .storagePushConstant8                = pdevice->info.verx10 >= 75,
+       .shaderBufferInt64Atomics            = false,
+       .shaderSharedInt64Atomics            = false,
+-      .shaderFloat16                       = pdevice->info.ver >= 8 && !pdevice->instance->drirc.performance.no_16bit,
++      .shaderFloat16                       = (pdevice->info.ver >= 8 || pdevice->info.platform == INTEL_PLATFORM_HSW) &&
++                                             !pdevice->instance->drirc.performance.no_16bit,
+       .shaderInt8                          = pdevice->info.verx10 >= 75,
+       .shaderSubgroupRotate                = pdevice->info.platform == INTEL_PLATFORM_HSW,
+       .shaderSubgroupRotateClustered       = pdevice->info.platform == INTEL_PLATFORM_HSW,
+ 
+       .descriptorIndexing                                 = false,
+-      .shaderInputAttachmentArrayDynamicIndexing          = false,
++      .shaderInputAttachmentArrayDynamicIndexing          = pdevice->info.platform == INTEL_PLATFORM_HSW,
+       .shaderUniformTexelBufferArrayDynamicIndexing       = pdevice->info.platform == INTEL_PLATFORM_HSW,
+       .shaderStorageTexelBufferArrayDynamicIndexing       = pdevice->info.platform == INTEL_PLATFORM_HSW,
+-      .shaderUniformBufferArrayNonUniformIndexing         = false,
+-      .shaderSampledImageArrayNonUniformIndexing          = false,
+-      .shaderStorageBufferArrayNonUniformIndexing         = false,
+-      .shaderStorageImageArrayNonUniformIndexing          = false,
+-      .shaderInputAttachmentArrayNonUniformIndexing       = false,
+-      .shaderUniformTexelBufferArrayNonUniformIndexing    = false,
+-      .shaderStorageTexelBufferArrayNonUniformIndexing    = false,
++      .shaderUniformBufferArrayNonUniformIndexing         = pdevice->info.platform == INTEL_PLATFORM_HSW,
++      .shaderSampledImageArrayNonUniformIndexing          = pdevice->info.platform == INTEL_PLATFORM_HSW,
++      .shaderStorageBufferArrayNonUniformIndexing         = pdevice->info.platform == INTEL_PLATFORM_HSW,
++      .shaderStorageImageArrayNonUniformIndexing          = pdevice->info.platform == INTEL_PLATFORM_HSW,
++      .shaderInputAttachmentArrayNonUniformIndexing       = pdevice->info.platform == INTEL_PLATFORM_HSW,
++      .shaderUniformTexelBufferArrayNonUniformIndexing    = pdevice->info.platform == INTEL_PLATFORM_HSW,
++      .shaderStorageTexelBufferArrayNonUniformIndexing    = pdevice->info.platform == INTEL_PLATFORM_HSW,
+       .descriptorBindingUniformBufferUpdateAfterBind      = false,
+-      .descriptorBindingSampledImageUpdateAfterBind       = false,
+-      .descriptorBindingStorageImageUpdateAfterBind       = false,
+-      .descriptorBindingStorageBufferUpdateAfterBind      = false,
+-      .descriptorBindingUniformTexelBufferUpdateAfterBind = false,
+-      .descriptorBindingStorageTexelBufferUpdateAfterBind = false,
+-      .descriptorBindingUpdateUnusedWhilePending          = false,
+-      .descriptorBindingPartiallyBound                    = false,
+-      .descriptorBindingVariableDescriptorCount           = false,
+-      .runtimeDescriptorArray                             = false,
++      .descriptorBindingSampledImageUpdateAfterBind       = pdevice->info.platform == INTEL_PLATFORM_HSW,
++      .descriptorBindingStorageImageUpdateAfterBind       = pdevice->info.platform == INTEL_PLATFORM_HSW,
++      .descriptorBindingStorageBufferUpdateAfterBind      = pdevice->info.platform == INTEL_PLATFORM_HSW,
++      .descriptorBindingUniformTexelBufferUpdateAfterBind = pdevice->info.platform == INTEL_PLATFORM_HSW,
++      .descriptorBindingStorageTexelBufferUpdateAfterBind = pdevice->info.platform == INTEL_PLATFORM_HSW,
++      .descriptorBindingUpdateUnusedWhilePending          = pdevice->info.platform == INTEL_PLATFORM_HSW,
++      .descriptorBindingPartiallyBound                    = pdevice->info.platform == INTEL_PLATFORM_HSW,
++      .descriptorBindingVariableDescriptorCount           = pdevice->info.platform == INTEL_PLATFORM_HSW,
++      .runtimeDescriptorArray                             = pdevice->info.platform == INTEL_PLATFORM_HSW,
+ 
+       .samplerFilterMinmax                 = false,
+       .scalarBlockLayout                   = true,
+@@ -905,6 +906,27 @@ get_properties_1_2(const struct anv_physical_device *pdevice,
+    p->maxDescriptorSetUpdateAfterBindStorageImages       = max_bindless_views;
+    p->maxDescriptorSetUpdateAfterBindInputAttachments    = MAX_DESCRIPTOR_SET_INPUT_ATTACHMENTS;
+ 
++   if (!pdevice->has_a64_buffer_access) {
++      /* Command HasVK (Gfx7.x): update-after-bind surfaces stay in the
++       * binding table (entries refreshed at submit), so the per-stage limits
++       * are the binding-table ones; samplers are bindless on Haswell.
++       */
++      const uint32_t uab_samplers = pdevice->has_bindless_samplers ? UINT16_MAX : 16;
++      p->shaderStorageBufferArrayNonUniformIndexingNative   = false;
++      p->maxPerStageDescriptorUpdateAfterBindSamplers       = uab_samplers;
++      p->maxPerStageDescriptorUpdateAfterBindUniformBuffers = 200;
++      p->maxDescriptorSetUpdateAfterBindUniformBuffers      = 9 * 200;
++      p->maxPerStageDescriptorUpdateAfterBindStorageBuffers = 200;
++      p->maxPerStageDescriptorUpdateAfterBindSampledImages  = 200;
++      p->maxPerStageDescriptorUpdateAfterBindStorageImages  = MAX_IMAGES;
++      p->maxPerStageUpdateAfterBindResources                = MAX_BINDING_TABLE_SIZE - MAX_RTS - 1 -
++                                                              2 * (pdevice->info.platform == INTEL_PLATFORM_HSW);
++      p->maxDescriptorSetUpdateAfterBindSamplers            = uab_samplers;
++      p->maxDescriptorSetUpdateAfterBindStorageBuffers      = 9 * 200;
++      p->maxDescriptorSetUpdateAfterBindSampledImages       = 9 * 200;
++      p->maxDescriptorSetUpdateAfterBindStorageImages       = 6 * MAX_IMAGES;
++   }
++
+    /* We support all of the depth resolve modes */
+    p->supportedDepthResolveModes    = VK_RESOLVE_MODE_SAMPLE_ZERO_BIT |
+                                       VK_RESOLVE_MODE_AVERAGE_BIT |
+@@ -1019,8 +1041,18 @@ get_properties(const struct anv_physical_device *pdevice,
+    if (!os_get_page_size(&page_size))
+       page_size = 4096;         /* fallback */
+ 
+-   const uint32_t max_ssbos = pdevice->has_a64_buffer_access ? UINT16_MAX : 64;
+-   const uint32_t max_textures = 128;
++   /* Gfx7.x without A64: every buffer and image a shader uses statically
++    * takes a binding-table entry, and only statically used bindings are put
++    * in a stage's table, so each type may go up to 200 per stage (Roadmap
++    * 2022/2026); maxPerStageResources (229) bounds their sum.
++    */
++   const uint32_t max_bt_per_type = 200;
++   const uint32_t max_ssbos = pdevice->has_a64_buffer_access ? UINT16_MAX : max_bt_per_type;
++   const uint32_t max_ubos = pdevice->has_a64_buffer_access ?
++      MAX_PER_STAGE_DESCRIPTOR_UNIFORM_BUFFERS : max_bt_per_type;
++   const uint32_t max_textures = pdevice->has_a64_buffer_access ? 128 : max_bt_per_type;
++   /* Set limits: Roadmap 2022/2026 ask for 1800 per set. */
++   const uint32_t set_mult = pdevice->has_a64_buffer_access ? 6 : 9;
+    const uint32_t max_samplers =
+       pdevice->has_bindless_samplers ? UINT16_MAX :
+       (devinfo->verx10 >= 75) ? 128 : 16;
+@@ -1122,18 +1154,18 @@ get_properties(const struct anv_physical_device *pdevice,
+       .sparseAddressSpaceSize                   = 0,
+       .maxBoundDescriptorSets                   = MAX_SETS,
+       .maxPerStageDescriptorSamplers            = max_samplers,
+-      .maxPerStageDescriptorUniformBuffers      = MAX_PER_STAGE_DESCRIPTOR_UNIFORM_BUFFERS,
++      .maxPerStageDescriptorUniformBuffers      = max_ubos,
+       .maxPerStageDescriptorStorageBuffers      = max_ssbos,
+       .maxPerStageDescriptorSampledImages       = max_textures,
+       .maxPerStageDescriptorStorageImages       = max_images,
+       .maxPerStageDescriptorInputAttachments    = MAX_PER_STAGE_DESCRIPTOR_INPUT_ATTACHMENTS,
+       .maxPerStageResources                     = max_per_stage,
+       .maxDescriptorSetSamplers                 = 6 * max_samplers, /* number of stages * maxPerStageDescriptorSamplers */
+-      .maxDescriptorSetUniformBuffers           = 6 * MAX_PER_STAGE_DESCRIPTOR_UNIFORM_BUFFERS,           /* number of stages * maxPerStageDescriptorUniformBuffers */
++      .maxDescriptorSetUniformBuffers           = set_mult * max_ubos,           /* number of stages * maxPerStageDescriptorUniformBuffers */
+       .maxDescriptorSetUniformBuffersDynamic    = MAX_DYNAMIC_BUFFERS / 2,
+-      .maxDescriptorSetStorageBuffers           = 6 * max_ssbos,    /* number of stages * maxPerStageDescriptorStorageBuffers */
++      .maxDescriptorSetStorageBuffers           = set_mult * max_ssbos,    /* number of stages * maxPerStageDescriptorStorageBuffers */
+       .maxDescriptorSetStorageBuffersDynamic    = MAX_DYNAMIC_BUFFERS / 2,
+-      .maxDescriptorSetSampledImages            = 6 * max_textures, /* number of stages * maxPerStageDescriptorSampledImages */
++      .maxDescriptorSetSampledImages            = set_mult * max_textures, /* number of stages * maxPerStageDescriptorSampledImages */
+       .maxDescriptorSetStorageImages            = 6 * max_images,   /* number of stages * maxPerStageDescriptorStorageImages */
+       .maxDescriptorSetInputAttachments         = MAX_DESCRIPTOR_SET_INPUT_ATTACHMENTS,
+       .maxVertexInputAttributes                 = MAX_VES,
+@@ -1298,9 +1330,12 @@ get_properties(const struct anv_physical_device *pdevice,
+       props->maxDescriptorSetTotalUniformBuffersDynamic = MAX_DYNAMIC_BUFFERS;
+       props->maxDescriptorSetTotalStorageBuffersDynamic = MAX_DYNAMIC_BUFFERS;
+       props->maxDescriptorSetTotalBuffersDynamic = MAX_DYNAMIC_BUFFERS;
+-      props->maxDescriptorSetUpdateAfterBindTotalUniformBuffersDynamic = 0;
+-      props->maxDescriptorSetUpdateAfterBindTotalStorageBuffersDynamic = 0;
+-      props->maxDescriptorSetUpdateAfterBindTotalBuffersDynamic = 0;
++      /* Dynamic buffers are bound per command buffer (never update-after-
++       * bind themselves), so an update-after-bind pool holds as many as any.
++       */
++      props->maxDescriptorSetUpdateAfterBindTotalUniformBuffersDynamic = MAX_DYNAMIC_BUFFERS;
++      props->maxDescriptorSetUpdateAfterBindTotalStorageBuffersDynamic = MAX_DYNAMIC_BUFFERS;
++      props->maxDescriptorSetUpdateAfterBindTotalBuffersDynamic = MAX_DYNAMIC_BUFFERS;
+    }
+ 
+    /* VK_KHR_maintenance9: unbound vertex attributes read (0,0,0,0), see
+@@ -1944,7 +1979,11 @@ anv_physical_device_try_create(struct vk_instance *vk_instance,
+     * message header.  However, we've not bothered to wire it up for vec4 so
+     * we leave it disabled on gfx7.
+     */
+-   device->has_bindless_samplers = device->info.ver >= 8;
++   device->has_bindless_samplers = device->info.verx10 >= 75;
++   /* Command HasVK: vec4 (Haswell VS/TCS/TES/GS) is wired up in elk now;
++    * Haswell has the header Sampler State Pointer (Ivy Bridge does not take
++    * pointers past the 16-entry window in elk), so Gfx7.5 gets bindless
++    * samplers too. */
+ 
+    /* Check if we can read the GPU timestamp register from the CPU */
+    uint64_t u64_ignore;
+diff --git a/src/intel/vulkan_hasvk/anv_genX.h b/src/intel/vulkan_hasvk/anv_genX.h
+index 8c0886d0544337a551c05ed93f3c40d881bf7ed4..1edd3cee35060ae91a7a09c71cf44c7896209f06 100644
+--- a/src/intel/vulkan_hasvk/anv_genX.h
++++ b/src/intel/vulkan_hasvk/anv_genX.h
+@@ -58,6 +58,8 @@ void genX(cmd_buffer_emit_state_base_address)(struct anv_cmd_buffer *cmd_buffer)
+ 
+ void genX(cmd_buffer_apply_pipe_flushes)(struct anv_cmd_buffer *cmd_buffer);
+ 
++void genX(cmd_buffer_apply_uab_fixups)(struct anv_cmd_buffer *cmd_buffer);
++
+ void genX(cmd_buffer_emit_gfx7_depth_flush)(struct anv_cmd_buffer *cmd_buffer);
+ 
+ void genX(cmd_buffer_set_binding_for_gfx8_vb_flush)(struct anv_cmd_buffer *cmd_buffer,
+diff --git a/src/intel/vulkan_hasvk/anv_hsw_fp16.cpp b/src/intel/vulkan_hasvk/anv_hsw_fp16.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..d1abc40db678741d8175a66fa46ece0412c49ed5
+--- /dev/null
++++ b/src/intel/vulkan_hasvk/anv_hsw_fp16.cpp
+@@ -0,0 +1,179 @@
++/*
++ * Copyright © 2026 Command OS contributors
++ * SPDX-License-Identifier: MIT
++ *
++ * shaderFloat16 on Haswell.  Gen7.5 EUs have no HF execution type (it arrives
++ * with Gen8), but they convert in hardware (F32TO16 / F16TO32).  Every 16-bit
++ * float operation is computed in fp32 and rounded back to fp16 (round to
++ * nearest even).  For + - * / and sqrt this is exact: an fp32 result rounded
++ * to fp16 equals the correctly rounded fp16 result because 24 >= 2 * 11 + 2
++ * (Figueroa, "When is double rounding innocuous?", 1995).  ffma16 is computed
++ * unfused (fp16-rounded product, then fp16-rounded sum), which Vulkan allows
++ * for OpFma's precision.  16-bit float values stay 16-bit in registers and
++ * memory; only their arithmetic moves to fp32.  Runs in HasVK before ELK so
++ * the shared compiler is unchanged.  C++ (owner rule R-0663: new driver code
++ * is C++ or Rust); the entry point keeps C linkage for anv_pipeline.c.
++ */
++
++#include "nir_builder.h"
++
++/* Declared in anv_nir.h (which pulls in C-only HasVK headers). */
++extern "C" bool anv_hsw_lower_fp16(nir_shader *nir);
++
++namespace {
++
++bool
++is_f16(nir_alu_type t, unsigned actual)
++{
++   return nir_alu_type_get_base_type(t) == nir_type_float &&
++          (nir_alu_type_get_type_size(t) == 16 ||
++           (nir_alu_type_get_type_size(t) == 0 && actual == 16));
++}
++
++bool
++alu_uses_f16(const nir_alu_instr *alu)
++{
++   const nir_op_info *info = &nir_op_infos[alu->op];
++   if (is_f16(info->output_type, alu->def.bit_size))
++      return true;
++   for (unsigned i = 0; i < info->num_inputs; i++)
++      if (is_f16(info->input_types[i], alu->src[i].src.ssa->bit_size))
++         return true;
++   return false;
++}
++
++unsigned
++bit_size_cb(const nir_instr *instr, void *data)
++{
++   switch (instr->type) {
++   case nir_instr_type_alu: {
++      const nir_alu_instr *alu = nir_instr_as_alu(instr);
++      if (nir_op_infos[alu->op].is_conversion)
++         return 0;
++      return alu_uses_f16(alu) ? 32 : 0;
++   }
++   case nir_instr_type_intrinsic: {
++      const nir_intrinsic_instr *in = nir_instr_as_intrinsic(instr);
++      switch (in->intrinsic) {
++      case nir_intrinsic_reduce:
++      case nir_intrinsic_inclusive_scan:
++      case nir_intrinsic_exclusive_scan: {
++         const nir_op op = (nir_op)nir_intrinsic_reduction_op(in);
++         return in->def.bit_size == 16 &&
++                nir_alu_type_get_base_type(nir_op_infos[op].input_types[0]) ==
++                   nir_type_float ? 32u : 0u;
++      }
++      case nir_intrinsic_vote_feq:
++         return in->src[0].ssa->bit_size == 16 ? 32 : 0;
++      default:
++         return 0;
++      }
++   }
++   default:
++      return 0;
++   }
++}
++
++/* Conversions and fused ops the generic bit-size pass cannot express. */
++bool
++lower_special(nir_builder *b, nir_instr *instr, void *data)
++{
++   if (instr->type == nir_instr_type_intrinsic) {
++      nir_intrinsic_instr *in = nir_instr_as_intrinsic(instr);
++      switch (in->intrinsic) {
++      case nir_intrinsic_ddx:
++      case nir_intrinsic_ddx_fine:
++      case nir_intrinsic_ddx_coarse:
++      case nir_intrinsic_ddy:
++      case nir_intrinsic_ddy_fine:
++      case nir_intrinsic_ddy_coarse:
++         break;
++      default:
++         return false;
++      }
++      if (in->def.bit_size != 16)
++         return false;
++      b->cursor = nir_before_instr(instr);
++      b->fp_math_ctrl = nir_fp_exact;
++      nir_def *src = nir_f2f32(b, in->src[0].ssa);
++      nir_intrinsic_instr *n =
++         nir_instr_as_intrinsic(nir_instr_clone(b->shader, instr));
++      n->src[0] = nir_src_for_ssa(src);
++      n->def.bit_size = 32;
++      nir_builder_instr_insert(b, &n->instr);
++      nir_def_replace(&in->def, nir_f2f16_rtne(b, &n->def));
++      return true;
++   }
++
++   if (instr->type != nir_instr_type_alu)
++      return false;
++   nir_alu_instr *alu = nir_instr_as_alu(instr);
++   const unsigned dst = alu->def.bit_size;
++   const unsigned src = alu->src[0].src.ssa->bit_size;
++   b->cursor = nir_before_instr(instr);
++   b->fp_math_ctrl = alu->fp_math_ctrl | nir_fp_exact;
++   nir_def *x = nir_ssa_for_alu_src(b, alu, 0);
++   nir_def *r = nullptr;
++
++   switch (alu->op) {
++   case nir_op_ffma:
++   case nir_op_ffma_weak:
++      if (dst != 16)
++         return false;
++      r = nir_fadd(b, nir_fmul(b, x, nir_ssa_for_alu_src(b, alu, 1)),
++                   nir_ssa_for_alu_src(b, alu, 2));
++      break;
++   case nir_op_i2f16:
++   case nir_op_u2f16:
++   case nir_op_b2f16:
++      /* |int| <= 65504 is exact in fp32; larger values overflow fp16 to
++       * infinity either way, so one rounding step decides the result. */
++      r = nir_f2f16_rtne(b, nir_type_convert(b, x,
++             nir_op_infos[alu->op].input_types[0], nir_type_float32,
++             nir_rounding_mode_undef));
++      break;
++   default:
++      if (!nir_op_infos[alu->op].is_conversion || src != 16 ||
++          !is_f16(nir_op_infos[alu->op].input_types[0], src))
++         return false;
++      if (alu->op == nir_op_f2f32 || alu->op == nir_op_f2f64)
++         return false; /* F16TO32 in hardware (f2f64 goes through f2f32) */
++      /* f2i*, f2u*, f2b*: exact widening first */
++      r = nir_build_alu1(b, alu->op, nir_f2f32(b, x));
++      break;
++   }
++   nir_def_replace(&alu->def, r);
++   return true;
++}
++
++/* The fp32 results must be rounded to fp16 at every step: mark every fp16
++ * operation exact, so the conversions nir_lower_bit_size inserts inherit it
++ * and the inexact conversion-chain rules (~f2f32(f2f16(a)) -> a,
++ * ~f2i(f2f16(a)) -> f2i(a)) cannot drop a rounding step. */
++bool
++mark_exact(nir_builder *b, nir_instr *instr, void *data)
++{
++   if (instr->type != nir_instr_type_alu)
++      return false;
++   nir_alu_instr *alu = nir_instr_as_alu(instr);
++   const bool conv_to_f16 = nir_op_infos[alu->op].is_conversion &&
++                            alu->def.bit_size == 16 &&
++                            nir_alu_type_get_base_type(nir_op_infos[alu->op].output_type) == nir_type_float;
++   if (!alu_uses_f16(alu) && !conv_to_f16)
++      return false;
++   alu->fp_math_ctrl |= nir_op_valid_fp_math_ctrl(alu->op, nir_fp_exact);
++   return true;
++}
++
++} /* namespace */
++
++extern "C" bool
++anv_hsw_lower_fp16(nir_shader *nir)
++{
++   nir_shader_instructions_pass(nir, mark_exact, nir_metadata_all, nullptr);
++   bool progress = nir_shader_instructions_pass(nir, lower_special,
++                                                nir_metadata_control_flow,
++                                                nullptr);
++   progress |= nir_lower_bit_size(nir, bit_size_cb, nullptr);
++   return progress;
++}
+diff --git a/src/intel/vulkan_hasvk/anv_nir.h b/src/intel/vulkan_hasvk/anv_nir.h
+index f195465091c75d8827e90fa8eaa443480a7e107d..937b9589e9187b96a3b55890c9100aa8c0b2e8c1 100644
+--- a/src/intel/vulkan_hasvk/anv_nir.h
++++ b/src/intel/vulkan_hasvk/anv_nir.h
+@@ -33,6 +33,8 @@ extern "C" {
+ 
+ bool anv_nir_lower_multiview(nir_shader *shader, uint32_t view_mask);
+ 
++bool anv_hsw_lower_fp16(nir_shader *nir);
++
+ bool anv_nir_lower_ycbcr_textures(nir_shader *shader,
+                                   const struct anv_pipeline_layout *layout);
+ 
+diff --git a/src/intel/vulkan_hasvk/anv_nir_apply_pipeline_layout.c b/src/intel/vulkan_hasvk/anv_nir_apply_pipeline_layout.c
+index 442d34258525c23649c2ce949ab08a11d4706f36..82f3fee8d706e49dff28a36f40b1ef2585be8edf 100644
+--- a/src/intel/vulkan_hasvk/anv_nir_apply_pipeline_layout.c
++++ b/src/intel/vulkan_hasvk/anv_nir_apply_pipeline_layout.c
+@@ -1356,6 +1356,9 @@ anv_nir_apply_pipeline_layout(nir_shader *shader,
+                         .set = set,
+                         .index = binding->descriptor_index + i,
+                         .plane = p,
++                        .update_after_bind = (binding->flags &
++                           (VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT |
++                            VK_DESCRIPTOR_BINDING_UPDATE_UNUSED_WHILE_PENDING_BIT)) != 0,
+                      };
+                }
+             }
+diff --git a/src/intel/vulkan_hasvk/anv_pipeline.c b/src/intel/vulkan_hasvk/anv_pipeline.c
+index 8e510b5f28ed393bdb808378104e5220261cf0bf..7841641642c1c4f689bfa60d211826444e32a60c 100644
+--- a/src/intel/vulkan_hasvk/anv_pipeline.c
++++ b/src/intel/vulkan_hasvk/anv_pipeline.c
+@@ -131,6 +131,7 @@ anv_shader_stage_to_nir(struct anv_device *device,
+          .lower_quad_vote = true,
+       };
+       NIR_PASS(_, nir, nir_lower_subgroups, &quad_vote);
++      NIR_PASS(_, nir, anv_hsw_lower_fp16);
+    }
+    elk_preprocess_nir(compiler, nir, &opts);
+ 
+@@ -553,6 +554,13 @@ anv_pipeline_lower_nir(struct anv_pipeline *pipeline,
+       nir_lower_non_uniform_texture_access | nir_lower_non_uniform_image_access |
+       nir_lower_non_uniform_texture_query | nir_lower_non_uniform_image_query;
+ 
++   /* Command HasVK: without A64 messages, UBOs and SSBOs are binding-table
++    * surfaces on Gfx7, so non-uniform indices need the waterfall loop too.
++    */
++   if (!pdevice->has_a64_buffer_access)
++      lower_non_uniform_access_types |= nir_lower_non_uniform_ubo_access |
++                                        nir_lower_non_uniform_ssbo_access;
++
+    /* In practice, most shaders do not have non-uniform-qualified
+     * accesses (see
+     * https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/17558#note_1475069)
+diff --git a/src/intel/vulkan_hasvk/anv_private.h b/src/intel/vulkan_hasvk/anv_private.h
+index 8e7441aeb1696d2c360bb13f6c7341eed66307ac..4aab33a09b9c88bee4be1d54ca809a9901535185 100644
+--- a/src/intel/vulkan_hasvk/anv_private.h
++++ b/src/intel/vulkan_hasvk/anv_private.h
+@@ -1895,10 +1895,20 @@ struct anv_pipeline_binding {
+    /** For a storage image, whether it requires a lowered surface */
+    uint8_t lowered_storage_surface;
+ 
+-   /** Pad to 64 bits so that there are no holes and we can safely memcmp
+-    * assuming POD zero-initialization.
++   /** Command HasVK: the binding has UPDATE_AFTER_BIND or
++    * UPDATE_UNUSED_WHILE_PENDING; its binding-table entry is rewritten at
++    * submit time from the descriptor set's current contents.  (Also pads to
++    * 64 bits so the struct can be memcmp'd.)
+     */
+-   uint8_t pad;
++   uint8_t update_after_bind;
++};
++
++/* A binding-table entry to refresh at submit (update-after-bind). */
++struct anv_uab_fixup {
++   uint32_t *bt_entry;
++   uint32_t state_offset;
++   const struct anv_descriptor_set *set;
++   struct anv_pipeline_binding binding;
+ };
+ 
+ struct anv_push_range {
+@@ -2544,6 +2554,11 @@ struct anv_cmd_buffer {
+    struct anv_state                             bt_next;
+ 
+    struct anv_reloc_list                        surface_relocs;
++   /** Command HasVK update-after-bind: entries to refresh at submit, and the
++    * surface reloc count at EndCommandBuffer (relocs for refreshed entries
++    * are re-added after it on every submit). */
++   struct util_dynarray                         uab_fixups;
++   uint32_t                                     uab_reloc_base;
+    /** Last seen surface state block pool center bo offset */
+    uint32_t                                     last_ss_pool_center;
+ 
+diff --git a/src/intel/vulkan_hasvk/genX_cmd_buffer.c b/src/intel/vulkan_hasvk/genX_cmd_buffer.c
+index 258701f33185c3022cb0a86db58feab4fe8c2a03..1ad5eb165ddd16c71d7b2ebc948de66776a7c3e9 100644
+--- a/src/intel/vulkan_hasvk/genX_cmd_buffer.c
++++ b/src/intel/vulkan_hasvk/genX_cmd_buffer.c
+@@ -1527,6 +1527,8 @@ genX(EndCommandBuffer)(
+ 
+    anv_cmd_buffer_end_batch_buffer(cmd_buffer);
+ 
++   cmd_buffer->uab_reloc_base = cmd_buffer->surface_relocs.num_relocs;
++
+    return VK_SUCCESS;
+ }
+ 
+@@ -2145,6 +2147,120 @@ cmd_buffer_alloc_push_constants(struct anv_cmd_buffer *cmd_buffer)
+    cmd_buffer->state.push_constants_dirty |= VK_SHADER_STAGE_ALL_GRAPHICS;
+ }
+ 
++/* Surface state for a non-dynamic descriptor, as the binding table needs it
++ * (shared by emit_binding_table and the update-after-bind refresh at submit).
++ * Returns a zero state for descriptors without a surface (samplers).
++ */
++static struct anv_state
++descriptor_surface_state(struct anv_cmd_buffer *cmd_buffer,
++                         const struct anv_descriptor *desc,
++                         const struct anv_pipeline_binding *binding,
++                         bool need_client_mem_relocs)
++{
++   struct anv_state surface_state;
++   switch (desc->type) {
++   case VK_DESCRIPTOR_TYPE_SAMPLER:
++      /* Nothing for us to do here */
++      return (struct anv_state) { 0, };
++
++   case VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER:
++   case VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE:
++   case VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT: {
++      if (desc->image_view) {
++         struct anv_surface_state sstate =
++            (desc->layout == VK_IMAGE_LAYOUT_GENERAL) ?
++            desc->image_view->planes[binding->plane].general_sampler_surface_state :
++            desc->image_view->planes[binding->plane].optimal_sampler_surface_state;
++         surface_state = sstate.state;
++         assert(surface_state.alloc_size);
++         if (need_client_mem_relocs)
++            add_surface_state_relocs(cmd_buffer, sstate);
++      } else {
++         surface_state = cmd_buffer->device->null_surface_state;
++      }
++      break;
++   }
++
++   case VK_DESCRIPTOR_TYPE_STORAGE_IMAGE: {
++      if (desc->image_view) {
++         struct anv_surface_state sstate =
++            binding->lowered_storage_surface
++            ? desc->image_view->planes[binding->plane].lowered_storage_surface_state
++            : desc->image_view->planes[binding->plane].storage_surface_state;
++         surface_state = sstate.state;
++         assert(surface_state.alloc_size);
++         if (surface_state.offset == 0) {
++            mesa_loge("Bound a image to a descriptor where the "
++                      "descriptor does not have NonReadable "
++                      "set and the image does not have a "
++                      "corresponding SPIR-V format enum.");
++            struct vk_instance *instance =
++               &cmd_buffer->device->physical->instance->vk;
++            vk_debug_report(&instance->debug_report,
++                            VK_DEBUG_REPORT_ERROR_BIT_EXT,
++                            &desc->image_view->vk.base,
++                            __LINE__, 0, "anv",
++                            "Bound a image to a descriptor where the "
++                            "descriptor does not have NonReadable "
++                            "set and the image does not have a "
++                            "corresponding SPIR-V format enum.");
++         }
++         if (surface_state.offset && need_client_mem_relocs)
++            add_surface_state_relocs(cmd_buffer, sstate);
++      } else {
++         surface_state = cmd_buffer->device->null_surface_state;
++      }
++      break;
++   }
++
++   case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER:
++   case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER:
++      if (desc->set_buffer_view) {
++         surface_state = desc->set_buffer_view->surface_state;
++         assert(surface_state.alloc_size);
++         if (need_client_mem_relocs) {
++            add_surface_reloc(cmd_buffer, surface_state,
++                              desc->set_buffer_view->address);
++         }
++      } else {
++         surface_state = cmd_buffer->device->null_surface_state;
++      }
++      break;
++
++   case VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER:
++      if (desc->buffer_view) {
++         surface_state = desc->buffer_view->surface_state;
++         assert(surface_state.alloc_size);
++         if (need_client_mem_relocs) {
++            add_surface_reloc(cmd_buffer, surface_state,
++                              desc->buffer_view->address);
++         }
++      } else {
++         surface_state = cmd_buffer->device->null_surface_state;
++      }
++      break;
++
++   case VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER:
++      if (desc->buffer_view) {
++         surface_state = binding->lowered_storage_surface
++            ? desc->buffer_view->lowered_storage_surface_state
++            : desc->buffer_view->storage_surface_state;
++         assert(surface_state.alloc_size);
++         if (need_client_mem_relocs) {
++            add_surface_reloc(cmd_buffer, surface_state,
++                              desc->buffer_view->address);
++         }
++      } else {
++         surface_state = cmd_buffer->device->null_surface_state;
++      }
++      break;
++
++   default:
++      UNREACHABLE("Invalid descriptor type");
++   }
++   return surface_state;
++}
++
+ static VkResult
+ emit_binding_table(struct anv_cmd_buffer *cmd_buffer,
+                    struct anv_cmd_pipeline_state *pipe_state,
+@@ -2300,150 +2416,78 @@ emit_binding_table(struct anv_cmd_buffer *cmd_buffer,
+              * safe to just skip those bindings that are OOB.
+              */
+             assert(binding->index < set->layout->descriptor_count);
++            bt_map[s] = cmd_buffer->device->null_surface_state.offset + state_offset;
+             continue;
+          }
+          const struct anv_descriptor *desc = &set->descriptors[binding->index];
+ 
+-         switch (desc->type) {
+-         case VK_DESCRIPTOR_TYPE_SAMPLER:
+-            /* Nothing for us to do here */
+-            continue;
+-
+-         case VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER:
+-         case VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE:
+-         case VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT: {
+-            if (desc->image_view) {
+-               struct anv_surface_state sstate =
+-                  (desc->layout == VK_IMAGE_LAYOUT_GENERAL) ?
+-                  desc->image_view->planes[binding->plane].general_sampler_surface_state :
+-                  desc->image_view->planes[binding->plane].optimal_sampler_surface_state;
+-               surface_state = sstate.state;
+-               assert(surface_state.alloc_size);
+-               if (need_client_mem_relocs)
+-                  add_surface_state_relocs(cmd_buffer, sstate);
+-            } else {
+-               surface_state = cmd_buffer->device->null_surface_state;
+-            }
+-            break;
+-         }
+-
+-         case VK_DESCRIPTOR_TYPE_STORAGE_IMAGE: {
+-            if (desc->image_view) {
+-               struct anv_surface_state sstate =
+-                  binding->lowered_storage_surface
+-                  ? desc->image_view->planes[binding->plane].lowered_storage_surface_state
+-                  : desc->image_view->planes[binding->plane].storage_surface_state;
+-               surface_state = sstate.state;
+-               assert(surface_state.alloc_size);
+-               if (surface_state.offset == 0) {
+-                  mesa_loge("Bound a image to a descriptor where the "
+-                            "descriptor does not have NonReadable "
+-                            "set and the image does not have a "
+-                            "corresponding SPIR-V format enum.");
+-                  struct vk_instance *instance =
+-                     &cmd_buffer->device->physical->instance->vk;
+-                  vk_debug_report(&instance->debug_report,
+-                                  VK_DEBUG_REPORT_ERROR_BIT_EXT,
+-                                  &desc->image_view->vk.base,
+-                                  __LINE__, 0, "anv",
+-                                  "Bound a image to a descriptor where the "
+-                                  "descriptor does not have NonReadable "
+-                                  "set and the image does not have a "
+-                                  "corresponding SPIR-V format enum.");
+-               }
+-               if (surface_state.offset && need_client_mem_relocs)
+-                  add_surface_state_relocs(cmd_buffer, sstate);
+-            } else {
+-               surface_state = cmd_buffer->device->null_surface_state;
+-            }
+-            break;
+-         }
+-
+-         case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER:
+-         case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER:
+-            if (desc->set_buffer_view) {
+-               surface_state = desc->set_buffer_view->surface_state;
+-               assert(surface_state.alloc_size);
+-               if (need_client_mem_relocs) {
+-                  add_surface_reloc(cmd_buffer, surface_state,
+-                                    desc->set_buffer_view->address);
++         if (desc->type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC ||
++             desc->type == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC) {
++            switch (desc->type) {
++            case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC:
++            case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC: {
++               if (desc->buffer) {
++                  /* Compute the offset within the buffer */
++                  uint32_t dynamic_offset =
++                     push->dynamic_offsets[binding->dynamic_offset_index];
++                  uint64_t offset = desc->offset + dynamic_offset;
++                  /* Clamp to the buffer size */
++                  offset = MIN2(offset, desc->buffer->vk.size);
++                  /* Clamp the range to the buffer size */
++                  uint32_t range = MIN2(desc->range, desc->buffer->vk.size - offset);
++
++                  /* Align the range for consistency */
++                  if (desc->type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC)
++                     range = align(range, ANV_UBO_ALIGNMENT);
++
++                  struct anv_address address =
++                     anv_address_add(desc->buffer->address, offset);
++
++                  surface_state =
++                     anv_state_stream_alloc(&cmd_buffer->surface_state_stream, 64, 64);
++                  enum isl_format format =
++                     anv_isl_format_for_descriptor_type(cmd_buffer->device,
++                                                        desc->type);
++
++                  isl_surf_usage_flags_t usage =
++                     desc->type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC ?
++                     ISL_SURF_USAGE_CONSTANT_BUFFER_BIT :
++                     ISL_SURF_USAGE_STORAGE_BIT;
++
++                  anv_fill_buffer_surface_state(cmd_buffer->device, surface_state,
++                                                format, ISL_SWIZZLE_IDENTITY,
++                                                usage, address, range, 1);
++                  if (need_client_mem_relocs)
++                     add_surface_reloc(cmd_buffer, surface_state, address);
++               } else {
++                  surface_state = cmd_buffer->device->null_surface_state;
+                }
+-            } else {
+-               surface_state = cmd_buffer->device->null_surface_state;
++               break;
+             }
+-            break;
+-
+-         case VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER:
+-            if (desc->buffer_view) {
+-               surface_state = desc->buffer_view->surface_state;
+-               assert(surface_state.alloc_size);
+-               if (need_client_mem_relocs) {
+-                  add_surface_reloc(cmd_buffer, surface_state,
+-                                    desc->buffer_view->address);
+-               }
+-            } else {
+-               surface_state = cmd_buffer->device->null_surface_state;
++            default:
++               UNREACHABLE("not a dynamic buffer");
+             }
+-            break;
+-
+-         case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC:
+-         case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC: {
+-            if (desc->buffer) {
+-               /* Compute the offset within the buffer */
+-               uint32_t dynamic_offset =
+-                  push->dynamic_offsets[binding->dynamic_offset_index];
+-               uint64_t offset = desc->offset + dynamic_offset;
+-               /* Clamp to the buffer size */
+-               offset = MIN2(offset, desc->buffer->vk.size);
+-               /* Clamp the range to the buffer size */
+-               uint32_t range = MIN2(desc->range, desc->buffer->vk.size - offset);
+-
+-               /* Align the range for consistency */
+-               if (desc->type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC)
+-                  range = align(range, ANV_UBO_ALIGNMENT);
+-
+-               struct anv_address address =
+-                  anv_address_add(desc->buffer->address, offset);
+-
+-               surface_state =
+-                  anv_state_stream_alloc(&cmd_buffer->surface_state_stream, 64, 64);
+-               enum isl_format format =
+-                  anv_isl_format_for_descriptor_type(cmd_buffer->device,
+-                                                     desc->type);
+-
+-               isl_surf_usage_flags_t usage =
+-                  desc->type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC ?
+-                  ISL_SURF_USAGE_CONSTANT_BUFFER_BIT :
+-                  ISL_SURF_USAGE_STORAGE_BIT;
+-
+-               anv_fill_buffer_surface_state(cmd_buffer->device, surface_state,
+-                                             format, ISL_SWIZZLE_IDENTITY,
+-                                             usage, address, range, 1);
+-               if (need_client_mem_relocs)
+-                  add_surface_reloc(cmd_buffer, surface_state, address);
+-            } else {
++         } else {
++            /* Relocs for update-after-bind entries are added at submit
++             * only: the descriptor may point elsewhere by then. */
++            surface_state = descriptor_surface_state(cmd_buffer, desc, binding,
++                                                     need_client_mem_relocs &&
++                                                     !binding->update_after_bind);
++            if (surface_state.map == NULL) {
++               /* A sampler, or a not yet written update-after-bind slot. */
++               if (!binding->update_after_bind)
++                  continue;
+                surface_state = cmd_buffer->device->null_surface_state;
+             }
+-            break;
+-         }
+-
+-         case VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER:
+-            if (desc->buffer_view) {
+-               surface_state = binding->lowered_storage_surface
+-                  ? desc->buffer_view->lowered_storage_surface_state
+-                  : desc->buffer_view->storage_surface_state;
+-               assert(surface_state.alloc_size);
+-               if (need_client_mem_relocs) {
+-                  add_surface_reloc(cmd_buffer, surface_state,
+-                                    desc->buffer_view->address);
+-               }
+-            } else {
+-               surface_state = cmd_buffer->device->null_surface_state;
++            if (binding->update_after_bind) {
++               struct anv_uab_fixup f = {
++                  .bt_entry = &bt_map[s],
++                  .state_offset = state_offset,
++                  .set = set,
++                  .binding = *binding,
++               };
++               util_dynarray_append(&cmd_buffer->uab_fixups, f);
+             }
+-            break;
+-
+-         default:
+-            UNREACHABLE("Invalid descriptor type");
+          }
+          assert(surface_state.map);
+          bt_map[s] = surface_state.offset + state_offset;
+@@ -2455,6 +2499,39 @@ emit_binding_table(struct anv_cmd_buffer *cmd_buffer,
+    return VK_SUCCESS;
+ }
+ 
++void
++genX(cmd_buffer_apply_uab_fixups)(struct anv_cmd_buffer *cmd_buffer)
++{
++   if (cmd_buffer->uab_fixups.size == 0)
++      return;
++
++   const bool need_client_mem_relocs =
++      anv_use_relocations(cmd_buffer->device->physical);
++   if (need_client_mem_relocs)
++      cmd_buffer->surface_relocs.num_relocs = cmd_buffer->uab_reloc_base;
++
++   util_dynarray_foreach(&cmd_buffer->uab_fixups, struct anv_uab_fixup, f) {
++      const struct anv_descriptor *desc = &f->set->descriptors[f->binding.index];
++      struct anv_state ss =
++         descriptor_surface_state(cmd_buffer, desc, &f->binding,
++                                  need_client_mem_relocs);
++      if (ss.map == NULL)
++         ss = cmd_buffer->device->null_surface_state;
++      *f->bt_entry = ss.offset + f->state_offset;
++   }
++
++   /* Relocs already in the list were moved to be relative to the surface
++    * state BO at the last execbuf (adjust_relocations_from_state_pool); the
++    * ones just added are relative to the pool center like fresh ones, so
++    * give them the same offset now.
++    */
++   if (need_client_mem_relocs) {
++      struct anv_reloc_list *relocs = &cmd_buffer->surface_relocs;
++      for (uint32_t i = cmd_buffer->uab_reloc_base; i < relocs->num_relocs; i++)
++         relocs->relocs[i].offset += cmd_buffer->last_ss_pool_center;
++   }
++}
++
+ static VkResult
+ emit_samplers(struct anv_cmd_buffer *cmd_buffer,
+               struct anv_cmd_pipeline_state *pipe_state,
+diff --git a/src/intel/vulkan_hasvk/meson.build b/src/intel/vulkan_hasvk/meson.build
+index 221713e5ca577cd65b99ca856fc67a1dba874840..cb605f73ace37341b929601176d898bedb20634c 100644
+--- a/src/intel/vulkan_hasvk/meson.build
++++ b/src/intel/vulkan_hasvk/meson.build
+@@ -143,6 +143,7 @@ libanv_files = files(
+   'anv_pipeline.c',
+   'anv_command_nir.cpp',
+   'anv_hsw_shader.cpp',
++  'anv_hsw_fp16.cpp',
+   'anv_pipeline_cache.c',
+   'anv_private.h',
+   'anv_queue.c',

@@ -1,0 +1,93 @@
+diff --git a/src/intel/vulkan_hasvk/anv_device.c b/src/intel/vulkan_hasvk/anv_device.c
+index 78532c3..07da1e8 100644
+--- a/src/intel/vulkan_hasvk/anv_device.c
++++ b/src/intel/vulkan_hasvk/anv_device.c
+@@ -41,6 +41,7 @@
+ #include "c11/time.h"
+ 
+ #include "anv_private.h"
++#include "vk_common_entrypoints.h"
+ #include "anv_hsw_rt.h"
+ #include "anv_command_check.h"
+ #include "anv_hsw_video.h"
+@@ -2191,6 +2192,8 @@ anv_physical_device_try_create(struct vk_instance *vk_instance,
+    snprintf(device->path, ARRAY_SIZE(device->path), "%s", path);
+ 
+    device->info = devinfo;
++   device->legacy_dither_v1 = devinfo.platform == INTEL_PLATFORM_HSW &&
++                              debug_get_bool_option("HASVK_DITHER_V1", false);
+    device->is_alpha = is_alpha;
+ 
+    device->cmd_parser_version = -1;
+@@ -4676,3 +4679,22 @@ void anv_GetPhysicalDeviceMultisamplePropertiesEXT(
+    vk_foreach_struct(sType, ext, pMultisampleProperties->pNext)
+       vk_debug_ignored_stype(sType);
+ }
++
++/* Revision 1 selects dither at rendering time. Revision 2 selects it
++ * in the pipeline. Never advertise both contracts to one process. */
++VKAPI_ATTR VkResult VKAPI_CALL
++anv_EnumerateDeviceExtensionProperties(VkPhysicalDevice physicalDevice,
++                                        const char *layer, uint32_t *count,
++                                        VkExtensionProperties *props)
++{
++   ANV_FROM_HANDLE(anv_physical_device, physical, physicalDevice);
++   VkResult result = vk_common_EnumerateDeviceExtensionProperties(
++      physicalDevice, layer, count, props);
++   if (physical->legacy_dither_v1 && props &&
++       (result == VK_SUCCESS || result == VK_INCOMPLETE)) {
++      for (uint32_t i = 0; i < *count; ++i)
++         if (!strcmp(props[i].extensionName, VK_EXT_LEGACY_DITHERING_EXTENSION_NAME))
++            props[i].specVersion = 1;
++   }
++   return result;
++}
+diff --git a/src/intel/vulkan_hasvk/anv_pipeline.c b/src/intel/vulkan_hasvk/anv_pipeline.c
+index a500342..3889ba5 100644
+--- a/src/intel/vulkan_hasvk/anv_pipeline.c
++++ b/src/intel/vulkan_hasvk/anv_pipeline.c
+@@ -2413,6 +2413,7 @@ anv_graphics_pipeline_init(struct anv_graphics_pipeline *pipeline,
+    {
+       VK_FROM_HANDLE(vk_render_pass, rp, pCreateInfo->renderPass);
+       pipeline->legacy_dithering =
++         !device->physical->legacy_dither_v1 &&
+          device->vk.enabled_features.legacyDithering &&
+          ((vk_graphics_pipeline_create_flags(pCreateInfo) &
+            VK_PIPELINE_CREATE_2_ENABLE_LEGACY_DITHERING_BIT_EXT) ||
+diff --git a/src/intel/vulkan_hasvk/anv_private.h b/src/intel/vulkan_hasvk/anv_private.h
+index b854614..6d27ed7 100644
+--- a/src/intel/vulkan_hasvk/anv_private.h
++++ b/src/intel/vulkan_hasvk/anv_private.h
+@@ -846,6 +846,7 @@ enum anv_timestamp_capture_type {
+ 
+ struct anv_physical_device {
+     struct vk_physical_device                   vk;
++    bool                                        legacy_dither_v1;
+     struct vk_memory_budget                    *memory_budget;
+ 
+     /* Link in anv_instance::physical_devices */
+diff --git a/src/intel/vulkan_hasvk/gfx7_cmd_buffer.c b/src/intel/vulkan_hasvk/gfx7_cmd_buffer.c
+index dcbf6ce..915955d 100644
+--- a/src/intel/vulkan_hasvk/gfx7_cmd_buffer.c
++++ b/src/intel/vulkan_hasvk/gfx7_cmd_buffer.c
+@@ -307,6 +307,8 @@ genX(cmd_buffer_flush_dynamic_state)(struct anv_cmd_buffer *cmd_buffer)
+    }
+ 
+    if ((cmd_buffer->state.gfx.dirty & ANV_CMD_DIRTY_PIPELINE) ||
++       (cmd_buffer->device->physical->legacy_dither_v1 &&
++        (cmd_buffer->state.gfx.dirty & ANV_CMD_DIRTY_RENDER_TARGETS)) ||
+        BITSET_TEST(dyn->dirty, MESA_VK_DYNAMIC_CB_LOGIC_OP) ||
+        BITSET_TEST(dyn->dirty, MESA_VK_DYNAMIC_CB_COLOR_WRITE_ENABLES)) {
+       const uint8_t color_writes = dyn->cb.color_write_enables;
+@@ -332,6 +334,11 @@ genX(cmd_buffer_flush_dynamic_state)(struct anv_cmd_buffer *cmd_buffer)
+          bool write_disabled = att >= cmd_buffer->state.gfx.color_att_count ||
+                                att >= MAX_RTS || (color_writes & BITFIELD_BIT(att)) == 0;
+          struct GENX(BLEND_STATE_ENTRY) entry = {
++            /* The common render-pass path also translates subpass flags
++             * into rendering flags. Inherited rendering carries the same bit. */
++            .ColorDitherEnable = cmd_buffer->device->physical->legacy_dither_v1 &&
++               cmd_buffer->device->vk.enabled_features.legacyDithering &&
++               (cmd_buffer->state.gfx.rendering_flags & VK_RENDERING_ENABLE_LEGACY_DITHERING_BIT_EXT),
+             .WriteDisableAlpha = write_disabled ||
+                                  (pipeline->color_comp_writes[att] &
+                                   VK_COLOR_COMPONENT_A_BIT) == 0,

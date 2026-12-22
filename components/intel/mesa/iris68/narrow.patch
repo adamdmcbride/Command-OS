@@ -1,0 +1,124 @@
+diff --git a/src/gallium/drivers/crocus/crocus_cl.cpp b/src/gallium/drivers/crocus/crocus_cl.cpp
+index a87a6a0..c172a88 100644
+--- a/src/gallium/drivers/crocus/crocus_cl.cpp
++++ b/src/gallium/drivers/crocus/crocus_cl.cpp
+@@ -174,8 +174,15 @@ crocus_cl_get_compute_state_info(struct pipe_context *ctx, void *state,
+    info->preferred_simd_size = 16;
+    info->simd_sizes = 8 | 16 | 32;
+    info->private_memory = 0;
+-   if (crocus_compiled_shader *shader = crocus_get_default_cs_variant(ice, ish))
++   if (crocus_compiled_shader *shader = crocus_get_default_cs_variant(ice, ish)) {
+       info->private_memory = shader->prog_data->total_scratch;
++      const auto *cs = reinterpret_cast<const struct elk_cs_prog_data *>(shader->prog_data);
++      if (ish->cl_kernel && screen->devinfo.platform == INTEL_PLATFORM_HSW &&
++          !cs->local_size[0] && !(cs->prog_mask & 4) && (cs->prog_mask & 2)) {
++         info->simd_sizes = (cs->prog_mask & 3) << 3;
++         info->max_threads = 16 * screen->devinfo.max_cs_workgroup_threads;
++      }
++   }
+ }
+ 
+ extern "C" uint32_t
+@@ -190,6 +197,11 @@ crocus_cl_get_compute_state_subgroup_size(struct pipe_context *ctx, void *state,
+    if (!shader)
+       return 0;
+    auto *cs = reinterpret_cast<const struct elk_cs_prog_data *>(shader->prog_data);
++   if (ish->cl_kernel && screen->devinfo.platform == INTEL_PLATFORM_HSW &&
++       !cs->local_size[0] && !(cs->prog_mask & 4) && (cs->prog_mask & 2) &&
++       uint64_t(block[0]) * block[1] * block[2] >
++          16u * screen->devinfo.max_cs_workgroup_threads)
++      return 0;
+    return elk_cs_get_dispatch_info(&screen->devinfo, cs, block).simd_size;
+ }
+ 
+diff --git a/src/gallium/drivers/crocus/crocus_context.h b/src/gallium/drivers/crocus/crocus_context.h
+index 78bc4f6..cdc4beb 100644
+--- a/src/gallium/drivers/crocus/crocus_context.h
++++ b/src/gallium/drivers/crocus/crocus_context.h
+@@ -330,6 +330,7 @@ struct crocus_uncompiled_shader {
+ 
+    /** OpenCL: static __local size requested at create time */
+    unsigned kernel_shared_size;
++   bool cl_kernel;
+ 
+    /** Surface state for const_data */
+    struct crocus_state_ref const_data_state;
+diff --git a/src/gallium/drivers/crocus/crocus_program.c b/src/gallium/drivers/crocus/crocus_program.c
+index a84a62d..ccebfeb 100644
+--- a/src/gallium/drivers/crocus/crocus_program.c
++++ b/src/gallium/drivers/crocus/crocus_program.c
+@@ -2606,6 +2606,7 @@ crocus_get_default_cs_variant(struct crocus_context *ice,
+    struct crocus_screen *screen = (struct crocus_screen *)ice->ctx.screen;
+    struct elk_cs_prog_key key = { KEY_INIT() };
+    screen->vtbl.populate_cs_key(ice, &key);
++   key.allow_narrow_workgroups = ish->cl_kernel;
+ 
+    struct crocus_compiled_shader *shader =
+       crocus_find_cached_shader(ice, CROCUS_CACHE_CS, sizeof(key), &key);
+@@ -2630,6 +2631,7 @@ crocus_update_compiled_cs(struct crocus_context *ice)
+       crocus_populate_sampler_prog_key_data(ice, devinfo, MESA_SHADER_COMPUTE, ish,
+                                             ish->nir->info.uses_texture_gather, &key.base.tex);
+    screen->vtbl.populate_cs_key(ice, &key);
++   key.allow_narrow_workgroups = ish->cl_kernel;
+ 
+    struct crocus_compiled_shader *old = ice->shaders.prog[CROCUS_CACHE_CS];
+    struct crocus_compiled_shader *shader =
+@@ -2964,6 +2966,7 @@ crocus_create_compute_state(struct pipe_context *ctx,
+     * plain compute NIR, and ELK and crocus only know the compute stage.
+     */
+    nir_shader *nir = (nir_shader *) state->prog;
++   const bool cl_kernel = nir->info.stage == MESA_SHADER_KERNEL;
+    if (nir->info.stage == MESA_SHADER_KERNEL) {
+       nir->info.stage = MESA_SHADER_COMPUTE;
+       /* OpenCL needs correctly rounded double division. */
+@@ -2981,10 +2984,12 @@ crocus_create_compute_state(struct pipe_context *ctx,
+ 
+    ish->nos |= (1ull << CROCUS_NOS_TEXTURES);
+    ish->kernel_shared_size = state->static_shared_mem;
++   ish->cl_kernel = cl_kernel;
+    // XXX: disallow more than 64KB of shared variables
+ 
+    if (screen->precompile) {
+       struct elk_cs_prog_key key = { KEY_INIT() };
++      key.allow_narrow_workgroups = ish->cl_kernel;
+ 
+       if (!crocus_disk_cache_retrieve(ice, ish, &key, sizeof(key)))
+          crocus_compile_cs(ice, ish, &key);
+diff --git a/src/intel/compiler/elk/elk_compiler.h b/src/intel/compiler/elk/elk_compiler.h
+index a1c3432..8a399cf 100644
+--- a/src/intel/compiler/elk/elk_compiler.h
++++ b/src/intel/compiler/elk/elk_compiler.h
+@@ -497,6 +497,8 @@ struct elk_fs_prog_key {
+ 
+ struct elk_cs_prog_key {
+    struct elk_base_prog_key base;
++   /* Rusticl can publish a per-kernel workgroup limit to its caller. */
++   uint32_t allow_narrow_workgroups;
+ };
+ 
+ struct elk_ff_gs_prog_key {
+diff --git a/src/intel/compiler/elk/elk_fs.cpp b/src/intel/compiler/elk/elk_fs.cpp
+index d2510d1..04ea60c 100644
+--- a/src/intel/compiler/elk/elk_fs.cpp
++++ b/src/intel/compiler/elk/elk_fs.cpp
+@@ -7076,6 +7076,20 @@ elk_compile_cs(const struct elk_compiler *compiler,
+             g.generate_code(v[simd]->cfg, 8u << simd, v[simd]->shader_stats,
+                             v[simd]->performance_analysis.require(), stats);
+          if (offset < 0) {
++            /* The widest program may no longer fit after final jump
++             * layout. Only Rusticl can constrain dispatch to the narrower
++             * workgroups. Never lose a required subgroup width, or relax
++             * the device-wide limit for GL or Vulkan.
++             */
++            if (compiler->devinfo->platform == INTEL_PLATFORM_HSW &&
++                key->allow_narrow_workgroups && simd == 2 &&
++                !simd_state.required_width && !nir->info.api_subgroup_size &&
++                (prog_data->prog_mask & 2)) {
++               prog_data->prog_mask &= ~(1u << simd);
++               prog_data->prog_spilled &= ~(1u << simd);
++               max_dispatch_width = 16;
++               break;
++            }
+             params->base.error_str =
+                ralloc_strdup(params->base.mem_ctx,
+                              "Shader too large to encode its jumps");

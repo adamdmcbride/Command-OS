@@ -1,0 +1,77 @@
+// Public downloads and independently checked inner files. Keep each release
+// together: Steam Deck uses a release-local store, Frame uses a shared one.
+#pragma once
+#include <string>
+#include <vector>
+struct Asset { std::string name,sha,url; };
+struct GamescopeSource { Asset archive; std::string destination,license; };
+inline std::vector<GamescopeSource> gamescope_sources() {
+    return {
+        {{"gamescope.tgz","38844e4b992cfad63fe2d0253ce6d6b7dae431b6905b968d44566780a81c03e3",
+          "https://codeload.github.com/anatase-org/gamescope/tar.gz/5832f1af2d45c45dee94b53451d81e92d0f6c178"},
+         ".","LICENSE"},
+        {{"reshade.tgz","3aa6feda7773cc8ffa8fb012fe95e6207c776101e29198d0e0d34a0c5e339f6a",
+          "https://codeload.github.com/misyltoad/reshade/tar.gz/696b14cd6006ae9ca174e6164450619ace043283"},
+         "src/reshade","LICENSE.md"},
+        {{"SPIRV-Headers.tgz","90141b3f6261dba643fe546d56b4539e61fe40e307c5c3b9985ea9fa0622ac3f",
+          "https://codeload.github.com/KhronosGroup/SPIRV-Headers/tar.gz/d790ced752b5bfc06b6988baadef6eb2d16bdf96"},
+         "thirdparty/SPIRV-Headers","LICENSE"},
+        {{"stb.tgz","d00921d49b06af62aa6bfb97c1b136bec661dd11dd4eecbcb0da1f6da7cedb4c",
+          "https://codeload.github.com/nothings/stb/tar.gz/5736b15f7ea0ffb08dd38af21067c314d6a3aae9"},
+         "subprojects/stb","LICENSE"},
+        {{"glm.tgz","e7f187d83523f505eb38dd25d297ea6c0d4ed856d733e808f18253f5a8fa88a0",
+          "https://codeload.github.com/g-truc/glm/tar.gz/0af55ccecd98d4e5a8d1fad7de25ba429d60e863"},
+         "subprojects/glm","copying.txt"},
+        {{"wlroots.tgz","d4d7c5f4ff5729d5eff33859b58ab7ced812aca54367b75ecbdaf9aae448fff6",
+          "https://gitlab.freedesktop.org/wlroots/wlroots/-/archive/d783533489e1f75d6886c2ab5c5960090ef268f8/wlroots-d783533489e1f75d6886c2ab5c5960090ef268f8.tar.gz"},
+         "subprojects/wlroots","LICENSE"},
+        {{"libdisplay-info.tgz","34f2109f3ba5a56f4e12062210261c98214f32b5568684311aa029da518bf2fd",
+          "https://gitlab.freedesktop.org/emersion/libdisplay-info/-/archive/c67a3e9bedb05ab61c7443704a1a107e76254595/libdisplay-info-c67a3e9bedb05ab61c7443704a1a107e76254595.tar.gz"},
+         "subprojects/libdisplay-info","LICENSE"},
+        {{"libliftoff.tgz","8de28aee6f90f47b7fc7037dcd2360166197c0b5d2033f3afdbd34f2ea1bf216",
+          "https://gitlab.freedesktop.org/emersion/libliftoff/-/archive/8b08dc1c14fd019cc90ddabe34ad16596b0691f4/libliftoff-8b08dc1c14fd019cc90ddabe34ad16596b0691f4.tar.gz"},
+         "subprojects/libliftoff","LICENSE"},
+        {{"FidelityFX-SDK.tgz","eff7e8e371b2d461b980f8c75583133f771e940ed7aa00779dbbaf6dd2f88746",
+          "https://codeload.github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/tar.gz/c6efa6bf7f2027b3ec94f28578bb5965eabb9e55"},
+         "subprojects/FidelityFX-SDK","LICENSE.txt"}
+    };
+}
+struct Release {
+    std::string arch, index, store, root, capsule;
+    std::vector<Asset> files;
+};
+inline Asset valve_helpers() {
+    return {"steam-runtime-tools.tar.xz","c0255b8651d8825487ab7c38b473ede1c7d8c97739f3f9df6568c64115b53b12",
+        "https://repo.steampowered.com/steamrt-images-sniper/snapshots/3.0.20261209.273065/sources/steam-runtime-tools_0.20261208.0.tar.xz"};
+}
+inline Release release(bool pi) {
+    const Asset mesa{"mesa.tar.xz","a517285df253e605b5f5cb3ed600c2b2d44540e32ce46aa118d244bec89b103d",
+        "https://archive.mesa3d.org/mesa-26.3.2.tar.xz"};
+    if (pi) {
+        Release frame{
+        "aarch64","17f6efc774bb56189d4228b42b9e711fed38be93550f68635cab2af07c937342",
+        "https://holo-images.steamos.cloud/vr/chunks.castr",
+        "89a5256b132aa070fd1c75ee2230a7b462481f7364b4d76303bc4a348cb754db",
+        "0108987473efb03c6d684da1b54575c085038a7ea33819af207c2d5e9ac83813", {
+        {"base.raucb","a754be06b2aa577f749d558dfcedcb51281fd61efe71aabe912ac6c15e928c73",
+         "https://holo-images.steamos.cloud/vr/20261201.6121205/deckard-stable-20261201.6121205-0.5.11.raucb"},
+        {"omarchy.iso","22a8bed537f8983c06c2ce262f73810ea6f382ffd48807b1df221e48e2f0c37d",
+         "https://iso.omarchy.org/omarchy-4.6.1-aarch64.iso"},
+        {"donor.img.xz","0e3fef94294c589a1ef202f07f57edccaed405609b3e14b30527fa426aea62fb",
+         "https://downloads.raspberrypi.com/raspios_lite_arm64/images/raspios_lite_arm64-2026-12-10/2026-12-10-raspios-trixie-arm64-lite.img.xz"},
+        {"vulkan.pkg.tar.xz","f4e5ba7ccb04fa257fdec6fe76a5c80510947580f8585f8b21b8fd67f17b6fa4",
+         "https://arm-stable-mirror.omarchy.org/aarch64/extra/vulkan-broadcom-1:26.3.1-3-aarch64.pkg.tar.xz"},mesa}};
+        for(const auto& source:gamescope_sources())frame.files.push_back(source.archive);
+        frame.files.push_back(valve_helpers());
+        return frame;
+    }
+    return {
+        "x86_64","5503f8a7a2ef103634083fa91401268096828da02e97774bcdd41451d12094b0",
+        "https://holo-images.steamos.cloud/steamdeck/20261208.2/steamdeck-20261208.2-3.9.8.castr",
+        "4e203ee5180ae7776cf62dcf7b01914489cb67ef1f2d90f8339402270bb6005e",
+        "86f2aeaa04fd351f8ef108e0423de6fa8f10852a088a830ef4f5ddfad9b49ca3", {
+        {"base.raucb","e9c1574e23732bd2b7dc6e29fc45b37379167db6dfd794675b093e51305ae4cc",
+         "https://holo-images.steamos.cloud/steamdeck/20261208.2/steamdeck-20261208.2-3.9.8.raucb"},
+        {"omarchy.iso","9421056d1963885737e2748ccd8e4c64776a04c335588c8dd70c97b621d4a594",
+         "https://iso.omarchy.org/omarchy-4.6.1-x86.iso"},mesa}};
+}

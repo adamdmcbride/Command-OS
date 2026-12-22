@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=Steam Big Picture
+Exec=/usr/local/bin/command-os-session switch gaming
+Icon=steam
+Type=Application
+Categories=Game;
+Terminal=false
