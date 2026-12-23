@@ -183,11 +183,11 @@ Debian 13 environments. Each runs the layout fixtures as an unprivileged
 user before downloading the OS. The disk uses SteamOS and Omarchy. Only build logs and
 checksums are retained. The workflow does not publish vendor images.
 
-GitLab has served both release-named and commit-named top-level directories
-for the same pinned wlroots and libdisplay-info commits. The two verified
-encodings have identical files and executable bits after stripping that
-directory. The builder checks the per-archive SHA-256 at download, cache
-verification and extraction. All other archive hashes remain invalid.
+The wlroots and libdisplay-info pins each allow two verified archive encodings.
+The files and executable bits match after stripping the top-level directory.
+For libdisplay-info the upstream 0.4.0 source is mirrored as bzip2. Its
+historical cache filename still ends in `.tgz`. The builder checks SHA-256 at
+download, cache verification and extraction, then lets tar detect compression.
 
 Continue in the same shell. `plan` prints every source, chunk store and
 digest. `fetch` checks the bundle before extracting its index, checks the

@@ -28,8 +28,10 @@ inline std::vector<GamescopeSource> gamescope_sources() {
           "https://gitlab.freedesktop.org/wlroots/wlroots/-/archive/d783533489e1f75d6886c2ab5c5960090ef268f8/wlroots-d783533489e1f75d6886c2ab5c5960090ef268f8.tar.gz",
           "d4d7c5f4ff5729d5eff33859b58ab7ced812aca54367b75ecbdaf9aae448fff6"},
          "subprojects/wlroots","LICENSE"},
+        // Keep the cache key for verified older downloads. The release
+        // mirror supplies the unchanged upstream source in bzip2 format.
         {{"libdisplay-info.tgz","5b88699ca21dceb10ab8fb1b41d1cbd9eabeb3b775e11e86ce9d7d6a3158a318",
-          "https://gitlab.freedesktop.org/emersion/libdisplay-info/-/archive/c67a3e9bedb05ab61c7443704a1a107e76254595/libdisplay-info-c67a3e9bedb05ab61c7443704a1a107e76254595.tar.gz",
+          "https://deb.debian.org/debian/pool/main/libd/libdisplay-info/libdisplay-info_0.4.0.orig.tar.bz2",
           "34f2109f3ba5a56f4e12062210261c98214f32b5568684311aa029da518bf2fd"},
          "subprojects/libdisplay-info","LICENSE"},
         {{"libliftoff.tgz","8de28aee6f90f47b7fc7037dcd2360166197c0b5d2033f3afdbd34f2ea1bf216",

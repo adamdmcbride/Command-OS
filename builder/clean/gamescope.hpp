@@ -66,7 +66,7 @@ static void build_gamescope(Path dir,Path out,Path root) {
         auto archive=dir/s.archive.name,where=src/s.destination;
         verify(archive,s.archive.sha,s.archive.previous_sha);
         fs::create_directories(where);
-        vector<string> tar={"tar","--no-same-owner","--strip-components=1","-xzf",archive,"-C",where};
+        vector<string> tar={"tar","--no-same-owner","--strip-components=1","-xf",archive,"-C",where};
         if(s.archive.name=="FidelityFX-SDK.tgz") {
             auto prefix="FidelityFX-SDK-"+s.archive.url.substr(s.archive.url.rfind('/')+1)+"/";
             for(auto file:{"LICENSE.txt","sdk/include/FidelityFX/gpu",
