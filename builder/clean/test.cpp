@@ -80,6 +80,21 @@ int main(int argc,char **argv) try {
     auto tmp=fs::absolute(argv[1]);
     require(fs::create_directory(tmp),"existing directory");
     kernel_checks(tmp/"kernel");
+    auto vendor=tmp/"vendor",etc=vendor/"etc/os-release",usr=vendor/"usr/lib/os-release";
+    string frame="ID=steamos\nBUILD_ID=20261201.6121205\n";
+    string deck="ID=\"steamos\"\nBUILD_ID=20261208.2";
+    write_text(usr,frame);
+    write_text(etc,deck);
+    require(vendor_release(vendor,true)==frame && vendor_release(vendor,false)==deck,"vendor selection");
+    for(auto invalid:{deck+"0",deck+"\nBUILD_ID=20261208.2",string("ID=arch\nBUILD_ID=20261208.2")}) {
+        write_text(etc,invalid);
+        refused([&]{vendor_release(vendor,false);});
+    }
+    fs::remove(etc);
+    fs::create_symlink("/usr/lib/os-release",etc);
+    refused([&]{vendor_release(vendor,false);});
+    write_text(usr,deck);
+    require(vendor_release(vendor,false)==deck,"vendor fallback");
     for(string unit:{"command-kde-console.service","command-kde-inner.service"}) {
         auto config=read_text("components/gaming/pi5/sessions/"+unit);
         require(config.find("QT_QUICK_BACKEND=software")==string::npos &&

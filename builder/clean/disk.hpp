@@ -90,6 +90,36 @@ static void check_capacity(bool compact,uintmax_t available,const string& info) 
             "compact build requires a dedicated Btrfs mount with compress-force=zstd");
     require(available>=15ULL*1024*MiB,"compact build needs 15 GiB free");
 }
+static string vendor_release(const Path& root,bool pi) {
+    // Frame stores its build in usr/lib. The Deck image can override
+    // the base distribution identity with a regular etc/os-release.
+    auto file=root/"usr/lib/os-release";
+    if(!pi && fs::is_regular_file(fs::symlink_status(root/"etc/os-release")))
+        file=root/"etc/os-release";
+    require(fs::is_regular_file(fs::symlink_status(file)),"missing vendor os-release");
+    auto data=read_text(file);
+    auto field=[&](const string& key) {
+        string value;
+        for(size_t pos=0;pos<data.size();) {
+            auto end=data.find('\n',pos);
+            auto line=data.substr(pos,end-pos);
+            if(line.starts_with(key+"=")) {
+                require(value.empty(),"duplicate vendor "+key);
+                value=line.substr(key.size()+1);
+                if(value.size()>=2 && value.front()=='"' && value.back()=='"')
+                    value=value.substr(1,value.size()-2);
+                require(!value.empty(),"empty vendor "+key);
+            }
+            if(end==string::npos)break;
+            pos=end+1;
+        }
+        return value;
+    };
+    auto id=field("ID"),build=field("BUILD_ID");
+    require(id=="steamos" && build==(pi?"20261201.6121205":"20261208.2"),
+            "unexpected vendor identity in "+file.string()+" ID="+id+" BUILD_ID="+build);
+    return data;
+}
 static void image(const Release& r,Path dir,Path out,bool compact) {
     bool pi=r.arch=="aarch64";
     require(unshare(CLONE_NEWNS)==0,"cannot create a private mount namespace");
@@ -105,8 +135,7 @@ static void image(const Release& r,Path dir,Path out,bool compact) {
     verify(capsule,r.capsule);
     mount_ro(capsule,out/"sfs");
     mount_ro(out/"sfs/omarchy-root.img",out/"omarchy",",rescue=nologreplay,subvol=omarchy-root");
-    auto vendor=read_text(src/"usr/lib/os-release");
-    require(vendor.find(pi?"20261201.6121205":"20261208.2")!=string::npos,"wrong vendor build");
+    auto vendor=vendor_release(src,pi);
     require(read_text(src/"etc/passwd").find(pi?"steamos:x:1000:1000:":"deck:x:1000:1000:")!=string::npos,"account mismatch");
     partition(pi,out,disk);
     fs::create_directory(root);
