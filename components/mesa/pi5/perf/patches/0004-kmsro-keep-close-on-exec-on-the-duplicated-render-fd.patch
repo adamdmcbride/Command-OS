@@ -1,5 +1,5 @@
 From 9e701bf93cfa1af815d343eec77887feb75e6f4a Mon Sep 17 00:00:00 2001
-From: Adam McBride <2616962+adamdmcbride@users.noreply.github.com>
+From: adamdmcbride <2616962+adamdmcbride@users.noreply.github.com>
 Date: Sat, 19 Dec 2026 06:14:25 -0500
 Subject: [PATCH] kmsro: keep close-on-exec on the duplicated render fd
 

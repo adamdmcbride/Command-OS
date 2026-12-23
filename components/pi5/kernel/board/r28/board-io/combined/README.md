@@ -9,7 +9,7 @@ the standalone USERPTR control, or the earlier offline board build.
 
 1. Plain r28 is the baseline for the storage, scheduler and queue work.
 2. Apply [0003](../../../../../../mesa/pi5/hw/kernel/0003-v3d-userptr-r28.patch)
-   with SHA-256 `571c142ee0aa7667f8191b069a76004319bdb208d67697c3d8de9f443cff3545`
+   with SHA-256 `fb72199ad928a98dd3855fe1cce32eda4812cef8dc5af06b7b948a0a697af200`
    and [board.patch](../board.patch). This is the unmodified combination
    for the CPU comparison. No device job is run with this combination.
 3. Apply [joint.patch](joint.patch) last to get the candidate. It depends on

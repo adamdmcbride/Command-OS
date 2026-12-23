@@ -1,5 +1,5 @@
 From 975f7c4fec38817a85a4d275b3c4d3bd6b54ee16 Mon Sep 17 00:00:00 2001
-From: Adam McBride <2616962+adamdmcbride@users.noreply.github.com>
+From: adamdmcbride <2616962+adamdmcbride@users.noreply.github.com>
 Date: Thu, 10 Dec 2026 22:07:35 -0500
 Subject: [PATCH 4/4] v3dv: advertise Vulkan 1.4 with local read, global
  priority, float controls2, dynamic descriptor indexing

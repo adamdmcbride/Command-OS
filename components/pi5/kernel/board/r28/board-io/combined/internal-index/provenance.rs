@@ -123,7 +123,7 @@ fn main() {
     for (i, (p, digest)) in [
         (
             "userptr.patch",
-            "571c142ee0aa7667f8191b069a76004319bdb208d67697c3d8de9f443cff3545",
+            "fb72199ad928a98dd3855fe1cce32eda4812cef8dc5af06b7b948a0a697af200",
         ),
         (
             "board.patch",

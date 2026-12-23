@@ -11,4 +11,4 @@ deedca7a6523c9489a81212e4c28b263024886041bd4cd99aa93a833b52bb43d  metadata.rs
 1155353133a8687418d71be63ee71225b90023cb7f517903513f7591812fafe9  ../board.patch
 e9ae28bf03592e74b69aba1c10a92fc99a5b2643e65e9e90bf896498061f37dc  ../verify.cpp
 3cffda8025f8c2b44829acee9ef9b0f499c77a3c697a65924c05d2fd42bdf62b  ../extract.rs
-571c142ee0aa7667f8191b069a76004319bdb208d67697c3d8de9f443cff3545  ../../../../../../mesa/pi5/hw/kernel/0003-v3d-userptr-r28.patch
+fb72199ad928a98dd3855fe1cce32eda4812cef8dc5af06b7b948a0a697af200  ../../../../../../mesa/pi5/hw/kernel/0003-v3d-userptr-r28.patch

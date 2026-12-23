@@ -1,5 +1,5 @@
 From 3cc6f76d85ce95b0d571628157fd17e9c89225ae Mon Sep 17 00:00:00 2001
-From: Adam McBride <2616962+adamdmcbride@users.noreply.github.com>
+From: adamdmcbride <2616962+adamdmcbride@users.noreply.github.com>
 Date: Sat, 19 Dec 2026 06:34:07 -0500
 Subject: [PATCH] broadcom/compiler: take has_control_barrier from the final
  NIR
