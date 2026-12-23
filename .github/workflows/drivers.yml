@@ -51,6 +51,33 @@ jobs:
           rustc --edition 2021 --test -Dwarnings "$controls/verify.rs" -o "$RUNNER_TEMP/controls"
           "$RUNNER_TEMP/controls"
           rustc --edition 2021 -Dwarnings "$controls/../dense/reader.rs" -o "$RUNNER_TEMP/dense-reader"
+      - name: Build GL regression clients and validate Vulkan shaders
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends glslang-tools spirv-tools libegl-dev libgl-dev
+          base="$PWD/components/mesa/pi5/khronos/five/tess"
+          (cd "$base/transport" && sha256sum -c SHA256SUMS)
+          (cd "$base/fit/isolines" && sha256sum -c SHA256SUMS)
+          mkdir "$RUNNER_TEMP/clients"
+          cd "$RUNNER_TEMP/clients"
+          cp "$base"/dense/{capture.cpp,reader.rs} "$base"/controls/context.hpp .
+          git apply "$base"/fit/isolines/{isolines,reader}.patch
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror capture.cpp -lEGL -lGL -o full
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror -DREFERENCE_SLICES capture.cpp -lEGL -lGL -o sliced
+          rustc --edition 2021 -Dwarnings reader.rs -o isolines-reader
+          cp "$base"/controls/{readback.cpp,verify.rs,empty.frag} .
+          cp "$base"/transport/{start.vert,control.tesc,evaluate.tese} .
+          git apply "$base"/transport/{client,reader}.patch
+          for shader in start.vert control.tesc evaluate.tese empty.frag; do
+            glslangValidator -V "$shader" -o "$shader.spv"
+          done
+          glslangValidator -V -DREVERSE control.tesc -o reverse.spv
+          glslangValidator -V -DINJECT_SWAP control.tesc -o swap.spv
+          for binary in *.spv; do spirv-val "$binary"; done
+          rustc --edition 2021 -Dwarnings --test verify.rs -o transport-tests
+          ./transport-tests
+          rustc --edition 2021 -Dwarnings verify.rs -o transport-reader
+          rustc --edition 2021 -Dwarnings "$base/transport/keys.rs" -o keys
       - name: Verify the Haswell sources and the separate Iris88 export
         run: |
           overlay="$PWD/components/intel/mesa/iris-bs"

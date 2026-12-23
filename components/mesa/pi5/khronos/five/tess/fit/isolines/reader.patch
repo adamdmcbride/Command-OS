@@ -1,0 +1,36 @@
+--- a/reader.rs
++++ b/reader.rs
+@@ -25,12 +25,12 @@
+         let width = width.abs();
+         for first in (0..width - 1).step_by(15) {
+             let stride = 4 * (1 + (width - 1 - first).min(15));
+-            let words = 6 * stride;
+-            let mismatches = if first == 0 { swap * 48 } else { 0 };
+-            lines += &format!("CAPTURE width={width} first={first} stride={stride} primitives=2 words={words} guards=128 swap={swap} mismatches={mismatches}\n");
++            let words = 4 * stride;
++            let mismatches = if first == 0 { swap * 32 } else { 0 };
++            lines += &format!("CAPTURE width={width} first={first} stride={stride} primitives=4 words={words} guards=128 swap={swap} mismatches={mismatches}\n");
+         }
+     }
+-    lines + &format!("PASS {api} draws=28 words=4296 guards=1792 negative=1\n")
++    lines + &format!("PASS {api} draws=28 words=2864 guards=1792 negative=1\n")
+ }
+ fn verify(root: &str, name: &str, expected: &str) -> Result<(), String> {
+     let mut data = String::new();
+@@ -51,14 +51,14 @@
+     for api in ["gl", "es"] {
+         let es = api == "es";
+         verify(root, &format!("{api}.full"), &expected(es, true))?;
+-        verify(root, &format!("{api}.full.err"), "REFUSED 156 value>=128\n")?;
++        verify(root, &format!("{api}.full.err"), "REFUSED 171 value>=128\n")?;
+         for n in [1, 2] {
+             verify(root, &format!("{api}.{n}.out"), &expected(es, false))?;
+             verify(root, &format!("{api}.{n}.err"), "")?;
+         }
+     }
+     println!(
+-        "SLICED_REFERENCE profiles=2 runs=4 draws=112 words=17184 guards=7168 single_record=held"
++        "ISOLINE_REFERENCE profiles=2 runs=4 draws=112 words=11456 guards=7168 single_record=held"
+     );
+     Ok(())
+ }

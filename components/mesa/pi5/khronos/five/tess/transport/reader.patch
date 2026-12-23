@@ -1,0 +1,72 @@
+--- a/verify.rs
++++ b/verify.rs
+@@ -114,7 +114,7 @@
+ fn check(hw: bool, dep: u8, out: &str, err: &str) -> Check<()> {
+     let label = if hw { "V3D 7.1.10.2" } else { "software" };
+     require(
+-        err == format!("READY tess provider={label} dep={dep} draws=10 queries=10 words=640\n"),
++        err == format!("READY transport provider={label} dep={dep} draws=10 queries=10 words=2240\n"),
+     )?;
+     let mut rows = out.strip_suffix('\n').ok_or(())?.split('\n');
+     let provider = rows.next().ok_or(())?;
+@@ -142,7 +142,7 @@
+                 == format!("QUERY index={index} patches=1 invocations=3 available=1"),
+         )?;
+         require(
+-            rows.next().ok_or(())? == format!("DRAW dep={dep} mode={mode} off={off} tc=1 te=1,1,1"),
++            rows.next().ok_or(())? == format!("DRAW reverse={dep} mode={mode} off={off} tc=1 te=1,1,1"),
+         )?;
+     }
+     if hw {
+@@ -150,7 +150,7 @@
+         require(state.last > state.start && state.time - state.initial_us <= 15_000_000)?;
+     }
+     require(
+-        rows.next() == Some("PASS pipelines=6 draws=10 queries=10 words=640")
++        rows.next() == Some("PASS pipelines=6 draws=10 queries=10 words=2240")
+             && rows.next().is_none(),
+     )
+ }
+@@ -162,13 +162,13 @@
+             .and_then(|_| read(&args[3]))
+             .and_then(|x| transfer(true, &x)),
+         5 if matches!(args[1].as_str(), "pi" | "software")
+-            && matches!(args[2].as_str(), "independent" | "dependent") =>
++            && matches!(args[2].as_str(), "forward" | "reverse") =>
+         {
+             read(&args[3]).and_then(|out| {
+                 read(&args[4]).and_then(|err| {
+                     check(
+                         args[1] == "pi",
+-                        u8::from(args[2] == "dependent"),
++                        u8::from(args[2] == "reverse"),
+                         &out,
+                         &err,
+                     )
+@@ -211,14 +211,14 @@
+         log += &sample(1);
+         for (i, (m, d)) in SCHEDULE.iter().enumerate() {
+             log += &sample(i + 2);
+-            log+=&format!("QUERY index={i} patches=1 invocations=3 available=1\nDRAW dep={dep} mode={m} off={d} tc=1 te=1,1,1\n");
++            log+=&format!("QUERY index={i} patches=1 invocations=3 available=1\nDRAW reverse={dep} mode={m} off={d} tc=1 te=1,1,1\n");
+         }
+         log += &sample(12);
+-        log += "PASS pipelines=6 draws=10 queries=10 words=640\n";
++        log += "PASS pipelines=6 draws=10 queries=10 words=2240\n";
+         let name = if hw { "V3D 7.1.10.2" } else { "software" };
+         (
+             log,
+-            format!("READY tess provider={name} dep={dep} draws=10 queries=10 words=640\n"),
++            format!("READY transport provider={name} dep={dep} draws=10 queries=10 words=2240\n"),
+         )
+     }
+     #[test]
+@@ -235,7 +235,7 @@
+                     ("available=1", "available=0"),
+                     ("tc=1", "tc=2"),
+                     ("te=1,1,1", "te=1,0,1"),
+-                    ("640", "639"),
++                    ("2240", "2239"),
+                     ("index=4", "index=5"),
+                 ] {
+                     let bad = log.replacen(key, repl, 1);
