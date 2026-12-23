@@ -92,8 +92,9 @@ static void check_capacity(bool compact,uintmax_t available,const string& info) 
 }
 static void image(const Release& r,Path dir,Path out,bool compact) {
     bool pi=r.arch=="aarch64";
-    require(unshare(CLONE_NEWNS)==0 && mount(nullptr,"/",nullptr,MS_REC|MS_PRIVATE,nullptr)==0,
-            "private mount namespace required");
+    require(unshare(CLONE_NEWNS)==0,"cannot create a private mount namespace");
+    require(mount(nullptr,"/",nullptr,MS_REC|MS_PRIVATE,nullptr)==0,
+            "cannot make root mount private; ensure the builder root is a mount point");
     prepare_workspace(out);
     if(compact)run({"findmnt","-n","-r","-T",out,"-o","FSTYPE,OPTIONS"},out/"filesystem");
     check_capacity(compact,fs::space(out).available,compact?read_text(out/"filesystem"):"");

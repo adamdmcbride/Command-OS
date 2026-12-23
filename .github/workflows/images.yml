@@ -53,11 +53,15 @@ jobs:
         run: |
           sudo unshare --mount --propagation private /bin/bash -eu -s -- "$RUNNER_TEMP/build-root" "$TARGET" <<'HOST'
           root=$1
+          # The builder makes its own root mount recursively private.
+          # A chroot into a plain subdirectory is not a mount point.
+          mount --bind "$root" "$root"
           mount -t proc proc "$root/proc"
           mount --rbind /dev "$root/dev"
           mount --rbind /sys "$root/sys"
           chroot "$root" /usr/bin/env -i HOME=/root LC_ALL=C.UTF-8 DEBIAN_FRONTEND=noninteractive PATH=/usr/sbin:/usr/bin:/sbin:/bin /bin/bash -euo pipefail -s -- "$2" <<'BUILD'
           cd /src
+          unshare --mount --propagation private /bin/true
           case "$(uname -m)" in
             aarch64) target=pi5; arch=arm64
               sha=d6a98ffd44449bf55a9eebc266be100cebae9a48eab135ce5a14e2e98eca6e0f ;;
