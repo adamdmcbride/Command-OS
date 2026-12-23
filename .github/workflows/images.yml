@@ -93,7 +93,7 @@ jobs:
           if [[ -f /opt/builder/omarchy.iso ]]; then
             test "$target" = pi5
             cd /opt/builder
-            while read -r sha file; do
+            while read -r package_sha file; do
               curl -qfsSL --proto '=https' --retry 3 "https://arm-stable-mirror.omarchy.org/aarch64/extra/$file" -o "$file"
             done < /src/builder/clean/omarchy-arm.sha256
             sha256sum -c /src/builder/clean/omarchy-arm.sha256
