@@ -1,0 +1,195 @@
+diff -urN base/drivers/gpu/drm/i915/gem/i915_gem_execbuffer.c next/drivers/gpu/drm/i915/gem/i915_gem_execbuffer.c
+--- base/drivers/gpu/drm/i915/gem/i915_gem_execbuffer.c
++++ next/drivers/gpu/drm/i915/gem/i915_gem_execbuffer.c
+@@ -43,9 +43,9 @@
+ 	unsigned int flags;
+ 	u32 handle;
+ 	struct list_head bind_link;
+-	struct list_head reloc_link;
+-
+-	struct hlist_node node;
++	/* Both chains are append/build once, then read only until free. */
++	struct eb_vma *reloc_next;
++	struct eb_vma *hash_next;
+ };
+ 
+ /* Keep the pointer beside the VMA for later passes. Packing flags with
+@@ -285,7 +285,7 @@
+ 	struct list_head unbound;
+ 
+ 	/** list of vma that have execobj.relocation_count */
+-	struct list_head relocs;
++	struct eb_vma *relocs, **reloc_tail;
+ 
+ 	struct i915_gem_ww_ctx ww;
+ 
+@@ -319,7 +319,7 @@
+ 	 * index into the execobj[].
+ 	 */
+ 	int lut_size;
+-	struct hlist_head *buckets; /** ht for relocation handles */
++	struct eb_vma **buckets; /** ht for relocation handles */
+ 
+ 	struct eb_fence *fences;
+ 	unsigned long num_fences;
+@@ -340,11 +340,30 @@
+ 		 eb->args->batch_len);
+ }
+ 
++/* Work only from the kernel's copy. NO_RELOC alone is not sufficient
++ * since object movement can cause a relocation retry.
++ */
++static bool eb_has_relocs(const struct i915_execbuffer *eb)
++{
++	unsigned int i;
++
++	for (i = 0; i < eb->buffer_count; i++)
++		if (eb->exec[i].relocation_count)
++			return true;
++	return false;
++}
++
+ static int eb_create(struct i915_execbuffer *eb)
+ {
+ 	if (!(eb->args->flags & I915_EXEC_HANDLE_LUT)) {
+ 		unsigned int size = 1 + ilog2(eb->buffer_count);
+ 
++		if (IS_HASWELL(eb->i915) && !eb_has_relocs(eb)) {
++			eb->lut_size = 0; /* No target handles to resolve */
++			eb->buckets = NULL;
++			return 0;
++		}
++
+ 		/*
+ 		 * Without a 1:1 association between relocation handles and
+ 		 * the execobject[] index, we instead create a hashtable.
+@@ -369,7 +388,7 @@
+ 			if (size > 1)
+ 				flags |= __GFP_NORETRY | __GFP_NOWARN;
+ 
+-			eb->buckets = kzalloc(sizeof(struct hlist_head) << size,
++			eb->buckets = kzalloc(sizeof(*eb->buckets) << size,
+ 					      flags);
+ 			if (eb->buckets)
+ 				break;
+@@ -587,14 +606,18 @@
+ 	ev->flags = entry->flags;
+ 
+ 	if (eb->lut_size > 0) {
++		u32 key = hash_32(entry->handle, eb->lut_size);
++
+ 		ev->handle = entry->handle;
+-		hlist_add_head(&ev->node,
+-			       &eb->buckets[hash_32(entry->handle,
+-						    eb->lut_size)]);
++		ev->hash_next = eb->buckets[key];
++		eb->buckets[key] = ev;
+ 	}
+ 
+-	if (entry->relocation_count)
+-		list_add_tail(&ev->reloc_link, &eb->relocs);
++	if (entry->relocation_count) {
++		ev->reloc_next = NULL;
++		*eb->reloc_tail = ev;
++		eb->reloc_tail = &ev->reloc_next;
++	}
+ 
+ 	/*
+ 	 * SNA is doing fancy tricks with compressing batch buffers, which leads
+@@ -958,7 +981,8 @@
+ 	unsigned int i, current_batch = 0;
+ 	int err = 0;
+ 
+-	INIT_LIST_HEAD(&eb->relocs);
++	eb->relocs = NULL;
++	eb->reloc_tail = &eb->relocs;
+ 
+ 	for (i = 0; i < eb->buffer_count; i++) {
+ 		struct i915_vma *vma;
+@@ -1111,11 +1135,12 @@
+ 			return NULL;
+ 		return &eb->vma[handle];
+ 	} else {
+-		struct hlist_head *head;
+ 		struct eb_vma *ev;
+ 
+-		head = &eb->buckets[hash_32(handle, eb->lut_size)];
+-		hlist_for_each_entry(ev, head, node) {
++		if (!eb->lut_size)
++			return NULL;
++		ev = eb->buckets[hash_32(handle, eb->lut_size)];
++		for (; ev; ev = ev->hash_next) {
+ 			if (ev->handle == handle)
+ 				return ev;
+ 		}
+@@ -1896,7 +1921,7 @@
+ 
+ 	GEM_BUG_ON(!eb->batches[0]);
+ 
+-	list_for_each_entry(ev, &eb->relocs, reloc_link) {
++	for (ev = eb->relocs; ev; ev = ev->reloc_next) {
+ 		if (!have_copy) {
+ 			err = eb_relocate_vma(eb, ev);
+ 			if (err)
+@@ -1987,7 +2012,7 @@
+ 	if (eb->args->flags & __EXEC_HAS_RELOC) {
+ 		struct eb_vma *ev;
+ 
+-		list_for_each_entry(ev, &eb->relocs, reloc_link) {
++		for (ev = eb->relocs; ev; ev = ev->reloc_next) {
+ 			err = eb_relocate_vma(eb, ev);
+ 			if (err)
+ 				break;
+@@ -3502,7 +3527,7 @@
+ 	if (err)
+ 		goto err_out_fence;
+ 
+-	GEM_BUG_ON(!eb.lut_size);
++	GEM_BUG_ON(!eb.lut_size && eb_has_relocs(&eb));
+ 
+ 	err = eb_select_context(&eb);
+ 	if (unlikely(err))
+diff -urN base/drivers/net/usb/asix_common.c next/drivers/net/usb/asix_common.c
+--- base/drivers/net/usb/asix_common.c
++++ next/drivers/net/usb/asix_common.c
+@@ -15,6 +15,9 @@
+ MODULE_PARM_DESC(apple_rx_lookahead, "Prefetch the next A1277 aggregate header");
+ 
+ static bool apple_rx_clone;
++static bool apple_rx_tail;
++module_param(apple_rx_tail, bool, 0444);
++MODULE_PARM_DESC(apple_rx_tail, "Use original A1277 skb for a large final frame");
+ static bool apple_rx_direct;
+ module_param(apple_rx_direct, bool, 0444);
+ MODULE_PARM_DESC(apple_rx_direct, "Return a complete A1277 frame in its original skb");
+@@ -150,6 +153,7 @@
+ {
+ 	int offset = 0;
+ 	u16 size;
++	const bool whole_urb = !rx->remaining && !rx->split_head && !rx->ax_skb;
+ 
+ 	/* When an Ethernet frame spans multiple URB socket buffers,
+ 	 * do a sanity test for the Data header synchronisation.
+@@ -209,6 +213,22 @@
+ 					   size);
+ 				reset_asix_rx_fixup_info(rx);
+ 				return 0;
++			}
++
++			/* Earlier frames have independent storage. Retain the URB
++			 * only for a large, aligned last frame with no continuation.
++			 * Preserve the original truesize and usbnet accounting.
++			 */
++			if (apple_rx_tail && whole_urb && offset > (int)sizeof(u32) &&
++			    !(offset & 3) && size >= 1024 && skb->len <= 2048 &&
++			    skb->len == offset + ALIGN(size, 2) && !rx->ax_skb &&
++			    !skb_is_nonlinear(skb) && dev->rx_urb_size == 2048 &&
++			    (dev->driver_info->flags & FLAG_RX_SINGLE) &&
++			    dev->udev->descriptor.idVendor == cpu_to_le16(0x05ac) &&
++			    dev->udev->descriptor.idProduct == cpu_to_le16(0x1402)) {
++				skb_pull(skb, offset);
++				skb_trim(skb, size);
++				return USBNET_RX_SINGLE;
+ 			}
+ 
+ 			/* Keep the original memory charge. Never pin an aggregate

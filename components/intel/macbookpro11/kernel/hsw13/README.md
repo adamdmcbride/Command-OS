@@ -1,9 +1,9 @@
 # MacBookPro11,1 kernel recovery
 
-This private source package preserves the recovered Linux changes and
-the configuration read from the physical Intel MacBook on December 19.
-It stays outside the public driver export. The Intel VM prototype uses
-a different configuration in components/intel/kernel.config.
+This directory preserves the recovered Linux changes and the kernel
+configuration for the December 19 Intel build. Use the [public source
+replay](../hsw14/README.md) to verify both HSW13 and HSW14 without
+an installed kernel. The generic Intel image builds with Valve Neptune.
 
 The running system reported `7.4.0-rc7-command-hsw13`, build 2 from
 December 17. The decompressed /proc/config.gz matches the M5 build
@@ -44,7 +44,7 @@ desktop and boot configuration were left untouched.
 
 ## Offline replay
 
-Build the verifier from the private checkout. Supply the original archive,
+For the additional historical binary comparison, supply the original archive,
 the retained HSW13 build and a new directory outside a checkout. Run as
 an ordinary Linux builder user. Leave the two inputs stable during replay.
 
