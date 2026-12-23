@@ -3,7 +3,9 @@
 #pragma once
 #include <string>
 #include <vector>
-struct Asset { std::string name,sha,url; };
+// The two GitLab archives below have also shipped with the full commit
+// as the folder name. Only accept the two byte-for-byte verified encodings.
+struct Asset { std::string name,sha,url,previous_sha{}; };
 struct GamescopeSource { Asset archive; std::string destination,license; };
 inline std::vector<GamescopeSource> gamescope_sources() {
     return {
@@ -22,11 +24,13 @@ inline std::vector<GamescopeSource> gamescope_sources() {
         {{"glm.tgz","e7f187d83523f505eb38dd25d297ea6c0d4ed856d733e808f18253f5a8fa88a0",
           "https://codeload.github.com/g-truc/glm/tar.gz/0af55ccecd98d4e5a8d1fad7de25ba429d60e863"},
          "subprojects/glm","copying.txt"},
-        {{"wlroots.tgz","d4d7c5f4ff5729d5eff33859b58ab7ced812aca54367b75ecbdaf9aae448fff6",
-          "https://gitlab.freedesktop.org/wlroots/wlroots/-/archive/d783533489e1f75d6886c2ab5c5960090ef268f8/wlroots-d783533489e1f75d6886c2ab5c5960090ef268f8.tar.gz"},
+        {{"wlroots.tgz","972c7ac44b17828f4702bfae7cd8347346a3fb5b2c1076cfa2c3fcedac5ec343",
+          "https://gitlab.freedesktop.org/wlroots/wlroots/-/archive/d783533489e1f75d6886c2ab5c5960090ef268f8/wlroots-d783533489e1f75d6886c2ab5c5960090ef268f8.tar.gz",
+          "d4d7c5f4ff5729d5eff33859b58ab7ced812aca54367b75ecbdaf9aae448fff6"},
          "subprojects/wlroots","LICENSE"},
-        {{"libdisplay-info.tgz","34f2109f3ba5a56f4e12062210261c98214f32b5568684311aa029da518bf2fd",
-          "https://gitlab.freedesktop.org/emersion/libdisplay-info/-/archive/c67a3e9bedb05ab61c7443704a1a107e76254595/libdisplay-info-c67a3e9bedb05ab61c7443704a1a107e76254595.tar.gz"},
+        {{"libdisplay-info.tgz","5b88699ca21dceb10ab8fb1b41d1cbd9eabeb3b775e11e86ce9d7d6a3158a318",
+          "https://gitlab.freedesktop.org/emersion/libdisplay-info/-/archive/c67a3e9bedb05ab61c7443704a1a107e76254595/libdisplay-info-c67a3e9bedb05ab61c7443704a1a107e76254595.tar.gz",
+          "34f2109f3ba5a56f4e12062210261c98214f32b5568684311aa029da518bf2fd"},
          "subprojects/libdisplay-info","LICENSE"},
         {{"libliftoff.tgz","8de28aee6f90f47b7fc7037dcd2360166197c0b5d2033f3afdbd34f2ea1bf216",
           "https://gitlab.freedesktop.org/emersion/libliftoff/-/archive/8b08dc1c14fd019cc90ddabe34ad16596b0691f4/libliftoff-8b08dc1c14fd019cc90ddabe34ad16596b0691f4.tar.gz"},

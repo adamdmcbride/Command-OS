@@ -175,6 +175,18 @@ g++ -std=c++20 -O2 -Wall -Wextra -Werror builder/clean/steam-test.cpp \
 
 ## Fetch, verify and build
 
+The manual [Clean OS images workflow](../../.github/workflows/images.yml)
+builds on native ARM64 and x86-64 Linux runners from an anonymous Git
+checkout with empty caches. Debian 13 supplies the disposable compiler
+environment. The disk uses SteamOS and Omarchy. Only build logs and
+checksums are retained. The workflow does not publish vendor images.
+
+GitLab has served both release-named and commit-named top-level directories
+for the same pinned wlroots and libdisplay-info commits. The two verified
+encodings have identical files and executable bits after stripping that
+directory. The builder checks the per-archive SHA-256 at download, cache
+verification and extraction. All other archive hashes remain invalid.
+
 Continue in the same shell. `plan` prints every source, chunk store and
 digest. `fetch` checks the bundle before extracting its index, checks the
 index before reconstructing the root, and verifies the complete root.

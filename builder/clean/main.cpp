@@ -46,7 +46,7 @@ static void write_text(Path path,const string& text) {
     out.exceptions(ios::badbit|ios::failbit);
     out<<text;out.close();
 }
-static void verify(Path path,string digest) {
+static void verify(Path path,string digest,string previous={}) {
     require(fs::is_regular_file(fs::symlink_status(path)),"missing regular file "+path.string());
     require(digest.size()==64 && digest.find_first_not_of("0123456789abcdef")==string::npos,"invalid pin");
     // Use stdin so arbitrary filenames never enter the checksum file format.
@@ -60,23 +60,24 @@ static void verify(Path path,string digest) {
     close(p[1]);char hash[128]{};
     auto n=read(p[0],hash,sizeof(hash));close(p[0]);
     int status;
-    require(waitpid(child,&status,0)==child&&status==0&&n>=64&&string(hash,64)==digest,
+    require(waitpid(child,&status,0)==child&&status==0&&n>=64&&
+            (string(hash,64)==digest || string(hash,64)==previous),
             "checksum mismatch "+path.string());
-    cout<<"verified "<<digest<<"  "<<path.filename()<<endl;
+    cout<<"verified "<<string(hash,64)<<"  "<<path.filename()<<endl;
 }
-static void cached(Path dest,string pin,vector<string> command,bool fetch,bool redirect=false) {
+static void cached(Path dest,string pin,vector<string> command,bool fetch,bool redirect=false,string previous={}) {
     if(fetch && !fs::exists(fs::symlink_status(dest))) {
         Path part=dest.string()+".partial";
         require(!fs::exists(fs::symlink_status(part)),"inspect previous partial first: "+part.string());
         if(!redirect) command.push_back(part);
         run(command,redirect?part:Path{});
-        verify(part,pin);
+        verify(part,pin,previous);
         fs::rename(part,dest);
-    } else verify(dest,pin);
+    } else verify(dest,pin,previous);
 }
 static void inputs(const Release& r,Path dir,bool fetch) {
     for(auto &a:r.files)
-        cached(dir/a.name,a.sha,{"curl","-q","--proto","=https","--fail","--location","--retry","3",a.url,"-o"},fetch);
+        cached(dir/a.name,a.sha,{"curl","-q","--proto","=https","--fail","--location","--retry","3",a.url,"-o"},fetch,false,a.previous_sha);
     auto index=dir/"rootfs.img.caibx";
     cached(index,r.index,{"unsquashfs","-cat",dir/"base.raucb","rootfs.img.caibx"},fetch,true);
     cached(dir/"root.img",r.root,{"desync","extract","-k","-n","8","--error-retry","7","--store",r.store,index},fetch);
