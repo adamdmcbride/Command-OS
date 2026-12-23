@@ -97,6 +97,16 @@ int main(int argc,char** argv) try {
     string op=argv[1],target=argv[2];
     require(target=="pi5"||target=="intel","unknown target");
     auto r=release(target=="pi5");
+#ifdef __linux__
+    if(target=="pi5" && (op=="fetch" || op=="build" || op=="build-compact")) {
+        for(auto path:{"builder/configure-root.py","builder/verify-boot.sh","components/pi5/split_donor.py",
+                       "components/pi5/prepare_layer.py","components/pi5/install_root.py",
+                       "components/omarchy/prepare-v3dv.sh","components/omarchy/install-integration.sh",
+                       "components/gaming/install-overlay.py"})
+            require(fs::is_regular_file(fs::symlink_status(path)) && fs::file_size(path)>0,
+                    "missing Pi image input "+string(path)+" (run from repository root)");
+    }
+#endif
 #if defined(__linux__) && defined(COMMAND_OFFLINE_STEAM)
     if(target=="intel")
         for(const auto& pkg:steam_cache::packages())r.files.push_back(pkg.asset);

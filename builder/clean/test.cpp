@@ -80,6 +80,9 @@ int main(int argc,char **argv) try {
     auto tmp=fs::absolute(argv[1]);
     require(fs::create_directory(tmp),"existing directory");
     kernel_checks(tmp/"kernel");
+    run({"bash","-n","builder/verify-boot.sh"});
+    require(read_text("builder/verify-boot.sh").find("COMMAND-OS-BOOT-CHECK PASS")!=string::npos,
+            "missing Pi boot verifier");
     auto vendor=tmp/"vendor",etc=vendor/"etc/os-release",usr=vendor/"usr/lib/os-release";
     string frame="ID=steamos\nBUILD_ID=20261201.6121205\n";
     string deck="ID=\"steamos\"\nBUILD_ID=20261208.2";
