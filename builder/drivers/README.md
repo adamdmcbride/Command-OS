@@ -2,7 +2,27 @@
 
 The [disk image builder](../clean/README.md) uses Mesa 26.3.2. This tool reconstructs the separate Mesa 27 development sources for the Pi 5 and Intel Haswell. You can inspect the hardware-specific changes without replacing a working graphics stack. No private Mesa repository, extracted device files or credentials are needed.
 
-## Reproduce the sources
+## Verify the kernel changes
+
+Run from the checkout root on Linux or macOS with curl, Rust, Git and
+sha256sum or shasum. These commands only write to a new temporary directory.
+
+```sh
+set -eu
+work=$(mktemp -d)
+rustc --edition 2021 builder/drivers/kernel.rs -o "$work/kernel-source"
+"$work/kernel-source" pi5 "$work/pi-kernel"
+"$work/kernel-source" intel "$work/intel-kernel"
+cat "$work/pi-kernel/verified" "$work/intel-kernel/verified"
+```
+
+The [Pi 5 driver series](../../components/pi5/kernel/board/r28/source/README.md)
+and [HSW13 to HSW14 changes](../../components/intel/macbookpro11/kernel/hsw14/README.md)
+are verified against the affected upstream files. Inspect the resulting
+subsets under `source` and the reverted copies under `reverse`. This checks
+source integrity without compiling a kernel or selecting it at boot.
+
+## Reproduce the Mesa sources
 
 From the repository root on Linux or macOS, use Rust 2021, Git, tar, curl and sha256sum (shasum on macOS). Allow 5 GiB of temporary space for both targets. Use a fresh output directory on each run.
 
