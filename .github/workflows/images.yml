@@ -6,19 +6,19 @@ on:
         type: choice
         description: Native image to build
         default: both
-        options: [both, pi5, intel, intel-arch]
+        options: [both, pi5, intel, intel-arch, pi5-arch]
 permissions: {}
 jobs:
   build:
     strategy:
       fail-fast: false
       matrix:
-        target: ${{ fromJSON(inputs.target == 'pi5' && '["pi5"]' || inputs.target == 'both' && '["pi5","intel"]' || '["intel"]') }}
+        target: ${{ fromJSON(startsWith(inputs.target, 'pi5') && '["pi5"]' || inputs.target == 'both' && '["pi5","intel"]' || '["intel"]') }}
     runs-on: ${{ matrix.target == 'pi5' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 300
     env:
       TARGET: ${{ matrix.target }}
-      BUILDER: ${{ inputs.target == 'intel-arch' && 'archlinux:base-devel' || 'debian:13-slim' }}
+      BUILDER: ${{ inputs.target == 'pi5-arch' && 'omarchy' || inputs.target == 'intel-arch' && 'archlinux:base-devel' || 'debian:13-slim' }}
     defaults:
       run:
         shell: bash
@@ -40,12 +40,30 @@ jobs:
           df -h .
           sudo modprobe loop
           sudo modprobe btrfs
-          docker pull "$BUILDER"
           stage="$RUNNER_TEMP/build-root"
           mkdir "$stage"
-          container=$(docker create "$BUILDER")
-          docker export "$container" | sudo tar -xpf - -C "$stage"
-          docker rm "$container"
+          if [[ $BUILDER = omarchy ]]; then
+            test "$(uname -m)" = aarch64
+            iso="$RUNNER_TEMP/omarchy.iso"
+            curl -qfsSL --proto '=https' --retry 3 https://iso.omarchy.org/omarchy-4.6.1-aarch64.iso -o "$iso"
+            echo "22a8bed537f8983c06c2ce262f73810ea6f382ffd48807b1df221e48e2f0c37d  $iso" | sha256sum -c -
+            sudo unshare --mount --propagation private /bin/bash -eu -s -- "$RUNNER_TEMP" <<'ARCH'
+          cd "$1"
+          mkdir iso squash system
+          mount -o ro,loop,nodev,nosuid omarchy.iso iso
+          echo "0108987473efb03c6d684da1b54575c085038a7ea33819af207c2d5e9ac83813  iso/arch/aarch64/omarchy-root.sfs" | sha256sum -c -
+          mount -o ro,loop,nodev,nosuid iso/arch/aarch64/omarchy-root.sfs squash
+          mount -o ro,loop,nodev,nosuid,rescue=nologreplay,subvol=omarchy-root squash/omarchy-root.img system
+          rsync -aHAX --numeric-ids --filter='-x btrfs.compression' system/ build-root/
+          ARCH
+            sudo mkdir -p "$stage/opt/builder"
+            sudo mv "$iso" "$stage/opt/builder/omarchy.iso"
+          else
+            docker pull "$BUILDER"
+            container=$(docker create "$BUILDER")
+            docker export "$container" | sudo tar -xpf - -C "$stage"
+            docker rm "$container"
+          fi
           sudo cp --remove-destination -L /etc/resolv.conf "$stage/etc/resolv.conf"
           sudo mkdir -p "$stage/src"
           sudo ln -sfn /proc/self/mounts "$stage/etc/mtab"
@@ -72,7 +90,19 @@ jobs:
           esac
           build_path=/usr/sbin:/usr/bin:/sbin:/bin
           test "$1" = "$target"
-          if [[ -f /etc/arch-release ]]; then
+          if [[ -f /opt/builder/omarchy.iso ]]; then
+            test "$target" = pi5
+            cd /opt/builder
+            while read -r sha file; do
+              curl -qfsSL --proto '=https' --retry 3 "https://arm-stable-mirror.omarchy.org/aarch64/extra/$file" -o "$file"
+            done < /src/builder/clean/omarchy-arm.sha256
+            sha256sum -c /src/builder/clean/omarchy-arm.sha256
+            # Extract only development tools into the disposable copy.
+            for file in *.pkg.tar.xz; do
+              bsdtar -xpf "$file" -C / usr
+            done
+            cd /src
+          elif [[ -f /etc/arch-release ]]; then
             test "$target" = intel
             if ! grep -Fxq '[multilib]' /etc/pacman.conf; then
               printf '\n[multilib]\nInclude = /etc/pacman.d/mirrorlist\n' >> /etc/pacman.conf
@@ -138,6 +168,10 @@ jobs:
           "$work/command-build" plan "$target"
           mkdir -p "$work/cache"
           test -z "$(ls -A "$work/cache")"
+          if [[ -f /opt/builder/omarchy.iso ]]; then
+            mkdir "$work/cache/pi5"
+            mv /opt/builder/omarchy.iso "$work/cache/pi5/"
+          fi
           "$work/command-build" fetch "$target" "$work/cache"
           "$work/command-build" verify "$target" "$work/cache"
           test ! -e "$work/cache/$target/command-mesa-$target.tar.gz"

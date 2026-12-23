@@ -178,7 +178,11 @@ g++ -std=c++20 -O2 -Wall -Wextra -Werror builder/clean/steam-test.cpp \
 The manual [Clean OS images workflow](../../.github/workflows/images.yml)
 builds on native ARM64 and x86-64 Linux runners from an anonymous Git
 checkout with empty caches. Select `intel-arch` for an x86-64 Arch Linux
-builder with multilib. The `both`, `pi5` and `intel` jobs use disposable
+builder with multilib or `pi5-arch` for a temporary copy of Omarchy 4.6.1
+on ARM64. The latter verifies the ISO and its root filesystem, checks
+[18 public build packages](omarchy-arm.sha256) before extracting their
+tools and reuses the verified ISO as an image input. It requires no
+installed Omarchy system. The `both`, `pi5` and `intel` jobs use disposable
 Debian 13 environments. Each runs the layout fixtures as an unprivileged
 user before downloading the OS. The disk uses SteamOS and Omarchy. Only build logs and
 checksums are retained. The workflow does not publish vendor images.
