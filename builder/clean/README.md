@@ -177,8 +177,10 @@ g++ -std=c++20 -O2 -Wall -Wextra -Werror builder/clean/steam-test.cpp \
 
 The manual [Clean OS images workflow](../../.github/workflows/images.yml)
 builds on native ARM64 and x86-64 Linux runners from an anonymous Git
-checkout with empty caches. Debian 13 supplies the disposable compiler
-environment. The disk uses SteamOS and Omarchy. Only build logs and
+checkout with empty caches. Select `intel-arch` for an x86-64 Arch Linux
+builder with multilib. The `both`, `pi5` and `intel` jobs use disposable
+Debian 13 environments. Each runs the layout fixtures as an unprivileged
+user before downloading the OS. The disk uses SteamOS and Omarchy. Only build logs and
 checksums are retained. The workflow does not publish vendor images.
 
 GitLab has served both release-named and commit-named top-level directories

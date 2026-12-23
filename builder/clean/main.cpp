@@ -34,6 +34,7 @@ static void run(vector<string> args,Path output={},Path input={}) {
     while(waitpid(pid,&status,0)<0) if(errno!=EINTR) throw runtime_error("waitpid");
     require(WIFEXITED(status)&&WEXITSTATUS(status)==0,"failed: "+args.front()+" "+(args.size()>1?args[1]:""));
 }
+#ifdef __linux__
 static string read_text(Path path) {
     ifstream f(path);
     require(bool(f),"cannot read "+path.string());
@@ -46,6 +47,7 @@ static void write_text(Path path,const string& text) {
     out.exceptions(ios::badbit|ios::failbit);
     out<<text;out.close();
 }
+#endif
 static void verify(Path path,string digest,string previous={}) {
     require(fs::is_regular_file(fs::symlink_status(path)),"missing regular file "+path.string());
     require(digest.size()==64 && digest.find_first_not_of("0123456789abcdef")==string::npos,"invalid pin");
