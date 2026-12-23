@@ -64,7 +64,7 @@ static void build_gamescope(Path dir,Path out,Path root) {
     require(fs::create_directory(src),"existing Gamescope workspace");
     for(const auto& s:gamescope_sources()) {
         auto archive=dir/s.archive.name,where=src/s.destination;
-        verify(archive,s.archive.sha,s.archive.previous_sha);
+        verify(archive,s.archive.sha,s.archive.alternatives);
         fs::create_directories(where);
         vector<string> tar={"tar","--no-same-owner","--strip-components=1","-xf",archive,"-C",where};
         if(s.archive.name=="FidelityFX-SDK.tgz") {

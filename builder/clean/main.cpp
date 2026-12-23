@@ -1,5 +1,6 @@
 // Build from the checkout root in a dedicated native Linux builder.
 #include "inputs.hpp"
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -48,9 +49,10 @@ static void write_text(Path path,const string& text) {
     out<<text;out.close();
 }
 #endif
-static void verify(Path path,string digest,string previous={}) {
+static void verify(Path path,string digest,const vector<string>& alternatives={}) {
     require(fs::is_regular_file(fs::symlink_status(path)),"missing regular file "+path.string());
-    require(digest.size()==64 && digest.find_first_not_of("0123456789abcdef")==string::npos,"invalid pin");
+    auto valid=[](const string& s){return s.size()==64 && s.find_first_not_of("0123456789abcdef")==string::npos;};
+    require(valid(digest) && all_of(alternatives.begin(),alternatives.end(),valid),"invalid pin");
     // Use stdin so arbitrary filenames never enter the checksum file format.
     int p[2];require(pipe(p)==0,"pipe");
     auto child=fork();require(child>=0,"fork");
@@ -62,24 +64,25 @@ static void verify(Path path,string digest,string previous={}) {
     close(p[1]);char hash[128]{};
     auto n=read(p[0],hash,sizeof(hash));close(p[0]);
     int status;
+    string actual(hash,64);
     require(waitpid(child,&status,0)==child&&status==0&&n>=64&&
-            (string(hash,64)==digest || string(hash,64)==previous),
+            (actual==digest || find(alternatives.begin(),alternatives.end(),actual)!=alternatives.end()),
             "checksum mismatch "+path.string());
     cout<<"verified "<<string(hash,64)<<"  "<<path.filename()<<endl;
 }
-static void cached(Path dest,string pin,vector<string> command,bool fetch,bool redirect=false,string previous={}) {
+static void cached(Path dest,string pin,vector<string> command,bool fetch,bool redirect=false,const vector<string>& alternatives={}) {
     if(fetch && !fs::exists(fs::symlink_status(dest))) {
         Path part=dest.string()+".partial";
         require(!fs::exists(fs::symlink_status(part)),"inspect previous partial first: "+part.string());
         if(!redirect) command.push_back(part);
         run(command,redirect?part:Path{});
-        verify(part,pin,previous);
+        verify(part,pin,alternatives);
         fs::rename(part,dest);
-    } else verify(dest,pin,previous);
+    } else verify(dest,pin,alternatives);
 }
 static void inputs(const Release& r,Path dir,bool fetch) {
     for(auto &a:r.files)
-        cached(dir/a.name,a.sha,{"curl","-q","--proto","=https","--fail","--location","--retry","3",a.url,"-o"},fetch,false,a.previous_sha);
+        cached(dir/a.name,a.sha,{"curl","-q","--proto","=https","--fail","--location","--retry","3",a.url,"-o"},fetch,false,a.alternatives);
     auto index=dir/"rootfs.img.caibx";
     cached(index,r.index,{"unsquashfs","-cat",dir/"base.raucb","rootfs.img.caibx"},fetch,true);
     cached(dir/"root.img",r.root,{"desync","extract","-k","-n","8","--error-retry","7","--store",r.store,index},fetch);

@@ -187,10 +187,10 @@ Debian 13 environments. Each runs the layout fixtures as an unprivileged
 user before downloading the OS. The disk uses SteamOS and Omarchy. Only build logs and
 checksums are retained. The workflow does not publish vendor images.
 
-The wlroots and libdisplay-info pins each allow two verified archive encodings.
+The wlroots 0.20.2, libdisplay-info 0.4.0 and libliftoff 0.5.0 pins use
+mirrored upstream source releases and accept verified earlier encodings.
 The files and executable bits match after stripping the top-level directory.
-For libdisplay-info the upstream 0.4.0 source is mirrored as bzip2. Its
-historical cache filename still ends in `.tgz`. The builder checks SHA-256 at
+The historical cache filenames still end in `.tgz`. The builder checks SHA-256 at
 download, cache verification and extraction, then lets tar detect compression.
 
 Continue in the same shell. `plan` prints every source, chunk store and

@@ -238,6 +238,15 @@ int main(int argc,char **argv) try {
             (fs::status(source/"bin/launcher").permissions()&fs::perms::all)==fs::perms(0700),
             "private checkout modes leaked into image or source changed");
     write_text(tmp/"bad","wrong");
+    auto example=tmp/"alternate";
+    write_text(example,"abc");
+    const string abc="ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    auto pin=release(true).root;
+    verify(example,pin,{abc});
+    verify(example,pin,{pin,abc});
+    refused([&]{verify(example,pin,{pin});});
+    refused([&]{verify(example,abc,{"invalid"});});
+    refused([&]{verify(tmp/"bad",pin,{abc});});
     for(auto file:{"bad","missing","link"}) {
         if(string(file)=="link") link_to("bad",tmp/"link");
         bool refused=false;

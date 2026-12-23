@@ -3,9 +3,8 @@
 #pragma once
 #include <string>
 #include <vector>
-// The two GitLab archives below have also shipped with the full commit
-// as the folder name. Only accept the two byte-for-byte verified encodings.
-struct Asset { std::string name,sha,url,previous_sha{}; };
+// Accept prior encodings only after checking extracted contents and modes.
+struct Asset { std::string name,sha,url; std::vector<std::string> alternatives{}; };
 struct GamescopeSource { Asset archive; std::string destination,license; };
 inline std::vector<GamescopeSource> gamescope_sources() {
     return {
@@ -24,18 +23,22 @@ inline std::vector<GamescopeSource> gamescope_sources() {
         {{"glm.tgz","e7f187d83523f505eb38dd25d297ea6c0d4ed856d733e808f18253f5a8fa88a0",
           "https://codeload.github.com/g-truc/glm/tar.gz/0af55ccecd98d4e5a8d1fad7de25ba429d60e863"},
          "subprojects/glm","copying.txt"},
-        {{"wlroots.tgz","972c7ac44b17828f4702bfae7cd8347346a3fb5b2c1076cfa2c3fcedac5ec343",
-          "https://gitlab.freedesktop.org/wlroots/wlroots/-/archive/d783533489e1f75d6886c2ab5c5960090ef268f8/wlroots-d783533489e1f75d6886c2ab5c5960090ef268f8.tar.gz",
-          "d4d7c5f4ff5729d5eff33859b58ab7ced812aca54367b75ecbdaf9aae448fff6"},
+        {{"wlroots.tgz","20c37b521dc3054b6e9627b79bdd45fc716db9ebc58bdf97e57e84d04b04610f",
+          "https://deb.debian.org/debian/pool/main/w/wlroots/wlroots_0.20.2.orig.tar.bz2",
+          {"972c7ac44b17828f4702bfae7cd8347346a3fb5b2c1076cfa2c3fcedac5ec343",
+           "d4d7c5f4ff5729d5eff33859b58ab7ced812aca54367b75ecbdaf9aae448fff6"}},
          "subprojects/wlroots","LICENSE"},
         // Keep the cache key for verified older downloads. The release
         // mirror supplies the unchanged upstream source in bzip2 format.
         {{"libdisplay-info.tgz","5b88699ca21dceb10ab8fb1b41d1cbd9eabeb3b775e11e86ce9d7d6a3158a318",
           "https://deb.debian.org/debian/pool/main/libd/libdisplay-info/libdisplay-info_0.4.0.orig.tar.bz2",
-          "34f2109f3ba5a56f4e12062210261c98214f32b5568684311aa029da518bf2fd"},
+          {"34f2109f3ba5a56f4e12062210261c98214f32b5568684311aa029da518bf2fd",
+           "787b58aec473830b0030251ba2b880560b4b3853dc5d6961a6e9701abae29b55"}},
          "subprojects/libdisplay-info","LICENSE"},
-        {{"libliftoff.tgz","8de28aee6f90f47b7fc7037dcd2360166197c0b5d2033f3afdbd34f2ea1bf216",
-          "https://gitlab.freedesktop.org/emersion/libliftoff/-/archive/8b08dc1c14fd019cc90ddabe34ad16596b0691f4/libliftoff-8b08dc1c14fd019cc90ddabe34ad16596b0691f4.tar.gz"},
+        {{"libliftoff.tgz","ccb6db68a3262c28be96e5cd5b3b7d2b84a57876c736f887e978d31645e8d1f8",
+          "https://deb.debian.org/debian/pool/main/libl/libliftoff/libliftoff_0.5.0.orig.tar.xz",
+          {"8de28aee6f90f47b7fc7037dcd2360166197c0b5d2033f3afdbd34f2ea1bf216",
+           "2ed21be3c563b129bd8f188195a23256017e15908c195f3edcd3697584caf1c8"}},
          "subprojects/libliftoff","LICENSE"},
         {{"FidelityFX-SDK.tgz","eff7e8e371b2d461b980f8c75583133f771e940ed7aa00779dbbaf6dd2f88746",
           "https://codeload.github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/tar.gz/c6efa6bf7f2027b3ec94f28578bb5965eabb9e55"},
