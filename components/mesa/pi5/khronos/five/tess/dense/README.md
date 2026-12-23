@@ -89,3 +89,68 @@ work includes full-width VS output, packed and skipped records, fallback
 draws, and real single-record TES feedback with the position output.
 Retest the additional Khronos case alongside the other 39 before
 considering a deployment.
+
+## Independent readback
+
+[capture.cpp](capture.cpp) uses the offscreen context from
+[controls](../controls/context.hpp). The software reference is Zink
+over Lavapipe in the M5 Linux ARM64 guest, with no DRM device or
+preloaded driver. It does not execute the V3D patch. Both profiles
+report 128 vertex output and control and evaluation stage components,
+but only 64 interleaved transform feedback components. Preserve the
+initial refusal of the single-record run before drawing.
+
+The separate REFERENCE_SLICES build uses the same upstream values and
+reads up to 15 user vectors plus position at a time. A uniform selects
+the subset for each pass. Each pass appends two triangles with different
+seeds. The client decodes corners from position, accepts any corner
+ordering within a triangle, checks every component against its CPU
+formula, requires the exact primitive count and verifies both guard
+regions. The final width-17 control swaps two vectors and must return
+exactly those swapped values, producing 48 differences. The output
+widths include position. A sliced pass cannot validate the physical
+layout of one 128-component record.
+
+| Profile | Runs | Draws per run | Output words per run | Guard words per run |
+| --- | ---: | ---: | ---: | ---: |
+| Desktop GL 4.6, GLSL 4.60 | 2 | 28 | 4,296 | 1,792 |
+| ES 3.2, GLSL ES 3.20 | 2 | 28 | 4,296 | 1,792 |
+
+The original ARM64 binaries were built with g++ and the cached Pi OS
+Mesa 26.2.8-1~bpo13+0~rpt1 userspace. libgallium SHA-256 was
+38db2ce4018b6bf9440892b585fcb7e4ca4375f5e59ae6a5c8eaa730b7dc2f16.
+Use the same Lavapipe library as the sibling Vulkan control. Point
+LIBGL_DRIVERS_PATH and __EGL_VENDOR_LIBRARY_FILENAMES at the unpacked
+userspace and VK_DRIVER_FILES at that single software ICD.
+Set OUT to a fresh scratch directory. From this folder run
+
+```bash
+set -euo pipefail
+for mode in full capture; do
+  defs=()
+  if test "$mode" = capture; then defs=(-DREFERENCE_SLICES); fi
+  g++ "${defs[@]}" -std=c++17 -O2 -Wall -Wextra -Werror -I../controls \
+      capture.cpp -lEGL -lGL -o "$OUT/$mode"
+done
+rustc --edition 2021 -Dwarnings reader.rs -o "$OUT/reader"
+cd "$OUT"
+export LIBGL_ALWAYS_SOFTWARE=1 EGL_PLATFORM=surfaceless MESA_SHADER_CACHE_DISABLE=true
+export MESA_LOADER_DRIVER_OVERRIDE=zink GALLIUM_DRIVER=zink
+for api in gl es; do
+  rc=0
+  timeout 15 ./full "$api" >"$api.full" 2>"$api.full.err" || rc=$?
+  test "$rc" = 2
+  for n in 1 2; do
+    timeout -k 2 35 ./capture "$api" >"$api.$n.out" 2>"$api.$n.err"
+  done
+done
+./reader .
+```
+
+[capture.sha](capture.sha) pins the original 12 streams and two build
+records from the historical run. The reader checks
+the exact provider, refusal and every row, including both repeats.
+It rejected edits to the swap count, guard size, primitive count, stride,
+width and an added diagnostic. The earlier cap22 run stopped on the
+interleaved limit and cap22b had a generator compile error. Neither is
+included in these totals.
