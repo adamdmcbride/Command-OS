@@ -1,0 +1,127 @@
+--- a/src/gallium/drivers/v3d/patches/binary32.hpp
++++ b/src/gallium/drivers/v3d/patches/binary32.hpp
+@@ -5,6 +5,15 @@
+ // Exact reference lowering. The same code emits scalar 32-bit NIR for V3D
+ // and executes with unsigned integers in the standalone oracle comparison.
+ namespace binary32 {
++// The V3D 24-bit multiplies still return the low 32 bits. Only narrow
++// products of normalized significands or bounded fixed-point terms.
++inline uint32_t product24(uint32_t x, uint32_t y) {
++    return (x & 0xffffffu) * (y & 0xffffffu);
++}
++inline uint32_t signed24(uint32_t x, uint32_t y) {
++    auto sx=[](uint32_t v) { return ((v & 0xffffffu)^0x800000u)-0x800000u; };
++    return sx(x) * sx(y);
++}
+ // Interpret the sign bit without relying on signed shifts or overflow.
+ inline uint32_t floor_shift(uint32_t x,unsigned n) {
+     return ((x ^ 0x80000000u) >> n) - (0x80000000u >> n);
+@@ -43,8 +52,8 @@
+     W seed(W b) const {
+         const W d=b>>c(8);
+         const W v=c(73728)-d;
+-        const W r=c(31775)+((((v*v)>>c(15))*c(42367))>>c(16));
+-        return ((r*(c(65536)-((d*r)>>c(16))))>>c(15))+c(2);
++        const W r=c(31775)+(product24(product24(v,v)>>c(15),c(42367))>>c(16));
++        return ((product24(r,c(65536)-(product24(d,r)>>c(16))))>>c(15))+c(2);
+     }
+     W reciprocal(W x, bool positive_bounded=false) const {
+         // Normalize once for both exact powers of two and the open
+@@ -110,14 +119,14 @@
+         // denominator proof covers truncation and both signs of error.
+         const W recip=seed(b);
+         const W n=a<<less;
+-        const W initial=((n>>c(9))*recip)>>c(16);
+-        const W err=(n<<c(14))-initial*b;
++        const W initial=product24(n>>c(9),recip)>>c(16);
++        const W err=(n<<c(14))-product24(initial,b);
+         // Floor the signed residual directly. The discarded fraction is
+         // strictly below one in magnitude even for a negative residual.
+         // The signed product stays within +/- 2,028 million.
+-        const W delta=floor_shift(floor_shift(err,11)*recip,19);
++        const W delta=floor_shift(signed24(floor_shift(err,11),recip),19);
+         W q=(initial<<c(9))+delta;
+-        const W residual=(n<<c(23))-q*b;
++        const W residual=(n<<c(23))-product24(q,b);
+         // Before flooring, the correction error is strictly below 1/2.
+         // Its floor can only be nearest or one below. A tie is impossible
+         // since b has fewer than 24 factors of two. Increment for
+@@ -161,29 +170,35 @@
+         const W zero=c(0), one=c(1), inf=c(0x7f800000), nan=c(0x7fc00000);
+         const bool finite=domain!=RootDomain::general;
+         const W e=finite ? x>>c(23) : exponent(x);
+-        // Q13 input on [1,4). A quadratic seed and two fixed-point
+-        // Newton steps estimate reciprocal sqrt at 14 fractional bits.
++        // Q13 input on [1,4). A quadratic seed and one fixed-point
++        // Newton step estimate reciprocal sqrt at 14 fractional bits.
+         // 125 is odd. Its parity gives the same shift, and the biased
+         // half absorbs the implicit mantissa bit in both pack paths.
+         const W biased=vertex ? e+c(125) : e+one;
+         const W a=mantissa(x) << (biased&one);
+         const W y=a>>c(10);
+-        const W d=c(31480)-y;
+-        W r=c(8400)+((d*d)>>c(16));
+-        for(unsigned j=0;j<2;++j) {
+-            W rr=(r*r)>>c(14);
+-            W t=(rr*y)>>c(13);
+-            r=(r*(c(49152)-t))>>c(15);
++        // Both exponent parities use the same normalized Q14 mantissa.
++        // Center our quadratic at 40700. Its square is < 2^30. Round
++        // the reciprocal estimate once with a single Newton correction.
++        const W odd=biased&one;
++        const W d=c(40700)-(mantissa(x)>>c(9));
++        const W k=choose(odd==one,c(6798),c(9614));
++        const W l=choose(odd==one,c(7808),c(11042));
++        W r=l+(product24(product24(d,d)>>c(14),k)>>c(16));
++        {
++            W rr=product24(r,r)>>c(14);
++            W t=product24(rr,y)>>c(13);
++            r=product24(r,c(49152)-t)>>c(15);
+         }
+         // Keep two more fractional bits before squaring. The residual
+         // fits signed 32 bits after unsigned cancellation. Scale it back
+         // by four bits before the product. Over all normalized inputs
+         // the floor is the nearest root or its immediate predecessor.
+-        const W h=(y*r)>>c(12);
+-        const W delta=(a<<c(7))-h*h;
+-        const W step=floor_shift(floor_shift(delta,4)*r,18);
++        const W h=product24(y,r)>>c(12);
++        const W delta=(a<<c(7))-product24(h,h);
++        const W step=floor_shift(signed24(floor_shift(delta,4),r),18);
+         W q=(h<<c(8))+step;
+-        const W gap=(a<<c(23))-q*q;
++        const W gap=(a<<c(23))-product24(q,q);
+         q=q+((q-gap)>>c(31));
+         const W power=vertex ? (biased>>one)<<c(23)
+                              : (((e+c(127))>>one)-one)<<c(23);
+@@ -192,12 +207,12 @@
+             // q is the rounded root significand. Reuse the Q14 estimate
+             // to compute round(2^47/q), preserving the second rounding.
+             // Both high powers of two vanish in unsigned word arithmetic.
+-            const W err=zero-r*q;
+-            const W step=floor_shift(floor_shift(err,11)*r,16);
++            const W err=zero-product24(r,q);
++            const W step=floor_shift(signed24(floor_shift(err,11),r),16);
+             W g=(r<<c(10))+step;
+             // The exhaustive normalized domain gives g equal to the
+             // nearest quotient or one below. No exact half is possible.
+-            const W residual=zero-g*q;
++            const W residual=zero-product24(g,q);
+             g=g+(((q>>one)-residual)>>c(31));
+             // For a positive power of two numerator, adjust the exponent
+             // after rounding. The compiler proves |scale| <= 62. The
+--- a/src/gallium/drivers/v3d/patches/binary32_nir.hpp
++++ b/src/gallium/drivers/v3d/patches/binary32_nir.hpp
+@@ -5,6 +5,12 @@
+ #include "fused_nir.hpp"
+ 
+ namespace shader5 {
++inline WordIR product24(WordIR x, WordIR y) {
++    return {x.b,nir_umul24(x.b,x.v,y.v)};
++}
++inline WordIR signed24(WordIR x, WordIR y) {
++    return {x.b,nir_imul24(x.b,x.v,y.v)};
++}
+ inline WordIR high_product(WordIR x,WordIR y) {
+     return {x.b,nir_umul_high(x.b,x.v,y.v)};
+ }

@@ -1,0 +1,80 @@
+--- a/src/gallium/drivers/v3d/patches/binary32.hpp
++++ b/src/gallium/drivers/v3d/patches/binary32.hpp
+@@ -10,6 +10,8 @@
+     return ((x ^ 0x80000000u) >> n) - (0x80000000u >> n);
+ }
+ inline uint32_t upper_clamp(uint32_t x,uint32_t cap) { return x<cap ? x : cap; }
++// Proven per lane by the NIR pass. Nonnegative includes +0 only.
++enum class RootDomain { general, nonnegative, positive };
+ template<class Ops> struct Normal {
+     using W = typename Ops::Word;
+     Ops op;
+@@ -103,9 +105,11 @@
+         return result | sign;
+     }
+ 
+-    W root(W x, bool reciprocal=false, int scale=0) const {
++    W root(W x, bool reciprocal=false, int scale=0,
++           RootDomain domain=RootDomain::general) const {
+         const W zero=c(0), one=c(1), inf=c(0x7f800000), nan=c(0x7fc00000);
+-        const W e=exponent(x);
++        const bool finite=domain!=RootDomain::general;
++        const W e=finite ? x>>c(23) : exponent(x);
+         // Q13 input on [1,4). A quadratic seed and two fixed-point
+         // Newton steps estimate reciprocal sqrt at 14 fractional bits.
+         // 125 is odd. Its parity gives the same shift, and the biased
+@@ -150,9 +154,13 @@
+             const uint32_t bias=uint32_t(252+scale);
+             const W packed=vertex ? (c((bias-1u)<<23)-power)+g
+                                   : ((c(bias)-((e+c(127))>>one))<<c(23))+g;
++            if (finite)
++                return domain==RootDomain::positive ? packed : choose(x==zero,inf,packed);
+             const W normal=choose(x==inf,zero,choose(inf<x,nan,packed));
+             return choose(e==zero,inf|(x & c(0x80000000)),normal);
+         }
++        if (finite)
++            return domain==RootDomain::positive ? result : choose(x==zero,zero,result);
+         result=choose(x==inf, inf, choose(inf<x, nan, result));
+         return choose(e==zero, x & c(0x80000000), result);
+     }
+--- a/src/gallium/drivers/v3d/patches/binary32_nir.hpp
++++ b/src/gallium/drivers/v3d/patches/binary32_nir.hpp
+@@ -57,6 +57,16 @@
+     return {1+(l.upper>r.upper ? l.upper : r.upper),l.positive || r.positive};
+ }
+ 
++// The same proof used by division bounds nonzero inputs to
++// [2^-32,2^64]. Its only zero leaf is an unsigned conversion.
++// The allowed operations preserve +0 and cannot overflow or underflow.
++inline RootDomain root_domain(const nir_alu_src &src, unsigned lane)
++{
++    const Range r=dividend_range(src,lane);
++    if (!r.valid()) return RootDomain::general;
++    return r.positive ? RootDomain::positive : RootDomain::nonnegative;
++}
++
+ // The integer rsqrt implementation rounds sqrt and then the division.
+ // Recognize the explicit expression before lowering destroys that link.
+ // Resolve both source swizzles and require exact positive powers of two.
+@@ -93,7 +103,8 @@
+     const auto &arg = root->src[0];
+     for (unsigned i=0; i<n; ++i) {
+         unsigned lane = arg.swizzle[den.swizzle[i]];
+-        out[i] = math.root({b, nir_channel(b, arg.src.ssa, lane)},true,scale[i]).v;
++        out[i] = math.root({b, nir_channel(b, arg.src.ssa, lane)},true,scale[i],
++                           root_domain(arg,den.swizzle[i])).v;
+     }
+     nir_def_rewrite_uses(&alu->def, nir_vec(b, out, n));
+     nir_instr_remove(&alu->instr);
+@@ -163,8 +174,9 @@
+             out[i]=math.reciprocal(x,d.valid() && d.positive).v;
+             break;
+         }
+-        case nir_op_fsqrt: out[i] = math.root(x).v; break;
+-        case nir_op_frsq: out[i] = math.rsqrt(x).v; break;
++        case nir_op_fsqrt: case nir_op_frsq:
++            out[i]=math.root(x,alu->op==nir_op_frsq,0,root_domain(alu->src[0],i)).v;
++            break;
+         default: return false;
+         }
+     }

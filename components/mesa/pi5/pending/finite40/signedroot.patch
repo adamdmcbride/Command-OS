@@ -1,0 +1,26 @@
+--- a/src/gallium/drivers/v3d/patches/binary32.hpp
++++ b/src/gallium/drivers/v3d/patches/binary32.hpp
+@@ -93,16 +93,14 @@
+         }
+         const W h=(y*r)>>c(14);
+         const W delta=(a<<c(3))-h*h;
+-        auto magnitude=[&](W v){return choose(v<c(0x80000000),v,zero-v);};
+-        auto adjust=[&](W q,W err,W amount){
+-            return choose(err<c(0x80000000),q+amount,q-amount);
+-        };
+-        const W correction=(magnitude(delta)*r+c(1<<17))>>c(18);
+-        W q=adjust(h<<c(10),delta,correction);
+-        // Sign and magnitude of the residual compared to (q +/- .5)^2.
++        // The normalized inputs bound both signed products and residuals.
++        // Round the correction once. The last unit is decided by exact
++        // comparison against the squared half-integer boundaries.
++        const W correction=floor_shift(delta*r+c(1<<17),18);
++        W q=(h<<c(10))+correction;
+         const W gap=(a<<c(23))-q*q;
+-        const W neg=choose(gap<c(0x80000000),zero,one);
+-        q=adjust(q,gap,choose(q<(magnitude(gap)+neg),one,zero));
++        // Increment if gap > q. Decrement if gap <= -q.
++        q=q+((q-gap)>>c(31))-((gap+q-one)>>c(31));
+         W result=((((e+c(127))>>one)-one)<<c(23))+q;
+         result=choose(x==inf, inf, choose(inf<x, nan, result));
+         return choose(e==zero, x & c(0x80000000), result);

@@ -1,0 +1,118 @@
+--- a/thin_draw.cpp
++++ b/thin_draw.cpp
+@@ -44,6 +44,8 @@
+ #endif
+ 
+ #include "packets.hpp"
++#include "colors.hpp"
++static thin::Extent extent;
+ static bool horizontal;
+ static unsigned src_handle,dst_handle;
+ namespace {
+@@ -121,15 +123,20 @@
+         };
+         value = nir_vec4(&b, edge(1), edge(2), nir_imm_float(&b, 0.f), nir_imm_float(&b, 1.f));
+     } else {
+-        // Read a strip of 32 texels across the first clear boundary.
++        // Read every logical texel. Only the final short group repeats a texel.
+         auto *position = nir_variable_create(b.shader, nir_var_shader_in, glsl_vec4_type(), "gl_FragCoord");
+         position->data.location = VARYING_SLOT_POS;
+         position->data.driver_location = 0;
+         b.shader->num_inputs = 1;
+         auto *pixel = nir_load_var(&b, position);
+-        auto *x = nir_iadd_imm(&b,nir_f2i32(&b,nir_channel(&b,pixel,0)),7152);
++        auto *x = nir_f2i32(&b,nir_channel(&b,pixel,0));
++        auto *y = nir_f2i32(&b,nir_channel(&b,pixel,1));
++        auto *groups = nir_imm_int(&b,extent.groups());
++        auto *lane = nir_udiv(&b,y,groups);
++        auto *offset = nir_imul_imm(&b,nir_umod(&b,y,groups),128);
++        auto *along = nir_umin(&b,nir_iadd(&b,x,offset),nir_imm_int(&b,extent.length()-1));
+         auto *zero = nir_imm_int(&b,0);
+-        auto *coord = horizontal ? nir_vec2(&b,x,zero) : nir_vec2(&b,zero,x);
++        auto *coord = horizontal ? nir_vec2(&b,along,lane) : nir_vec2(&b,lane,along);
+         auto *level = zero;
+         auto *t = nir_tex_instr_create(b.shader, 2);
+         t->op = nir_texop_txf;
+@@ -168,22 +175,24 @@
+     desc.target=PIPE_TEXTURE_2D;
+     desc.format=src->format;
+     desc.last_level=0;
+-    desc.width0 = 32;
+-    desc.height0 = 1;
++    desc.width0 = 128;
++    desc.height0 = extent.groups()*extent.lanes();
+     desc.bind = PIPE_BIND_RENDER_TARGET;
+     desc.flags = 0;
+     auto *dst = dev->resource_create(dev, &desc);
+     CHECK(dst && v3d_resource(dst)->bo);
+     dst_handle = v3d_resource(dst)->bo->handle;
+     pipe_framebuffer_state fb{};
+-    fb.width = 32;
+-    fb.height = fb.nr_cbufs = 1;
++    fb.width = desc.width0;
++    fb.height = desc.height0;
++    fb.nr_cbufs = 1;
+     fb.cbufs[0].texture = dst;
+     fb.cbufs[0].format = dst->format;
+     ctx->set_framebuffer_state(ctx, &fb);
+     pipe_viewport_state vp{};
+-    vp.scale[0] = vp.translate[0] = 16.f;
+-    vp.scale[1] = vp.translate[1] = vp.scale[2] = vp.translate[2] = .5f;
++    vp.scale[0] = vp.translate[0] = .5f*fb.width;
++    vp.scale[1] = vp.translate[1] = .5f*fb.height;
++    vp.scale[2] = vp.translate[2] = .5f;
+     ctx->set_viewport_states(ctx, 0, 1, &vp);
+     ctx->set_sample_mask(ctx, ~0u);
+     pipe_blend_state blend{};
+@@ -279,6 +288,10 @@
+     unsigned level=atoi(argv[5]),kind=atoi(argv[6]),face=atoi(argv[7]);
+     CHECK(w&&h&&w<=16385&&h<=16385&&(cpp==1||cpp==2||cpp==4)&&level<=last&&last<=15);
+     CHECK(kind<3&&face<(kind==2?6u:1u)&&(kind!=2||h==w));
++    CHECK(kind==1 && cpp==4 && !last && !face);
++    CHECK(std::any_of(thin::cases.begin(),thin::cases.end(),
++                      [=](thin::Extent e){return e.w==w && e.h==h;}));
++    extent={w,h};
+     pipe_resource desc{};desc.width0=w;desc.height0=h;desc.depth0=1;
+     desc.format=cpp==1?PIPE_FORMAT_R8_UNORM:cpp==2?PIPE_FORMAT_R8G8_UNORM:PIPE_FORMAT_R8G8B8A8_UNORM;
+     desc.bind=PIPE_BIND_RENDER_TARGET|(kind==0?0:PIPE_BIND_SAMPLER_VIEW);
+@@ -300,7 +313,7 @@
+     auto &surf=fb.cbufs[0];surf.texture=image;surf.format=desc.format;
+     surf.first_layer=surf.last_layer=face;surf.level=level;
+     ctx->set_framebuffer_state(ctx,&fb);
+-    pipe_color_union color{};color.f[0]=0.25f;color.f[1]=0.5f;color.f[2]=0.75f;color.f[3]=1.f;
++    pipe_color_union color{};color.f[3]=1.f;
+     ctx->clear(ctx,PIPE_CLEAR_COLOR0,PIPE_MASK_RGBA,0,nullptr,&color,1.,0);
+     ctx->flush(ctx,nullptr,0);
+     CHECK(std::max(fb.width,fb.height)>7680 && fb.width<=16384 && fb.height<=16384);
+@@ -312,20 +325,22 @@
+         const unsigned addr=r->bo->offset+i*(horizontal?(7168u/32)*(s.padded_height/8):7168u/8)*1024u;
+         CHECK(t.size()==27 && u32(&t[20])==addr);
+     }
+-    for (const pipe_scissor_state &q : std::vector<pipe_scissor_state>{
+-             {0,0,W,H}, {0,0,1,1}, {W-1,H-1,W,H}, {0,0,0,H},
+-             {std::min(W,7167u),0,std::min(W,7169u),H},
+-             {0,std::min(H,7167u),W,std::min(H,7169u)},
+-             {std::min(W,14335u),std::min(H,14335u),W,H},
+-             {std::min(W,14335u),0,std::min(W,14337u),H},
+-             {0,std::min(H,14335u),W,std::min(H,14337u)},
+-             {1,1,W,H}}) {
++    bool first=true;
++    thin::paint(extent,[&](thin::Box box){
++        if(first) {
++            CHECK(!box.left && !box.bottom && box.right==W && box.top==H && box.rgba==0xff000000u);
++            first=false;
++            return;
++        }
++        pipe_scissor_state q{box.left,box.bottom,box.right,box.top};
++        for(unsigned i=0;i<4;++i) color.f[i]=float((box.rgba>>(i*8))&255)/255.f;
++        printf("COLOR %08x\n",box.rgba);
+         captured.clear();
+         printf("SCISSOR %u %u %u %u\n",q.minx,q.miny,q.maxx,q.maxy);
+         ctx->clear(ctx,PIPE_CLEAR_COLOR0,PIPE_MASK_RGBA,0,&q,&color,1.,0);
+         ctx->flush(ctx,nullptr,0);
+         CHECK(paired::check(full,captured,W,H,{q.minx,q.miny,q.maxx,q.maxy}));
+-    }
++    });
+     pipe_framebuffer_state blank{};ctx->set_framebuffer_state(ctx,&blank);
+     fetch(dev,ctx,image);
+     pipe_resource_reference(&image,nullptr);

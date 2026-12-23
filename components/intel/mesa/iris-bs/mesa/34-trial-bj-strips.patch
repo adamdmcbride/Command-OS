@@ -1,0 +1,125 @@
+--- a/src/gallium/drivers/crocus/crocus_context.h
++++ b/src/gallium/drivers/crocus/crocus_context.h
+@@ -585,6 +585,8 @@
+       unsigned sample_mask;
+       struct crocus_blend_state *cso_blend;
+       bool hsw_blend_order;
++      bool hsw_flat_first;
++      bool hsw_line_stipple;
+       struct crocus_rasterizer_state *cso_rast;
+       struct crocus_depth_stencil_alpha_state *cso_zsa;
+       struct crocus_vertex_element_state *cso_vertex_elements;
+--- a/src/gallium/drivers/crocus/crocus_state.c
++++ b/src/gallium/drivers/crocus/crocus_state.c
+@@ -2213,6 +2213,8 @@
+    }
+ 
+    ice->state.cso_rast = new_cso;
++   ice->state.hsw_flat_first = new_cso && new_cso->cso.flatshade_first;
++   ice->state.hsw_line_stipple = new_cso && new_cso->cso.line_stipple_enable;
+    ice->state.dirty |= CROCUS_DIRTY_RASTER;
+    ice->state.dirty |= CROCUS_DIRTY_CLIP;
+ #if GFX_VER <= 5
+--- a/src/gallium/drivers/crocus/crocus_draw.c
++++ b/src/gallium/drivers/crocus/crocus_draw.c
+@@ -366,7 +366,7 @@
+  */
+ extern bool crocus_order_direct(struct pipe_context *, const struct pipe_draw_info *,
+                                 unsigned, const struct pipe_draw_start_count_bias *,
+-                                pipe_draw_func);
++                                pipe_draw_func, bool, bool);
+ 
+ static void
+ crocus_draw_original(struct pipe_context *, const struct pipe_draw_info *, unsigned,
+@@ -397,7 +397,8 @@
+           (!!BITSET_TEST(vs->system_values_read, SYSTEM_VALUE_FIRST_VERTEX) ==
+            !!BITSET_TEST(vs->system_values_read, SYSTEM_VALUE_VERTEX_ID_ZERO_BASE)) &&
+           !BITSET_TEST(vs->system_values_read, SYSTEM_VALUE_IS_INDEXED_DRAW) &&
+-          crocus_order_direct(ctx, info, drawid_offset, draws, crocus_draw_original))
++          crocus_order_direct(ctx, info, drawid_offset, draws, crocus_draw_original,
++                              ice->state.hsw_flat_first, ice->state.hsw_line_stipple))
+          return;
+    }
+    crocus_draw_original(ctx, info, drawid_offset, indirect, draws, num_draws);
+--- a/src/gallium/drivers/crocus/crocus_order.cpp
++++ b/src/gallium/drivers/crocus/crocus_order.cpp
+@@ -6,17 +6,48 @@
+ #include "util/u_debug.h"
+ #include <limits>
+ 
++#include "crocus_primitive.hpp"
++
+ using Emit = decltype(pipe_context::draw_vbo);
+ extern "C" bool
+ crocus_order_direct(pipe_context *pipe, const pipe_draw_info *info,
+                     unsigned draw_id, const pipe_draw_start_count_bias *draw,
+-                    Emit emit) {
++                    Emit emit, bool first, bool stippled) {
+    static const bool enabled =
+        debug_get_bool_option("CROCUS_HSW_ORDER_DIRECT", false);
+    if (!enabled || info->instance_count != 1 || info->primitive_restart ||
+-       info->was_line_loop || !pipe->texture_barrier || info->has_user_indices)
++       info->was_line_loop || !pipe->texture_barrier || (info->index_size && info->has_user_indices))
+       return false;
+ 
++   if (info->mode == MESA_PRIM_TRIANGLE_STRIP ||
++       info->mode == MESA_PRIM_TRIANGLE_FAN ||
++       info->mode == MESA_PRIM_LINE_STRIP) {
++      const bool lines = info->mode == MESA_PRIM_LINE_STRIP;
++      const unsigned vertices = lines ? 2 : 3;
++      if (info->index_size || (stippled && lines) || draw->count < vertices ||
++          draw->count - 1 > std::numeric_limits<unsigned>::max() - draw->start)
++         return false;
++
++      // Each mini-draw preserves the original absolute gl_VertexID. Crocus
++      // copies its user index data in upload_render_state before returning.
++      pipe_draw_info single = *info;
++      single.mode = lines ? MESA_PRIM_LINES : MESA_PRIM_TRIANGLES;
++      single.index_size = sizeof(uint32_t);
++      single.has_user_indices = true;
++      single.index_bounds_valid = false;
++      single.index_bias_varies = false;
++      pipe_draw_start_count_bias piece{};
++      piece.count = vertices;
++      for (unsigned i = 0; i < draw->count - (vertices - 1); ++i) {
++         const auto indices = hsw::indices(draw->start, i, lines,
++                                    info->mode == MESA_PRIM_TRIANGLE_FAN, first);
++         single.index.user = indices.data();
++         pipe->texture_barrier(pipe, PIPE_TEXTURE_BARRIER_FRAMEBUFFER);
++         emit(pipe, &single, draw_id, nullptr, &piece, 1);
++      }
++      return true;
++   }
++
+    unsigned width;
+    switch (info->mode) {
+    case MESA_PRIM_TRIANGLES: width = 3; break;
+--- /dev/null
++++ b/src/gallium/drivers/crocus/crocus_primitive.hpp
+@@ -0,0 +1,26 @@
++// SPDX-License-Identifier: MIT
++#pragma once
++#include <array>
++#include <cstdint>
++
++namespace hsw {
++// Same ordering as Gallium u_indices_gen, with strip parity relative
++// to the first primitive of the draw even when the first vertex is odd.
++constexpr std::array<uint32_t, 3>
++indices(uint32_t start, uint32_t i, bool line, bool fan, bool first)
++{
++   const auto a = start + i;
++   if (line)
++      return {a, a+1, 0};
++   if (fan) {
++      if (first)
++         return {a+1, a+2, start};
++      return {start, a+1, a+2};
++   }
++   if (!(i & 1))
++      return {a, a+1, a+2};
++   if (first)
++      return {a, a+2, a+1};
++   return {a+1, a, a+2};
++}
++}

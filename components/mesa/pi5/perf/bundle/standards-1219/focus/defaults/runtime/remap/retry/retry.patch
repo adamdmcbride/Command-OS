@@ -1,0 +1,84 @@
+--- a/remap.cpp
++++ b/remap.cpp
+@@ -2,6 +2,7 @@
+ // Exercise the private V3DV entry points with in-memory, post-allocation BOs.
+ // No kernel import, DRM file, Vulkan instance or queue is involved.
+ #include <cstdio>
++#include <cerrno>
+ #include <cstring>
+ #include <cstdint>
+ #include <sys/mman.h>
+@@ -82,7 +83,7 @@
+ }
+ int main(int argc,char **argv) {
+    CHECK(argc==2 && (!strcmp(argv[1],"base") || !strcmp(argv[1],"fixed")));
+-   CHECK(access("/dev/dri",F_OK)!=0 && sysconf(_SC_PAGESIZE)==4096);
++   CHECK(access("/dev/dri",F_OK)==-1 && errno==ENOENT && sysconf(_SC_PAGESIZE)==4096);
+    const bool fixed=!strcmp(argv[1],"fixed");
+    static v3dv_device device{};
+    device.fd=-1;
+--- a/imported.cpp
++++ b/imported.cpp
+@@ -23,7 +23,14 @@
+    bool reject;
+ };
+ static Request expected{};
++static unsigned mmap_rejections;
+ extern "C" int __wrap_drmIoctl(int fd, unsigned long request, void *arg) {
++   if (fd==-1 && request==DRM_IOCTL_V3D_MMAP_BO && arg &&
++       static_cast<drm_v3d_mmap_bo*>(arg)->handle==expected.handle) {
++      ++mmap_rejections;
++      errno=EINVAL;
++      return -1;
++   }
+    ++expected.calls;
+    if (fd==-1 && request==DRM_IOCTL_V3D_USERPTR && arg) {
+       auto &u=*static_cast<drm_v3d_userptr*>(arg);
+@@ -44,11 +51,24 @@
+    CHECK(access("/dev/dri",F_OK)==-1 && errno==ENOENT && sysconf(_SC_PAGESIZE)==4096);
+    const bool fixed=!strcmp(argv[1],"fixed");
+    static v3dv_device device{};
++   // Mesa error reporting follows the device to the instance, including
++   // when the map failure is expected. Supply the empty callback lists.
++   static vk_instance instance{};
++   static vk_physical_device physical{};
++   list_inithead(&instance.debug_utils.callbacks);
++   list_inithead(&instance.debug_report.callbacks);
++   instance.base.type=VK_OBJECT_TYPE_INSTANCE;
++   instance.base.client_visible=true;
++   physical.instance=&instance;
++   device.vk.physical=&physical;
++   device.vk.base.type=VK_OBJECT_TYPE_DEVICE;
++   device.vk.base.device=&device.vk;
+    device.fd=-1;
+    util_sparse_array_init(&device.bo_map,sizeof(v3dv_bo),512);
+    const auto dev=v3dv_device_to_handle(&device);
+    unsigned failures=0, lost=0, rounds=0, syncs=0;
+    const bool can_sync=util_has_cache_ops();
++   CHECK(can_sync); // Require actual ARM64 cache operations in this fixture.
+    for (unsigned lane=0;lane<8;++lane) {
+       void *storage=nullptr;
+       CHECK(!posix_memalign(&storage,4096,extent));
+@@ -106,6 +126,11 @@
+          ++rounds;
+          if(!fixed) {
+             CHECK(!bo.map && !bo.map_size);
++            // With the application pointer gone the fallback cannot map a
++            // USERPTR BO. No DRM node is present and device.fd is -1.
++            void *retry=nullptr;
++            CHECK(v3dv_MapMemory2KHR(dev,&info,&retry)==VK_ERROR_MEMORY_MAP_FAILED);
++            CHECK(!retry && !bo.map && !bo.map_size);
+             ++lost;
+             break;
+          }
+@@ -123,7 +148,8 @@
+    }
+    util_sparse_array_finish(&device.bo_map);
+    CHECK(failures==56 && lost==(fixed?0u:8u) && rounds==(fixed?96u:8u));
++   CHECK(mmap_rejections==lost);
+    CHECK(syncs==(can_sync?rounds:0u));
+-   std::printf("IMPORT_MODEL %s accepted=8 refused=%u mappings=%u lost=%u cache_pairs=%u bytes=557056 real_imports=0 submits=0\n",
+-               argv[1],failures,rounds,lost,syncs);
++   std::printf("IMPORT_MODEL %s accepted=8 refused=%u mappings=%u lost=%u cache_pairs=%u bytes=557056 retry_errors=%u real_imports=0 submits=0\n",
++               argv[1],failures,rounds,lost,syncs,lost);
+ }

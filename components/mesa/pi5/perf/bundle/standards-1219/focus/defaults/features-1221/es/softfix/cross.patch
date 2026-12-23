@@ -1,0 +1,136 @@
+--- a/feedback.cpp
++++ b/feedback.cpp
+@@ -28,14 +28,22 @@
+     ++checks;
+     rejected += expected != GL_NO_ERROR;
+ }
+-static GLuint program(bool desktop) {
++static GLuint program(bool desktop, bool geometry=false) {
+     GLuint p = glCreateProgram();
+-    for (GLenum stage : {GL_VERTEX_SHADER, GL_FRAGMENT_SHADER}) {
++    for (GLenum stage : {GL_VERTEX_SHADER, GL_GEOMETRY_SHADER, GL_FRAGMENT_SHADER}) {
++        if (!geometry && stage == GL_GEOMETRY_SHADER) continue;
+         const std::string header = desktop ? "#version 430 core\n" :
+             "#version 320 es\nprecision highp float; precision highp int;\n";
+-        const std::string source = header + (stage == GL_VERTEX_SHADER ?
++        const std::string source = header + (stage == GL_GEOMETRY_SHADER ?
++            "layout(points) in; layout(points,max_vertices=1) out;"
++            "layout(stream=1) flat out uint value;"
++            "void main(){value=0xabc00000u+uint(gl_PrimitiveIDIn);"
++            "EmitStreamVertex(1); EndStreamPrimitive(1);}" :
++            stage == GL_VERTEX_SHADER && geometry ?
++            "void main(){gl_Position=vec4(0,0,0,1);}" :
++            stage == GL_VERTEX_SHADER ?
+             "flat out uint value; void main(){gl_Position=vec4(0,0,0,1);gl_PointSize=1.;"
+-            "value=0xabc00000u+uint(gl_InstanceID)*256u+uint(gl_VertexID);}" :
++            "value=0xdef00000u+uint(gl_InstanceID)*256u+uint(gl_VertexID);}" :
+             "out vec4 color; void main(){color=vec4(1.);}");
+         const char *text = source.c_str();
+         GLuint shader = glCreateShader(stage);
+@@ -62,13 +70,13 @@
+ static unsigned verified;
+ static constexpr unsigned sentinel = 0x77777777;
+ using Data = std::array<GLuint,32>;
+-static void verify(GLuint buffer, unsigned count, unsigned instances) {
++static void verify(GLuint buffer, unsigned count, unsigned base) {
+     glBindBuffer(GL_COPY_READ_BUFFER, buffer);
+     const auto *words = static_cast<const GLuint *>(
+         glMapBufferRange(GL_COPY_READ_BUFFER, 0, sizeof(Data), GL_MAP_READ_BIT));
+     require(words, "map");
+     for (unsigned i=0;i<Data{}.size();++i) {
+-        const auto expected = i<count*instances ? 0xabc00000u+256*(i/count)+i%count : sentinel;
++        const auto expected = i<count ? base+i : sentinel;
+         if (words[i]!=expected)
+             std::fprintf(stderr, "word %u actual=%08x expected=%08x\n", i, words[i], expected);
+         require(words[i]==expected, "readback");
+@@ -84,7 +92,7 @@
+     const bool desktop = mode=="reference";
+     const bool pixels = desktop || mode=="software-es";
+     const bool listed = !desktop && mode!="parent";
+-    require(pixels || mode=="updated" || mode=="parent", "mode");
++    require(desktop, "desktop streams only");
+     auto d = eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA,nullptr,nullptr);
+     require(d!=EGL_NO_DISPLAY && eglInitialize(d,nullptr,nullptr), "display");
+     require(eglBindAPI(desktop ? EGL_OPENGL_API : EGL_OPENGL_ES_API), "api");
+@@ -130,63 +138,32 @@
+         glBindBuffer(GL_TRANSFORM_FEEDBACK_BUFFER,0);
+         check("prepare");
+     };
+-    auto capture = [&](unsigned count) {
++    GLuint g = program(desktop,true);
++    GLint streams = 0;
++    glGetIntegerv(GL_MAX_VERTEX_STREAMS,&streams);
++    require(streams >= 2,"streams");
++    unsigned calls=0;
++    for (unsigned count : {5u, 1u, 13u}) {
+         prepare(0);
+         glBeginTransformFeedback(GL_POINTS);
+         glDrawArrays(GL_POINTS,0,count);
+         glEndTransformFeedback();
+-        check("capture");
+-        if (pixels) verify(buffers[0],count,1);
+-    };
+-    prepare(0);
+-    using Draw = void (APIENTRY *)(GLenum,GLuint);
+-    using Multi = void (APIENTRY *)(GLenum,GLuint,GLsizei);
+-    auto draw = reinterpret_cast<Draw>(eglGetProcAddress(desktop ?
+-        "glDrawTransformFeedback":"glDrawTransformFeedbackEXT"));
+-    auto multi = reinterpret_cast<Multi>(eglGetProcAddress(desktop ?
+-        "glDrawTransformFeedbackInstanced":"glDrawTransformFeedbackInstancedEXT"));
+-    if (listed || desktop) {
+-        require(draw && multi,"entry points");
+-        draw(GL_POINTS,objects[0]); check("never ended",GL_INVALID_OPERATION);
+-        multi(GL_POINTS,objects[0],1); check("never ended instanced",GL_INVALID_OPERATION);
+-        draw(GL_POINTS,~0u); check("unknown",GL_INVALID_VALUE);
+-        multi(GL_POINTS,~0u,2); check("unknown instanced",GL_INVALID_VALUE);
+-    }
+-    capture(5);
+-    unsigned calls = 0;
+-    if (listed || desktop) {
+-        multi(GL_POINTS,objects[0],-1); check("negative",GL_INVALID_VALUE);
+-        draw(0xffffu,objects[0]); check("bad mode",GL_INVALID_ENUM);
+-        auto replay = [&](unsigned count, int instances) {
+-            prepare(1);
++        check("source");
++        verify(buffers[0],count,0xdef00000u);
++        // Retain the binding and its storage. Only the producer stream changes.
++        for (unsigned stream : {0u,1u,0u,1u}) {
++            glUseProgram(stream ? p : g);
+             glBeginTransformFeedback(GL_POINTS);
+-            if (instances<0) draw(GL_POINTS,objects[0]);
+-            else multi(GL_POINTS,objects[0],instances);
+-            check("replay");
++            glDrawTransformFeedbackStream(GL_POINTS,objects[0],stream);
++            check("replay previous stream");
+             glEndTransformFeedback();
+-            check("end");
+-            if (pixels) verify(buffers[1],count,instances<0?1:instances);
++            check("finish new stream");
++            verify(buffers[0],count,stream ? 0xdef00000u : 0xabc00000u);
+             ++calls;
+-        };
+-        replay(5,-1);
+-        replay(5,3);
+-        replay(5,0);
+-        // While the source is active, replay consumes its previous completed count.
+-        prepare(0);
+-        glBeginTransformFeedback(GL_POINTS);
+-        multi(GL_POINTS,objects[0],2);
+-        check("active source");
+-        glEndTransformFeedback();
+-        check("active end");
+-        if (pixels) verify(buffers[0],5,2);
+-        ++calls;
+-        replay(10,-1);
+-        capture(2);
+-        replay(2,4);
+-        capture(0);
+-        replay(0,1);
+-        require(calls==7 && rejected==6 && (!pixels || verified==320), "case totals");
++        }
+     }
++    require(calls==12 && verified==480, "stream totals");
++    glDeleteProgram(g);
+     glBindTransformFeedback(GL_TRANSFORM_FEEDBACK,0);
+     glDeleteTransformFeedbacks(2,objects);
+     glDeleteBuffers(2,buffers);

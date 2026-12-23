@@ -1,0 +1,11 @@
+--- a/src/gallium/drivers/v3d/patches/tess/control.hpp
++++ b/src/gallium/drivers/v3d/patches/tess/control.hpp
+@@ -71,7 +71,7 @@
+     auto c=[&](unsigned v){return nir_imm_int(&b,v);};
+     auto group=nir_load_workgroup_id(&b);
+     auto x=nir_channel(&b,group,0);
+-    auto count=nir_load_ssbo(&b,1,32,c(table),c(g.commands?28:0),.access=ACCESS_NON_WRITEABLE,.align_mul=4);
++    auto count=nir_load_ssbo(&b,1,32,c(table),c(g.commands?28:0),.access=ACCESS_COHERENT,.align_mul=4);
+     auto live=nir_push_if(&b,nir_ult(&b,nir_iadd_imm(&b,x,g.first_patch),count));
+     if(tcs&&g.stored_ids()){
+         auto lane=nir_channel(&b,nir_load_local_invocation_id(&b),0);

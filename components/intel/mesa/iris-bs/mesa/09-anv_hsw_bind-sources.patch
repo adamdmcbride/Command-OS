@@ -1,0 +1,88 @@
+diff --git a/src/intel/vulkan_hasvk/anv_hsw_bind.cpp b/src/intel/vulkan_hasvk/anv_hsw_bind.cpp
+new file mode 100644
+index 0000000..6da6fbb
+--- /dev/null
++++ b/src/intel/vulkan_hasvk/anv_hsw_bind.cpp
+@@ -0,0 +1,54 @@
++// SPDX-License-Identifier: MIT
++#include "anv_hsw_bind.h"
++#include <algorithm>
++#include <functional>
++
++static bool in_bounds(uint64_t start, uint64_t bytes, uint64_t end) {
++   return bytes && start <= end && bytes <= end-start;
++}
++
++extern "C" bool hsw_bind_plan(hsw_bind_range *r, size_t count,
++                              uint64_t arena, size_t *outputs) {
++   *outputs=0;
++   if (!count || !r || arena > (UINT64_C(1)<<32)) return false;
++   // Application order need not follow resource offsets. The common
++   // single-bind path uses no sorting or heap scratch space.
++   if (count>1) {
++      std::sort(r,r+count,[](const hsw_bind_range &a,const hsw_bind_range &b) {
++         if (a.buffer!=b.buffer) return std::less<anv_buffer*>{}(a.buffer,b.buffer);
++         return a.resource<b.resource;
++      });
++   }
++   size_t n=0;
++   for (size_t i=0; i<count;) {
++      const auto head=r[i];
++      if (!head.buffer || !head.alignment || !head.required ||
++          head.required>arena || head.resource!=0) return false;
++      uint64_t cursor=0, base=0;
++      do {
++         const auto &part=r[i];
++         if (part.required!=head.required || part.alignment!=head.alignment ||
++             part.resource!=cursor || part.allocation<65536 ||
++             part.resource%head.alignment || part.memory%head.alignment ||
++             part.size%head.alignment ||
++             !in_bounds(part.resource,part.size,head.required) ||
++             !in_bounds(part.allocation,part.allocation_size,arena) ||
++             !in_bounds(part.memory,part.size,part.allocation_size)) return false;
++         const uint64_t address=part.allocation+part.memory;
++         if (!cursor) base=address;
++         if (base%head.alignment || address!=base+cursor) return false;
++         cursor+=part.size;
++         ++i;
++      } while (i<count && r[i].buffer==head.buffer);
++      // A single BO view can express only one linear translation. Never
++      // silently map gaps, alias unbound ranges or reorder physical pages.
++      if (cursor!=head.required) return false;
++      r[n]=head;
++      r[n].allocation=base;
++      r[n].allocation_size=r[n].size=cursor;
++      r[n].memory=0;
++      ++n;
++   }
++   *outputs=n;
++   return true;
++}
+diff --git a/src/intel/vulkan_hasvk/anv_hsw_bind.h b/src/intel/vulkan_hasvk/anv_hsw_bind.h
+new file mode 100644
+index 0000000..6fd969f
+--- /dev/null
++++ b/src/intel/vulkan_hasvk/anv_hsw_bind.h
+@@ -0,0 +1,22 @@
++/* SPDX-License-Identifier: MIT */
++#pragma once
++#include <stdint.h>
++#include <stdbool.h>
++#include <stddef.h>
++#ifdef __cplusplus
++extern "C" {
++#endif
++struct anv_buffer;
++struct hsw_bind_range {
++   struct anv_buffer *buffer;
++   uint64_t required, alignment;
++   uint64_t resource, size;
++   uint64_t allocation, allocation_size, memory;
++};
++/* Sort in place, validate the whole submission and compact it to one
++ * address per buffer. No Vulkan objects are touched on failure. */
++bool hsw_bind_plan(struct hsw_bind_range *ranges, size_t count,
++                   uint64_t arena_size, size_t *outputs);
++#ifdef __cplusplus
++}
++#endif

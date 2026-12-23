@@ -1,0 +1,30 @@
+diff --git a/src/gallium/drivers/v3d/query_store.hpp b/src/gallium/drivers/v3d/query_store.hpp
+index fdb0eb3..b004ed5 100644
+--- a/src/gallium/drivers/v3d/query_store.hpp
++++ b/src/gallium/drivers/v3d/query_store.hpp
+@@ -23,6 +23,8 @@ Status store(Format fmt, int index, bool wait, uint64_t capacity, uint64_t offse
+   else if (!available)
+     return Status::pending;
+   if (size == 8) {
++    if (fmt == Format::i64 && v > uint64_t(INT64_MAX))
++      v = INT64_MAX;
+     write(offset, size, &v);
+   } else {
+     const uint32_t max = fmt == Format::i32 ? INT32_MAX : UINT32_MAX;
+diff --git a/src/mesa/main/queryobj.c b/src/mesa/main/queryobj.c
+index aacd2c5..a5e6d51 100644
+--- a/src/mesa/main/queryobj.c
++++ b/src/mesa/main/queryobj.c
+@@ -1206,7 +1206,11 @@ invalid_enum:
+          *param = value;
+       break;
+    }
+-   case GL_INT64_ARB:
++   case GL_INT64_ARB: {
++      GLint64EXT *param = (GLint64EXT *)offset;
++      *param = value > INT64_MAX ? INT64_MAX : (GLint64EXT)value;
++      break;
++   }
+    case GL_UNSIGNED_INT64_ARB: {
+       GLuint64EXT *param = (GLuint64EXT *)offset;
+       *param = value;

@@ -1,0 +1,158 @@
+--- a/src/egl/drivers/dri2/command_reusable.cpp
++++ b/src/egl/drivers/dri2/command_reusable.cpp
+@@ -4,6 +4,7 @@
+ #include <cerrno>
+ #include <climits>
+ #include <limits>
++#include <new>
+ 
+ int command_reusable_init(pthread_mutex_t *mutex, pthread_cond_t *cond) {
+     int rc = pthread_mutex_init(mutex, nullptr);
+@@ -63,3 +64,54 @@
+     pthread_mutex_unlock(mutex);
+     return result;
+ }
++
++// Snapshot when the wait is requested, before any queue delay. A signal
++// followed by a reset must still release every previously issued wait.
++struct command_ticket {
++    pthread_mutex_t *lock;
++    pthread_cond_t *changed;
++    const uint64_t *epoch;
++    uint64_t before;
++    void *object;
++    void (*release)(void *);
++};
++
++static void command_ticket_execute(void *opaque) {
++    auto *ticket = static_cast<command_ticket *>(opaque);
++    pthread_mutex_lock(ticket->lock);
++    while (ticket->before == *ticket->epoch)
++        pthread_cond_wait(ticket->changed, ticket->lock);
++    pthread_mutex_unlock(ticket->lock);
++    ticket->release(ticket->object);
++    delete ticket;
++}
++
++// Takes one reference in all cases. An accepted enqueue owns the reference.
++int command_reusable_enqueue(pthread_mutex_t *mutex, pthread_cond_t *cond,
++                             const uint64_t *epoch, const unsigned *state,
++                             void *object, void (*release)(void *),
++                             void *queue, command_queue_fn enqueue) {
++    if (pthread_mutex_lock(mutex)) {
++        release(object);
++        return EGL_BAD_ACCESS;
++    }
++    const auto generation = *epoch;
++    const bool ready = __atomic_load_n(state, __ATOMIC_ACQUIRE) == EGL_SIGNALED;
++    pthread_mutex_unlock(mutex);
++    if (ready) {
++        release(object);
++        return EGL_SUCCESS;
++    }
++    auto *ticket = new (std::nothrow) command_ticket{
++        mutex, cond, epoch, generation, object, release};
++    if (!ticket) {
++        release(object);
++        return EGL_BAD_ALLOC;
++    }
++    if (!enqueue(queue, command_ticket_execute, ticket)) {
++        delete ticket;
++        release(object);
++        return EGL_BAD_MATCH;
++    }
++    return EGL_SUCCESS;
++}
+--- a/src/egl/drivers/dri2/command_reusable.h
++++ b/src/egl/drivers/dri2/command_reusable.h
+@@ -5,6 +5,9 @@
+ #ifdef __cplusplus
+ extern "C" {
+ #endif
++typedef int (*command_queue_fn)(void *, void (*)(void *), void *);
++int command_reusable_enqueue(pthread_mutex_t *, pthread_cond_t *, const uint64_t *, const unsigned *,
++                             void *, void (*)(void *), void *, command_queue_fn);
+ int command_reusable_init(pthread_mutex_t *, pthread_cond_t *);
+ int command_reusable_set(pthread_mutex_t *, pthread_cond_t *, uint64_t *, unsigned *, unsigned);
+ int command_reusable_wait(pthread_mutex_t *, pthread_cond_t *, const uint64_t *, const unsigned *, uint64_t);
+--- a/src/egl/drivers/dri2/egl_dri2.c
++++ b/src/egl/drivers/dri2/egl_dri2.c
+@@ -3035,6 +3035,19 @@
+    return EGL_TRUE;
+ }
+ 
++static void
++command_drop_reusable(void *object)
++{
++   struct dri2_egl_sync *s = object;
++   assert(s->base.Type == EGL_SYNC_REUSABLE_KHR && !s->fence);
++   dri2_egl_unref_sync(NULL, s);
++}
++
++static int
++command_driver_enqueue(void *queue, void (*execute)(void *), void *data)
++{
++   return dri_queue_reusable_wait(queue, execute, data);
++}
+ static EGLint
+ dri2_server_wait_sync(struct _egl_display *disp, struct _egl_sync *sync)
+ {
+@@ -3042,6 +3055,16 @@
+    struct dri2_egl_context *dri2_ctx = dri2_egl_context(ctx);
+    struct dri2_egl_sync *dri2_sync = dri2_egl_sync(sync);
+ 
++   if (sync->Type == EGL_SYNC_REUSABLE_KHR &&
++       debug_get_bool_option("COMMAND_EGL_SERVER_WAIT", false)) {
++      dri2_egl_ref_sync(dri2_sync);
++      int error = command_reusable_enqueue(
++         &dri2_sync->mutex, &dri2_sync->cond, &dri2_sync->signal_epoch,
++         &dri2_sync->base.SyncStatus, dri2_sync, command_drop_reusable,
++         dri2_ctx->dri_context, command_driver_enqueue);
++      return error == EGL_SUCCESS ? EGL_TRUE : _eglError(error, "eglWaitSyncKHR");
++   }
++
+    dri_server_wait_sync(dri2_ctx->dri_context, dri2_sync->fence,
+                                      0);
+    return EGL_TRUE;
+--- a/src/gallium/frontends/dri/dri_util.h
++++ b/src/gallium/frontends/dri/dri_util.h
+@@ -278,6 +278,8 @@
+                       uint64_t timeout);
+ PUBLIC void
+ dri_server_wait_sync(struct dri_context *ctx, void *_fence, unsigned flags);
++PUBLIC GLboolean
++dri_queue_reusable_wait(struct dri_context *, void (*)(void *), void *);
+ 
+ PUBLIC void
+ dri_set_blob_cache_funcs(struct dri_screen *screen, __DRIblobCacheSet set,
+--- a/src/gallium/frontends/dri/dri_helpers.c
++++ b/src/gallium/frontends/dri/dri_helpers.c
+@@ -960,3 +960,18 @@
+    close(fd);
+ }
+ /* vim: set sw=3 ts=8 sts=3 expandtab: */
++
++// Keep callbacks on the ordered driver queue. Inline execution would
++// deadlock a client that intends to signal after the API call returns.
++GLboolean
++dri_queue_reusable_wait(struct dri_context *dri, void (*execute)(void *),
++                        void *data)
++{
++   struct st_context *st = dri->st;
++   _mesa_glthread_finish(st->ctx);
++   struct pipe_context *pipe = st->pipe;
++   if (!pipe->callback)
++      return GL_FALSE;
++   pipe->callback(pipe, execute, data, false);
++   return GL_TRUE;
++}
+--- a/src/gallium/targets/dri/dri.sym.in
++++ b/src/gallium/targets/dri/dri.sym.in
+@@ -68,6 +68,7 @@
+ 		dri_destroy_fence;
+ 		dri_client_wait_sync;
+ 		dri_server_wait_sync;
++		dri_queue_reusable_wait;
+ 		dri_set_blob_cache_funcs;
+ 		dri_get_pipe_screen;
+ 		dri_get_drm_device_info;

@@ -1,0 +1,19 @@
+--- a/src/gallium/drivers/v3d/patches/binary32.hpp
++++ b/src/gallium/drivers/v3d/patches/binary32.hpp
+@@ -81,12 +81,13 @@
+     W root(W x, bool reciprocal=false) const {
+         const W zero=c(0), one=c(1), inf=c(0x7f800000), nan=c(0x7fc00000);
+         const W e=exponent(x);
+-        // Q13 input on [1,4). A secant seed and three fixed-point
++        // Q13 input on [1,4). A quadratic seed and two fixed-point
+         // Newton steps estimate reciprocal sqrt at 14 fractional bits.
+         const W a=mantissa(x) << ((e+one)&one);
+         const W y=a>>c(10);
+-        W r=c(16384)-(((y-c(8192))*c(21845))>>c(16));
+-        for(unsigned j=0;j<3;++j) {
++        const W d=c(31480)-y;
++        W r=c(8400)+((d*d)>>c(16));
++        for(unsigned j=0;j<2;++j) {
+             W rr=(r*r)>>c(14);
+             W t=(rr*y)>>c(13);
+             r=(r*(c(49152)-t))>>c(15);

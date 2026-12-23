@@ -1,0 +1,50 @@
+--- a/src/gallium/drivers/v3d/images.cpp
++++ b/src/gallium/drivers/v3d/images.cpp
+@@ -272,4 +272,10 @@
+     }
+     nir_opt_dce(shader);
+     nir_shader_gather_info(shader, nir_shader_get_entrypoint(shader));
++}
++#include <cstdio>
++// Test-only observation of the V3D uniforms as selected by the public linker.
++extern "C" void observe_sample_binding(unsigned kind, unsigned stage, unsigned slot,
++                                        unsigned count, unsigned width) {
++    std::fprintf(stderr,"SLOT %u %u %u %u %u\n",kind,stage,slot,count,width);
+ }
+--- a/src/gallium/drivers/v3d/v3d_uniforms.c
++++ b/src/gallium/drivers/v3d/v3d_uniforms.c
+@@ -29,6 +29,7 @@
+ #include "images.h"
+ #include "v3d_point.h"
+ #include "compiler/v3d_compiler.h"
++extern void observe_sample_binding(unsigned,unsigned,unsigned,unsigned,unsigned);
+ 
+ /* We don't expect that the packets we use in this file change across across
+  * hw versions, so we just include directly the v42 header
+@@ -322,6 +323,8 @@
+                         break;
+ 
+                 case QUNIFORM_TEXTURE_SAMPLES:
++                        if (data < texstate->num_textures && data < V3D_MAX_TEXTURE_SAMPLERS && texstate->textures[data] && texstate->textures[data]->texture)
++                                observe_sample_binding(1, stage, data, command_texture_samples(texstate->textures[data]), get_texture_size(texstate, QUNIFORM_TEXTURE_WIDTH, data));
+                         cl_aligned_u32(&uniforms, command_texture_samples(
+                                 data < texstate->num_textures && data < V3D_MAX_TEXTURE_SAMPLERS
+                                 ? texstate->textures[data] : NULL));
+@@ -331,6 +334,8 @@
+                 case QUNIFORM_TEXTURE_DEPTH:
+                 case QUNIFORM_TEXTURE_ARRAY_SIZE:
+                 case QUNIFORM_TEXTURE_LEVELS:
++                        if (uinfo->contents[i] == QUNIFORM_TEXTURE_WIDTH)
++                                observe_sample_binding(2, stage, data, texstate->textures[data]->texture->nr_samples, get_texture_size(texstate, QUNIFORM_TEXTURE_WIDTH, data));
+                         cl_aligned_u32(&uniforms,
+                                        get_texture_size(texstate,
+                                                         uinfo->contents[i],
+@@ -341,6 +346,8 @@
+                 case QUNIFORM_IMAGE_HEIGHT:
+                 case QUNIFORM_IMAGE_DEPTH:
+                 case QUNIFORM_IMAGE_ARRAY_SIZE:
++                        if (uinfo->contents[i] == QUNIFORM_IMAGE_WIDTH)
++                                observe_sample_binding(3, stage, data, v3d->shaderimg[stage].si[data].base.resource->nr_samples, get_image_size(&v3d->shaderimg[stage], QUNIFORM_IMAGE_WIDTH, data));
+                         cl_aligned_u32(&uniforms,
+                                        get_image_size(&v3d->shaderimg[stage],
+                                                       uinfo->contents[i],

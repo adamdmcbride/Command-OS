@@ -1,0 +1,508 @@
+diff --git a/src/broadcom/vulkan/v3dv_cmd_buffer.c b/src/broadcom/vulkan/v3dv_cmd_buffer.c
+index 68053dc..b21b52b 100644
+--- a/src/broadcom/vulkan/v3dv_cmd_buffer.c
++++ b/src/broadcom/vulkan/v3dv_cmd_buffer.c
+@@ -1896,9 +1896,7 @@ v3dv_EndCommandBuffer(VkCommandBuffer commandBuffer)
+       v3dv_cmd_buffer_finish_job(cmd_buffer);
+    }
+ 
+-   /* Private prototype: a GPU-sourced base with non-zero binding
+-    * stride still requires per-record lowering. Never execute a placeholder.
+-    */
++   /* Never execute an unresolved or shared mutable attribute record. */
+    if (cmd_buffer->state.zero_unresolved)
+       return VK_ERROR_UNKNOWN;
+ 
+@@ -3395,6 +3393,9 @@ cmd_buffer_set_zero_draw(struct v3dv_cmd_buffer *cmd_buffer,
+                          uint32_t first_instance, bool gpu_first)
+ {
+    struct v3dv_cmd_buffer_state *state = &cmd_buffer->state;
++   state->zero_patch = false;
++   state->zero_count_bo = NULL;
++   state->zero_count_va = 0;
+    if (v3dv_zero_set_draw(&state->zero_draw, state->zero_active,
+                           first_instance, gpu_first))
+       state->dirty |= V3DV_CMD_DIRTY_VERTEX_BUFFER;
+@@ -3700,6 +3701,92 @@ v3dv_CmdDrawMultiIndexedEXT(VkCommandBuffer commandBuffer,
+                          vertex_count);
+ }
+ 
++#define V3DV_MAX_INDIRECT_COUNT_PACKETS 65536
++
++static bool
++needs_zero_patch(struct v3dv_cmd_buffer *cmd_buffer)
++{
++   if (!cmd_buffer->state.zero_draw.gpu_first)
++      return false;
++   const struct v3dv_pipeline *pipeline = cmd_buffer->state.gfx.pipeline;
++   const struct vk_dynamic_graphics_state *dyn =
++      &cmd_buffer->vk.dynamic_graphics_state;
++   if (pipeline->dynamic_vi) {
++      const struct vk_vertex_input_state *vi = dyn->vi;
++      uint32_t bindings = vi->bindings_valid;
++      while (bindings) {
++         const unsigned b = u_bit_scan(&bindings);
++         if (b < MAX_VBS && dyn->vi_binding_strides[b] &&
++             vi->bindings[b].input_rate == VK_VERTEX_INPUT_RATE_INSTANCE &&
++             !vi->bindings[b].divisor)
++            return true;
++      }
++   } else {
++      for (unsigned i = 0; i < MAX_VERTEX_ATTRIBS; ++i) {
++         if (pipeline->va[i].vk_format == VK_FORMAT_UNDEFINED ||
++             pipeline->va[i].missing)
++            continue;
++         const uint32_t b = pipeline->va[i].binding;
++         if (dyn->vi_binding_strides[b] && pipeline->vb[b].instance_rate &&
++             !pipeline->vb[b].instance_divisor)
++            return true;
++      }
++   }
++   return false;
++}
++
++static bool
++prepare_zero_draws(struct v3dv_cmd_buffer *cmd_buffer, uint32_t draws,
++                   struct v3dv_buffer *count, VkDeviceSize offset)
++{
++   struct v3dv_cmd_buffer_state *state = &cmd_buffer->state;
++   state->zero_patch = needs_zero_patch(cmd_buffer);
++   if (!state->zero_patch)
++      return true;
++
++   /* The packets live in the primary's indirect list. Clones and concurrent
++    * submissions would alias that storage. A resumed CL cannot carry
++    * serialization of its own. Never silently cap the draw count.
++    */
++   const bool simultaneous =
++      (cmd_buffer->usage_flags & VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT) != 0;
++   bool ok = !state->resuming && !state->suspending &&
++      v3dv_zero_private_scope(cmd_buffer->vk.level == VK_COMMAND_BUFFER_LEVEL_PRIMARY,
++                              simultaneous, draws, V3DV_MAX_INDIRECT_COUNT_PACKETS);
++   if (ok && count) {
++      struct v3dv_bo *bo = count->mem->bo;
++      state->zero_count_bo = bo;
++      ok = v3dv_zero_word(&state->zero_count_va, bo->offset, bo->size,
++                          count->mem_offset, offset, 0);
++   }
++   state->zero_unresolved |= !ok;
++   return ok;
++}
++
++static bool
++prepare_zero_record(struct v3dv_cmd_buffer *cmd_buffer,
++                    struct v3dv_buffer *buffer, VkDeviceSize offset,
++                    bool indexed)
++{
++   struct v3dv_cmd_buffer_state *state = &cmd_buffer->state;
++   if (!state->zero_patch)
++      return true;
++   const struct v3dv_bo *bo = buffer->mem->bo;
++   const uint32_t field = indexed ?
++      offsetof(VkDrawIndexedIndirectCommand, firstInstance) :
++      offsetof(VkDrawIndirectCommand, firstInstance);
++   if (!v3dv_zero_word(&state->zero_first_va, bo->offset, bo->size,
++                       buffer->mem_offset, offset, field)) {
++      state->zero_unresolved = true;
++      return false;
++   }
++   /* One distinct attribute record per packet, even when DrawID and
++    * BaseVertex are dead and adjacent draws use the same buffer.
++    */
++   state->dirty |= V3DV_CMD_DIRTY_VERTEX_BUFFER;
++   return true;
++}
++
+ /* Indirect draws. When the vertex shader reads BaseVertex, or reads
+  * DrawIndex and there is more than one record, every record gets its own
+  * packet and uniforms: DrawIndex is the record number and BaseVertex is read
+@@ -3719,7 +3806,10 @@ cmd_buffer_draw_indirect_common(struct v3dv_cmd_buffer *cmd_buffer,
+    const uint32_t field_offset = indexed ?
+       offsetof(VkDrawIndexedIndirectCommand, vertexOffset) :
+       offsetof(VkDrawIndirectCommand, firstVertex);
+-   const bool split = (p & V3DV_DRAW_PARAMS_FIRST_VERTEX) ||
++   if (!prepare_zero_draws(cmd_buffer, drawCount, NULL, 0))
++      return;
++   const bool split = cmd_buffer->state.zero_patch ||
++                      (p & V3DV_DRAW_PARAMS_FIRST_VERTEX) ||
+                       ((p & V3DV_DRAW_PARAMS_DRAW_ID) && drawCount > 1);
+ 
+    const uint32_t packets = split ? drawCount : 1;
+@@ -3732,6 +3822,8 @@ cmd_buffer_draw_indirect_common(struct v3dv_cmd_buffer *cmd_buffer,
+       const VkDeviceSize record = offset + (VkDeviceSize)i * stride;
+       cmd_buffer_set_draw_params(cmd_buffer, i, 0, buffer->mem->bo,
+                                  buffer->mem_offset + record + field_offset);
++      if (!prepare_zero_record(cmd_buffer, buffer, record, indexed))
++         return;
+ 
+       struct v3dv_render_pass *pass = cmd_buffer->state.pass;
+       uint32_t view_mask = pass->multiview_enabled ?
+@@ -3773,8 +3865,6 @@ v3dv_draw_bytecount(struct v3dv_cmd_buffer *cmd_buffer,
+  * strides), the target of a BRANCH before each packet that skips the draws
+  * past the count. The table of patches is filled in while recording.
+  */
+-#define V3DV_MAX_INDIRECT_COUNT_PACKETS 65536
+-
+ static void
+ cmd_buffer_draw_indirect_count(struct v3dv_cmd_buffer *cmd_buffer,
+                                struct v3dv_buffer *buffer, VkDeviceSize offset,
+@@ -3795,11 +3885,14 @@ cmd_buffer_draw_indirect_count(struct v3dv_cmd_buffer *cmd_buffer,
+    const uint32_t field_offset = indexed ?
+       offsetof(VkDrawIndexedIndirectCommand, vertexOffset) :
+       offsetof(VkDrawIndirectCommand, firstVertex);
++   if (!prepare_zero_draws(cmd_buffer, max_draws, count_buffer, count_offset))
++      return;
+    if (max_draws == 1)
+       stride = record_size;
+    v3dv_cmd_buffer_stats_draw_indirect(cmd_buffer, buffer, offset, count_buffer,
+                                        count_offset, max_draws, stride);
+-   const bool split = (p & V3DV_DRAW_PARAMS_FIRST_VERTEX) ||
++   const bool split = cmd_buffer->state.zero_patch ||
++                      (p & V3DV_DRAW_PARAMS_FIRST_VERTEX) ||
+                       ((p & V3DV_DRAW_PARAMS_DRAW_ID) && max_draws > 1) ||
+                       stride > 255 * 4;
+    const uint32_t packets = split ? MIN2(max_draws, V3DV_MAX_INDIRECT_COUNT_PACKETS) : 1;
+@@ -3837,6 +3930,8 @@ cmd_buffer_draw_indirect_count(struct v3dv_cmd_buffer *cmd_buffer,
+       const VkDeviceSize record = offset + (VkDeviceSize)i * stride;
+       cmd_buffer_set_draw_params(cmd_buffer, i, 0, buffer->mem->bo,
+                                  buffer->mem_offset + record + field_offset);
++      if (!prepare_zero_record(cmd_buffer, buffer, record, indexed))
++         return;
+ 
+       uint32_t view_mask = pass->multiview_enabled ?
+          pass->subpasses[cmd_buffer->state.subpass_idx].view_mask : 1;
+diff --git a/src/broadcom/vulkan/v3dv_cmd_buffer.h b/src/broadcom/vulkan/v3dv_cmd_buffer.h
+index 6d67aa3..a799acf 100644
+--- a/src/broadcom/vulkan/v3dv_cmd_buffer.h
++++ b/src/broadcom/vulkan/v3dv_cmd_buffer.h
+@@ -25,7 +25,7 @@
+ 
+ #include "v3dv_common.h"
+ #include "v3dv_limits.h"
+-#include "v3dv_zero_divisor.h"
++#include "v3dv_zero_gpu.h"
+ #include "v3dv_pipeline.h"
+ #include "v3dv_pass.h"
+ #include "v3dv_query.h"
+@@ -593,6 +593,10 @@ struct v3dv_cmd_buffer_state {
+    struct v3dv_zero_draw zero_draw;
+    bool zero_active;
+    bool zero_unresolved;
++   bool zero_patch;
++   struct v3dv_bo *zero_count_bo;
++   uint32_t zero_count_va;
++   uint32_t zero_first_va;
+ 
+    /* Used to flag OOM conditions during command buffer recording */
+    bool oom;
+@@ -776,6 +780,7 @@ void v3dv_xfb_job_finish(struct v3dv_cmd_buffer *cmd_buffer, struct v3dv_job *jo
+ bool v3dv_xfb_has_pending(struct v3dv_cmd_buffer *cmd_buffer);
+ void v3dv_xfb_flush_pending(struct v3dv_cmd_buffer *cmd_buffer);
+ void v3dv_cond_pre_draw(struct v3dv_cmd_buffer *cmd_buffer);
++#define V3DV_DRIVER_OP_ZERO      (1u << 11)
+ #define V3DV_DRIVER_OP_DRAWCOUNT (1u << 6)
+ #define V3DV_DRIVER_OP_STATS_RESET (1u << 7)
+ #define V3DV_DRIVER_OP_STATS_END   (1u << 8)
+diff --git a/src/broadcom/vulkan/v3dv_uniforms.c b/src/broadcom/vulkan/v3dv_uniforms.c
+index acfc53a..e715263 100644
+--- a/src/broadcom/vulkan/v3dv_uniforms.c
++++ b/src/broadcom/vulkan/v3dv_uniforms.c
+@@ -820,9 +820,14 @@ v3dv_write_uniforms_wg_offsets(struct v3dv_cmd_buffer *cmd_buffer,
+                                     pvb[binding].instance_divisor)) {
+             const struct v3dv_zero_fetch plan =
+                v3dv_zero_attribute(job->cmd_buffer, va);
+-            cl_aligned_u32(&uniforms, v3dv_zero_bounds(
+-               plan, uinfo->contents[i] == QUNIFORM_VATTR_MODE, desc->nr_channels));
+-            break;
++            /* For a GPU-selected element retain the original element
++             * bound and hardware BaseInstance comparison (divisor zero).
++             */
++            if (plan.kind != V3DV_ZERO_NEEDS_GPU) {
++               cl_aligned_u32(&uniforms, v3dv_zero_bounds(
++                  plan, uinfo->contents[i] == QUNIFORM_VATTR_MODE, desc->nr_channels));
++               break;
++            }
+          }
+          if (uinfo->contents[i] == QUNIFORM_VATTR_MODE) {
+             const bool per_vertex = !pvb[binding].instance_rate;
+diff --git a/src/broadcom/vulkan/v3dv_xfb.c b/src/broadcom/vulkan/v3dv_xfb.c
+index 7c38fe3..081ed8b 100644
+--- a/src/broadcom/vulkan/v3dv_xfb.c
++++ b/src/broadcom/vulkan/v3dv_xfb.c
+@@ -286,6 +286,39 @@ get_xfb_cs(const nir_shader_compiler_options *options)
+    nir_push_if(&b, flag(&b, flags, V3DV_DRIVER_OP_STATS));
+    build_stats(&b, flags);
+    nir_push_else(&b, NULL);
++   nir_push_if(&b, flag(&b, flags, V3DV_DRIVER_OP_ZERO));
++   {
++      /* Read count before firstInstance. The table is always readable,
++       * so even an inactive record cannot cause a speculative input read.
++       * Reinitialize every patch on replay including now-inactive records.
++       */
++      nir_def *counted = nir_ine_imm(&b, off_addr, 0);
++      nir_def *count_va = push_word(&b, offsetof(struct v3dv_xfb_op, cnt[1]));
++      nir_def *n = load_word(&b, nir_bcsel(&b, counted, count_va, sub_addr));
++      nir_def *index = push_word(&b, offsetof(struct v3dv_xfb_op, base[0]));
++      nir_def *live = nir_ior(&b, nir_ieq_imm(&b, off_addr, 0),
++                              nir_ult(&b, index, n));
++      nir_def *first_va = push_word(&b, offsetof(struct v3dv_xfb_op, cnt[0]));
++      nir_def *first = load_word(&b, nir_bcsel(&b, live, first_va, sub_addr));
++      nir_variable *j = nir_local_variable_create(b.impl, glsl_uint_type(), "zero_i");
++      nir_store_var(&b, j, nir_imm_int(&b, 0), 1);
++      nir_push_loop(&b);
++      {
++         nir_def *i = nir_load_var(&b, j);
++         nir_break_if(&b, nir_uge(&b, i, mask));
++         nir_def *e = nir_iadd(&b, sub_addr, nir_ishl_imm(&b, i, 4));
++         nir_def *dst = load_word(&b, e);
++         nir_def *base = load_word(&b, nir_iadd_imm(&b, e, 4));
++         nir_def *step = load_word(&b, nir_iadd_imm(&b, e, 8));
++         nir_def *valid = load_word(&b, nir_iadd_imm(&b, e, 12));
++         nir_def *ok = nir_iand(&b, live, nir_ult(&b, first, valid));
++         nir_def *addr = nir_iadd(&b, base, nir_imul(&b, first, step));
++         store_word(&b, dst, nir_bcsel(&b, ok, addr, rec_addr));
++         nir_store_var(&b, j, nir_iadd_imm(&b, i, 1), 1);
++      }
++      nir_pop_loop(&b, NULL);
++   }
++   nir_push_else(&b, NULL);
+    nir_push_if(&b, flag(&b, flags, V3DV_DRIVER_OP_DRAWCOUNT));
+    {
+       /* Indirect count draws: n = min(count, maxDrawCount); "mask" table
+@@ -408,6 +441,7 @@ get_xfb_cs(const nir_shader_compiler_options *options)
+    nir_pop_if(&b, NULL);
+    nir_pop_if(&b, NULL);
+    nir_pop_if(&b, NULL);
++   nir_pop_if(&b, NULL);
+ 
+    NIR_PASS(_, b.shader, nir_lower_vars_to_ssa);
+    return b.shader;
+diff --git a/src/broadcom/vulkan/v3dv_zero_divisor.cpp b/src/broadcom/vulkan/v3dv_zero_divisor.cpp
+index bf7dde3..163d5ec 100644
+--- a/src/broadcom/vulkan/v3dv_zero_divisor.cpp
++++ b/src/broadcom/vulkan/v3dv_zero_divisor.cpp
+@@ -35,3 +35,64 @@ v3dv_zero_plan(v3dv_zero_draw draw, uint32_t stride,
+       return null_fetch;
+    return {V3DV_ZERO_CONSTANT, uint32_t(start + step + attr_offset)};
+ }
++
++#include "v3dv_zero_gpu.h"
++#include <string.h>
++static_assert(sizeof(v3dv_zero_entry) == 16, "internal CSD table ABI");
++
++bool
++v3dv_zero_word(uint32_t *out, uint32_t addr, uint32_t size,
++               uint64_t mem, uint64_t offset, uint32_t field)
++{
++   if (mem > size || offset > size - mem || uint64_t(field) + 4 > size - mem - offset)
++      return false;
++   const uint64_t word = uint64_t(addr) + mem + offset + field;
++   if ((word & 3) || word > UINT32_MAX - 3)
++      return false;
++   *out = uint32_t(word);
++   return true;
++}
++
++bool
++v3dv_zero_private_scope(bool primary, bool simultaneous, uint32_t draws,
++                        uint32_t cap)
++{
++   return primary && !simultaneous && draws && draws <= cap;
++}
++
++bool
++v3dv_zero_gpu_entry(v3dv_zero_entry *out,
++                    uint32_t record_va, const void *record,
++                    uint32_t record_length, uint32_t null_va,
++                    uint32_t stride, uint32_t attr_offset, uint32_t bytes,
++                    uint64_t range, uint64_t binding, uint64_t mem,
++                    uint32_t bo_size, uint32_t bo_address)
++{
++   if (!stride || !record || record_length != 16 || (record_va & 3) ||
++       record_va > UINT32_MAX - 15)
++      return false;
++   // Check actual packed bytes. Never rely solely on a historical XML layout.
++   uint32_t words[4];
++   memcpy(words, record, sizeof(words));
++   if (words[0] != null_va || (words[1] >> 16) || words[2] != 0 || words[3] != 1)
++      return false;
++   const uint64_t whole = range - range % stride;
++   const uint64_t end = uint64_t(attr_offset) + bytes;
++   if (!bytes || end > whole)
++      return false;
++   const uint64_t count = (whole - end) / stride + 1;
++   if (count > UINT32_MAX)
++      return false;
++
++   // Validate the whole linear interval against the actual BO and VA space.
++   // In-range GPU multiply/add is then exact using 32-bit arithmetic.
++   auto plan = [&](uint32_t first) {
++      return v3dv_zero_plan({first, false}, stride, attr_offset, bytes, range,
++                            binding, mem, bo_size, bo_address);
++   };
++   const auto base = plan(0);
++   if (base.kind != V3DV_ZERO_CONSTANT || plan(uint32_t(count - 1)).kind != V3DV_ZERO_CONSTANT)
++      return false;
++   *out = {record_va, bo_address + base.bo_offset, stride, uint32_t(count)};
++   return true;
++}
+diff --git a/src/broadcom/vulkan/v3dv_zero_gpu.h b/src/broadcom/vulkan/v3dv_zero_gpu.h
+new file mode 100644
+index 0000000..f519c37
+--- /dev/null
++++ b/src/broadcom/vulkan/v3dv_zero_gpu.h
+@@ -0,0 +1,37 @@
++/* Copyright 2026 Command contributors. SPDX-License-Identifier: MIT */
++#ifndef V3DV_ZERO_GPU_H
++#define V3DV_ZERO_GPU_H
++#include "v3dv_zero_divisor.h"
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++/* One 16-byte table entry per attribute. The shader only rewrites the
++ * address dword of a checked, zero-stride vertex attribute record.
++ */
++struct v3dv_zero_entry {
++   uint32_t destination;
++   uint32_t base;
++   uint32_t stride;
++   uint32_t count;
++};
++
++bool v3dv_zero_gpu_entry(struct v3dv_zero_entry *out,
++                         uint32_t record_va, const void *record,
++                         uint32_t record_length, uint32_t null_va,
++                         uint32_t stride, uint32_t attr_offset, uint32_t bytes,
++                         uint64_t range, uint64_t binding, uint64_t mem,
++                         uint32_t bo_size, uint32_t bo_address);
++
++bool v3dv_zero_word(uint32_t *address, uint32_t bo_address, uint32_t bo_size,
++                    uint64_t memory_offset, uint64_t byte_offset,
++                    uint32_t field);
++
++bool v3dv_zero_private_scope(bool primary, bool simultaneous, uint32_t draws,
++                             uint32_t cap);
++
++#ifdef __cplusplus
++}
++#endif
++#endif
+diff --git a/src/broadcom/vulkan/v3dvx_cmd_buffer.c b/src/broadcom/vulkan/v3dvx_cmd_buffer.c
+index c2c09e9..2dde33c 100644
+--- a/src/broadcom/vulkan/v3dvx_cmd_buffer.c
++++ b/src/broadcom/vulkan/v3dvx_cmd_buffer.c
+@@ -2825,6 +2825,41 @@ emit_tes_gs_shader_params(struct v3dv_job *job,
+    }
+ }
+ 
++static bool
++emit_zero_patches(struct v3dv_cmd_buffer *cmd_buffer,
++                  const struct v3dv_zero_entry *entries, uint32_t count)
++{
++   struct v3dv_cmd_buffer_state *state = &cmd_buffer->state;
++   struct v3dv_job *job = state->job;
++   struct v3dv_bo *table_bo;
++   void *map;
++   const uint32_t size = count * sizeof(*entries);
++   const uint32_t table = v3dv_driver_alloc(cmd_buffer, size, 16, &table_bo, &map);
++   if (!table)
++      return false;
++   memcpy(map, entries, size);
++   struct v3dv_xfb_op op = { 0 };
++   op.flags = V3DV_DRIVER_OP_ZERO;
++   op.off_addr = state->zero_count_bo != NULL;
++   op.rec_addr = cmd_buffer->device->null_bo->offset;
++   op.sub_addr = table;
++   op.cnt[0] = state->zero_first_va;
++   op.cnt[1] = state->zero_count_va;
++   op.base[0] = state->draw_id;
++   op.mask = count;
++   struct v3dv_bo *bos[] = {
++      state->draw_param_bo, state->zero_count_bo, table_bo, job->indirect.bo,
++   };
++   /* Internal CSD waits on all preceding jobs and precedes this open CL.
++    * The VF consumes the generated record at binning, not render time.
++    */
++   if (!v3dv_driver_op_run(cmd_buffer, &op, bos, ARRAY_SIZE(bos)))
++      return false;
++   job->serialize |= V3DV_BARRIER_COMPUTE_BIT;
++   v3dv_cmd_buffer_consume_bcl_sync(cmd_buffer, job);
++   return true;
++}
++
+ void
+ v3dX(cmd_buffer_emit_gl_shader_state)(struct v3dv_cmd_buffer *cmd_buffer)
+ {
+@@ -3160,6 +3195,8 @@ v3dX(cmd_buffer_emit_gl_shader_state)(struct v3dv_cmd_buffer *cmd_buffer)
+          vs_loaded_any = true;
+    }
+ 
++   struct v3dv_zero_entry zero_entries[MAX_VERTEX_ATTRIBS];
++   uint32_t zero_count = 0;
+    state->zero_active = false;
+    uint32_t emitted_va_count = 0;
+    for (uint32_t i = 0; emitted_va_count < p_va_count; i++) {
+@@ -3179,6 +3216,7 @@ v3dX(cmd_buffer_emit_gl_shader_state)(struct v3dv_cmd_buffer *cmd_buffer)
+       const bool zero = v3dv_is_zero_attribute(p_va[i].missing,
+          p_vb[binding].instance_rate, p_vb[binding].instance_divisor);
+       state->zero_active |= zero;
++      bool gpu = false;
+ 
+       cl_emit_with_prepacked(&job->indirect, GL_SHADER_STATE_ATTRIBUTE_RECORD,
+                              &p_vertex_attrs[i * packet_length], attr) {
+@@ -3193,8 +3231,8 @@ v3dX(cmd_buffer_emit_gl_shader_state)(struct v3dv_cmd_buffer *cmd_buffer)
+                                               plan.bo_offset);
+             } else {
+                struct v3dv_bo *dummy = cmd_buffer->device->null_bo;
+-               state->zero_unresolved |= plan.kind == V3DV_ZERO_NEEDS_GPU ||
+-                                         !dummy;
++               gpu = plan.kind == V3DV_ZERO_NEEDS_GPU;
++               state->zero_unresolved |= !dummy;
+                /* This fallback is never submitted when no null BO exists. */
+                attr.address = v3dv_cl_address(dummy ? dummy : job->indirect.bo, 0);
+             }
+@@ -3251,6 +3289,31 @@ v3dX(cmd_buffer_emit_gl_shader_state)(struct v3dv_cmd_buffer *cmd_buffer)
+                               1u : MIN2(0xffffffu, c_vb->size / attr.stride);
+       }
+ 
++      if (gpu && !state->zero_unresolved) {
++         /* All attributes for one shader record share one indirect BO.
++          * The normal relocation references the null BO. Add the real BO
++          * to this CL explicitly as the CSD only writes its address.
++          */
++         struct v3dv_bo *source = c_vb->buffer->mem->bo;
++         const uint32_t offset = v3dv_cl_offset(&job->indirect) - packet_length;
++         uint32_t va;
++         if (!state->zero_patch || !state->draw_param_bo ||
++             !v3dv_zero_word(&va, job->indirect.bo->offset, job->indirect.bo->size,
++                             0, offset, 0) ||
++             !v3dv_zero_gpu_entry(&zero_entries[zero_count], va,
++                (const uint8_t *)job->indirect.base + offset, packet_length,
++                cmd_buffer->device->null_bo->offset,
++                cmd_buffer->vk.dynamic_graphics_state.vi_binding_strides[binding],
++                p_va[i].offset, vk_format_get_blocksize(p_va[i].vk_format),
++                c_vb->size, c_vb->offset, c_vb->buffer->mem_offset,
++                source->size, source->offset)) {
++            state->zero_unresolved = true;
++         } else {
++            v3dv_job_add_bo(job, source);
++            zero_count++;
++         }
++      }
++
+       emitted_va_count++;
+    }
+ 
+@@ -3317,6 +3380,10 @@ v3dX(cmd_buffer_emit_gl_shader_state)(struct v3dv_cmd_buffer *cmd_buffer)
+                                 V3DV_CMD_DIRTY_PUSH_CONSTANTS);
+    cmd_buffer->state.dirty_descriptor_stages &= ~VK_SHADER_STAGE_ALL_GRAPHICS;
+    cmd_buffer->state.dirty_push_constants_stages &= ~VK_SHADER_STAGE_ALL_GRAPHICS;
++
++   if (zero_count && !state->zero_unresolved &&
++       !emit_zero_patches(cmd_buffer, zero_entries, zero_count))
++      state->zero_unresolved = true;
+ }
+ 
+ static uint32_t

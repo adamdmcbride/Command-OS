@@ -1,0 +1,22 @@
+diff --git a/src/gallium/drivers/v3d/patches/dispatch.cpp b/src/gallium/drivers/v3d/patches/dispatch.cpp
+index 843d166..5534adb 100644
+--- a/src/gallium/drivers/v3d/patches/dispatch.cpp
++++ b/src/gallium/drivers/v3d/patches/dispatch.cpp
+@@ -444,7 +444,7 @@ patch_result execute(pipe_context *ctx,patch_state &state,patch_bindings &b,
+     Restore restore(ctx,b,used,f.slots);
+     if(paged){
+         for(uint64_t page=0;page<pages;++page){
+-            if(page)scratch.before_reuse(ctx,b);
++            if(!b.submit_readers)return PATCH_BAD_BINDING; // No-op control only.
+             restore.compute.bind(MESA_SHADER_COMPUTE,{});
+             window.launch(state,split?idx:nullptr,page!=0);
+             batches[0].launch(state,b,used,restore);
+@@ -460,7 +460,7 @@ patch_result execute(pipe_context *ctx,patch_state &state,patch_bindings &b,
+         restart.launch(idx,state,cmd,split);
+     }
+     for(unsigned i=0;i<count;++i){
+-        if(i)scratch.before_reuse(ctx,b);
++        if(!b.submit_readers)return PATCH_BAD_BINDING; // No-op control only, omit targeted submit.
+         batches[i].launch(state,b,used,restore);
+     }
+     if(cmd){

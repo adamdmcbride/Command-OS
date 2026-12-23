@@ -1,0 +1,120 @@
+--- a/next_gl.cpp
++++ b/next_gl.cpp
+@@ -2,3 +2,3 @@
+-// Separate desktop and ES clients, each built for one renderer.
+-#if defined(DEVICE) == defined(REFERENCE) || defined(COMMAND_EGL_TRACE_ONLY)
+-#error Select exactly one of DEVICE and REFERENCE
++// Offline shader trace only. No reset, readback or physical claims.
++#if defined(REFERENCE) || defined(DEVICE) || defined(REF45) || !defined(COMMAND_EGL_TRACE_ONLY)
++#error Offline-only source
+@@ -6,6 +6,4 @@
+-#if !defined(TEST_ES) || (TEST_ES != 0 && TEST_ES != 1)
+-#error Set TEST_ES to 0 or 1
+-#endif
+-#if defined(REF45) && (defined(DEVICE) || TEST_ES)
+-#error REF45 is restricted to desktop software comparison
+-#endif
++#include "device.hpp"
++#include <sys/syscall.h>
++#include <fcntl.h>
++#include <cerrno>
+@@ -23,5 +20,0 @@
+-#ifdef DEVICE
+-#include "device.hpp"
+-static_assert(VOTE_STAMPS == 121);
+-extern bool stage_checkpoint(unsigned, unsigned);
+-#endif
+@@ -28,0 +22 @@
++
+@@ -55,7 +49 @@
+-void check(unsigned s,unsigned phase) {
+-#ifdef DEVICE
+-    REQUIRE(stage_checkpoint(s,phase));
+-#else
+-    (void)s;
+-    (void)phase;
+-#endif
++void check(unsigned,unsigned) {
+@@ -119,12 +106,0 @@
+-Pixel expected(unsigned x,unsigned y,unsigned s) {
+-    const unsigned padX=s%5, padY=s%4;
+-    if (x<padX || x>=W-padX || y<padY || y>=H-padY || (x+3*y+s)%7==0)
+-        return clear;
+-    const unsigned seed=37*s+11;
+-    auto t=tile((x+seed)%TW,(y+s)%TH);
+-    std::uint32_t word=0;
+-    for (int i=3;i>=0;--i) word=word*256+t[i];
+-    word^=seed;
+-    unsigned count=0;
+-    for (auto v=word;v;v&=v-1) ++count;
+-    return {(word/32)%256,count+x,(t[2]*s+y+t[3])%256,128+s};
+@@ -132 +107,0 @@
+-}
+@@ -142 +117 @@
+-        "MESA_SHADER_DUMP_PATH","MESA_GLSL","MESA_GLTHREAD","LIBGL_ALWAYS_INDIRECT","LD_PRELOAD","LD_AUDIT"})
++        "MESA_SHADER_DUMP_PATH","MESA_GLSL","MESA_GLTHREAD","LIBGL_ALWAYS_INDIRECT","LD_AUDIT"})
+@@ -144 +118,0 @@
+-#ifdef DEVICE
+@@ -146,2 +120,3 @@
+-    REQUIRE(argc==1 && getuid()==geteuid() && getuid()!=0);
+-    constexpr char mode[]="device";
++    struct stat node{};
++    REQUIRE(argc==1 && syscall(SYS_newfstatat,AT_FDCWD,"/dev/dri",&node,AT_SYMLINK_NOFOLLOW)==-1 && errno==ENOENT);
++    constexpr char mode[]="trace";
+@@ -149,9 +123,0 @@
+-#else
+-    constexpr char mode[]="reference";
+-    REQUIRE(argc==1 || (argc==2 && (!std::strcmp(argv[1],"--flip") || !std::strcmp(argv[1],"--stale")
+-                                    || !std::strcmp(argv[1],"--clear"))));
+-    REQUIRE(std::getenv("LIBGL_ALWAYS_SOFTWARE") && !std::strcmp(std::getenv("LIBGL_ALWAYS_SOFTWARE"),"1"));
+-    REQUIRE(std::getenv("GALLIUM_DRIVER") && !std::strcmp(std::getenv("GALLIUM_DRIVER"),"llvmpipe"));
+-    EGLDisplay d=eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA,EGL_DEFAULT_DISPLAY,nullptr);
+-    REQUIRE(d!=EGL_NO_DISPLAY && eglInitialize(d,nullptr,nullptr));
+-#endif
+@@ -177 +142,0 @@
+-#ifdef DEVICE
+@@ -182,3 +147 @@
+-#else
+-    REQUIRE(std::strncmp(renderer,"llvmpipe",8)==0);
+-#endif
++
+@@ -212,2 +174,0 @@
+-    std::uint32_t digest=2166136261u;
+-    Frame pixels{};
+@@ -216,3 +177 @@
+-#ifdef DEVICE
+-        if (s==1) { REQUIRE(std::puts("READY")>=0); REQUIRE(!sleep(2)); }
+-#endif
++
+@@ -228,22 +187 @@
+-        pixels.fill({~0u,~0u,~0u,~0u});
+-        glReadPixels(0,0,W,H,GL_RGBA_INTEGER,GL_UNSIGNED_INT,pixels.data());
+-        check(s,2);
+-#ifdef REFERENCE
+-        if (argc==2 && s==2) {
+-            if (!std::strcmp(argv[1],"--flip")) pixels.back()[2]^=1;
+-            if (!std::strcmp(argv[1],"--stale")) pixels[4*W+4]=expected(4,4,1);
+-            if (!std::strcmp(argv[1],"--clear")) pixels.fill(clear);
+-        }
+-#endif
+-        for (unsigned i=0;i<pixels.size();++i) {
+-            const Pixel want=expected(i%W,i/W,s);
+-            for (unsigned c=0;c<4;++c) {
+-                if (pixels[i][c]!=want[c]) {
+-                    std::fprintf(stderr,"MISMATCH draw=%u xy=%u,%u channel=%u got=%u want=%u\n",
+-                                 s,i%W,i/W,c,pixels[i][c],want[c]);
+-                    return 3;
+-                }
+-                digest=(digest^pixels[i][c])*16777619u;
+-            }
+-        }
+-        REQUIRE(std::printf("DRAW %u hash=%08x\n",s,digest)>0);
++        REQUIRE(std::printf("TRACE draw=%u\n",s)>0);
+@@ -259,3 +197 @@
+-#ifdef DEVICE
+-    REQUIRE(!sleep(2));
+-#endif
++
+@@ -264 +200 @@
+-    REQUIRE(std::printf("PIXEL_PASS %s %s draws=%u pixels=%u hash=%08x\n",mode,profile,rows,W*H*rows,digest)>0);
++    REQUIRE(std::puts("TRACE_ONLY")>=0);

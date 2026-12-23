@@ -1,0 +1,13 @@
+--- a/src/compiler/nir/nir_lower_io_indirect_loads.c
++++ b/src/compiler/nir/nir_lower_io_indirect_loads.c
+@@ -387,2 +387,10 @@
+          nir_def *value = nir_load_deref(b, deref_array);
++         nir_scalar from = nir_scalar_resolved(array_index_src->ssa, 0);
++         nir_def *actual_index = deref_array->arr.index.ssa;
++         nir_scalar to = nir_scalar_resolved(actual_index, 0);
++         fprintf(stderr, "SELECT stage=%u flags=%u loc=%u width=%u from=%u to=%u actual_width=%u ok=%u\n",
++                 (unsigned)b->shader->info.stage, (unsigned)state->options,
++                 (unsigned)sem.location, (unsigned)from.def->num_components,
++                 from.comp, to.comp, (unsigned)actual_index->num_components,
++                 actual_index->num_components == 1 && nir_scalar_equal(from, to));
+ 

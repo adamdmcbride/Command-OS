@@ -1,0 +1,82 @@
+--- a/watch1024.cpp
++++ b/watch1024.cpp
+@@ -42,2 +42,40 @@
+ using namespace std::chrono;
++#include <sys/resource.h>
++static bool safeDesktop() {
++  std::string tty;
++  if (!(std::ifstream("/sys/class/tty/tty0/active") >> tty) || tty != "tty1")
++    return false;
++  std::error_code ec;
++  for (auto it=fs::directory_iterator("/proc",ec); !ec && it!=fs::directory_iterator(); it.increment(ec)) {
++    auto name=it->path().filename().string();
++    if (name.empty() || name.find_first_not_of("0123456789")!=std::string::npos)
++      continue;
++    std::string comm;
++    if (std::getline(std::ifstream(it->path() / "comm"),comm) &&
++        (comm=="omarchy-screens" || comm=="hyprlock" || comm=="swaylock" ||
++         comm=="kscreenlocker_g"))
++      return false;
++  }
++  return !ec;
++}
++static fs::path scope() {
++  std::string line;
++  std::ifstream groups("/proc/self/cgroup");
++  while (std::getline(groups,line))
++    if (line.rfind("0::/",0)==0 && line.find("..")==std::string::npos)
++      return fs::path("/sys/fs/cgroup")/line.substr(4);
++  return {};
++}
++static long long scalar(const fs::path &path) {
++  long long n=0;
++  return std::ifstream(path)>>n ? n : -1;
++}
++static long long field(const fs::path &path, const char *key) {
++  std::ifstream file(path);
++  std::string name;
++  long long n;
++  while(file>>name>>n) if(name==key) return n;
++  return -1;
++}
++static long long micros(timeval t) { return 1000000LL*t.tv_sec+t.tv_usec; }
+ int main(int argc, char **argv) {
+@@ -100,2 +138,10 @@
+   }
++  const auto group=scope();
++  if (!safeDesktop() || group.empty() || !fs::exists(group / "memory.events"))
++    return 6;
++  std::ofstream pressure("pressure.tsv");
++  if (!pressure) return 4;
++  pressure << "ms\tbytes\thigh_events\tmajor_faults\tcpu_us\n";
++  auto next_sample=milliseconds(0);
++  auto next_seat=milliseconds(0);
+   const pid_t owner = getpid();
+@@ -147,2 +193,17 @@
+     max_temp = std::max(max_temp, r.temp);
++    if (elapsed >= next_sample) {
++      pressure << duration_cast<milliseconds>(elapsed).count() << '\t'
++               << scalar(group / "memory.current") << '\t'
++               << field(group / "memory.events","high") << '\t'
++               << field(group / "memory.stat","pgmajfault") << '\t'
++               << field(group / "cpu.stat","usage_usec") << '\n';
++      next_sample=duration_cast<milliseconds>(elapsed)+milliseconds(100);
++    }
++    if (elapsed >= next_seat) {
++      if (!safeDesktop()) {
++        std::fprintf(stderr,"stop: seat or animation changed\n");
++        reserve=true;
++      }
++      next_seat=duration_cast<milliseconds>(elapsed)+milliseconds(500);
++    }
+     if (elapsed >= next_report) {
+@@ -262,2 +323,9 @@
+   }
++  struct rusage ru{};
++  if (getrusage(RUSAGE_CHILDREN,&ru)!=0 || !pressure.flush()) return 4;
++  std::printf("child_user_us=%lld child_sys_us=%lld wall_us=%lld peak_bytes=%lld high_events=%lld max_events=%lld oom=%lld\n",
++      micros(ru.ru_utime),micros(ru.ru_stime),
++      static_cast<long long>(duration_cast<microseconds>(steady_clock::now()-start).count()),
++      scalar(group / "memory.peak"),field(group / "memory.events","high"),
++      field(group / "memory.events","max"),field(group / "memory.events","oom"));
+   unsigned long long total = 0;

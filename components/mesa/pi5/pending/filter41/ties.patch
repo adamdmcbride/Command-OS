@@ -1,0 +1,13 @@
+--- a/mip/client.cpp
++++ b/mip/client.cpp
+@@ -132,7 +132,9 @@
+                     for(int i=0;i<width;i++){
+                         const auto &step=steps[k];
+                         float lod=method==2 ? std::log2(std::max(std::hypot(step[0],step[1]),std::hypot(step[2],step[3]))) : requested[i];
+-                        int l=int(std::floor(std::clamp(lod,0.f,14.f)+.5f));
++                        const float bounded = std::clamp(lod, 0.f, 14.f);
++                        const int low = int(bounded);
++                        const int l = low + int(bounded - float(low) > 0.5f);
+                         int x=32,y=8192;
+                         if(method==2){x=int(x+.25f+i*step[0]);y=int(y+.25f+i*step[1]);}
+                         Pixel expected=sample(x,y,l);

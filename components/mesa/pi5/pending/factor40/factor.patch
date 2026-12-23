@@ -1,0 +1,69 @@
+--- a/src/gallium/drivers/v3d/patches/binary32.hpp
++++ b/src/gallium/drivers/v3d/patches/binary32.hpp
+@@ -103,7 +103,7 @@
+         return result | sign;
+     }
+ 
+-    W root(W x, bool reciprocal=false) const {
++    W root(W x, bool reciprocal=false, int scale=0) const {
+         const W zero=c(0), one=c(1), inf=c(0x7f800000), nan=c(0x7fc00000);
+         const W e=exponent(x);
+         // Q13 input on [1,4). A quadratic seed and two fixed-point
+@@ -144,8 +144,12 @@
+             // nearest quotient or one below. No exact half is possible.
+             const W residual=zero-g*q;
+             g=g+(((q>>one)-residual)>>c(31));
+-            const W packed=vertex ? (c(251u<<23)-power)+g
+-                                  : ((c(252)-((e+c(127))>>one))<<c(23))+g;
++            // For a positive power of two numerator, adjust the exponent
++            // after rounding. The compiler proves |scale| <= 62. The
++            // quotient remains normal for every positive normal input.
++            const uint32_t bias=uint32_t(252+scale);
++            const W packed=vertex ? (c((bias-1u)<<23)-power)+g
++                                  : ((c(bias)-((e+c(127))>>one))<<c(23))+g;
+             const W normal=choose(x==inf,zero,choose(inf<x,nan,packed));
+             return choose(e==zero,inf|(x & c(0x80000000)),normal);
+         }
+--- a/src/gallium/drivers/v3d/patches/binary32_nir.hpp
++++ b/src/gallium/drivers/v3d/patches/binary32_nir.hpp
+@@ -59,7 +59,7 @@
+ 
+ // The integer rsqrt implementation rounds sqrt and then the division.
+ // Recognize the explicit expression before lowering destroys that link.
+-// Resolve both source swizzles and require +1 in every consumed lane.
++// Resolve both source swizzles and require exact positive powers of two.
+ inline bool pair_root(nir_builder *b, nir_alu_instr *alu, void *)
+ {
+     if (alu->def.bit_size != 32 ||
+@@ -72,12 +72,20 @@
+     const auto *root = nir_instr_as_alu(instr);
+     if (root->op != nir_op_fsqrt || root->def.bit_size != 32) return false;
+     const unsigned n = alu->def.num_components;
++    int scale[NIR_MAX_VEC_COMPONENTS]{};
+     if (div) {
+         const auto &num = alu->src[0];
+         if (!nir_src_is_const(num.src)) return false;
+         const auto *k = nir_src_as_const_value(num.src);
+-        for (unsigned i=0; i<n; ++i)
+-            if (k[num.swizzle[i]].u32 != 0x3f800000u) return false;
++        // Rounded sqrt of any normal positive float is in [2^-63,
++        // 2^64]. Scaling the rounded reciprocal stays in [2^-126,
++        // 2^125], so it introduces neither underflow nor overflow.
++        for (unsigned i=0; i<n; ++i) {
++            const uint32_t x=k[num.swizzle[i]].u32;
++            if (x & 0x807fffffu) return false;
++            scale[i]=int(x>>23)-127;
++            if (scale[i]<-62 || scale[i]>62) return false;
++        }
+     }
+     b->cursor = nir_before_instr(&alu->instr);
+     const Normal<shader5::Emit> math{{b}, b->shader->info.stage==MESA_SHADER_VERTEX};
+@@ -85,7 +93,7 @@
+     const auto &arg = root->src[0];
+     for (unsigned i=0; i<n; ++i) {
+         unsigned lane = arg.swizzle[den.swizzle[i]];
+-        out[i] = math.rsqrt({b, nir_channel(b, arg.src.ssa, lane)}).v;
++        out[i] = math.root({b, nir_channel(b, arg.src.ssa, lane)},true,scale[i]).v;
+     }
+     nir_def_rewrite_uses(&alu->def, nir_vec(b, out, n));
+     nir_instr_remove(&alu->instr);

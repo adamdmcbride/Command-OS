@@ -1,0 +1,12 @@
+diff --git a/src/gallium/drivers/softpipe/sp_setup.c b/src/gallium/drivers/softpipe/sp_setup.c
+index c7c3418..10310f0 100644
+--- a/src/gallium/drivers/softpipe/sp_setup.c
++++ b/src/gallium/drivers/softpipe/sp_setup.c
+@@ -992,6 +992,7 @@ sp_setup_line(struct setup_context *setup,
+               const float (*v1)[4])
+ {
+    int x0 = (int) v0[0][0];
++   fprintf(stderr,"ENDPOINT %.9g %.9g %.9g %.9g bits=%u\n", (double)v0[0][0],(double)v1[0][0],(double)v0[0][1],(double)v1[0][1],setup->softpipe->pipe.screen->caps.rasterizer_subpixel_bits);
+    int x1 = (int) v1[0][0];
+    int y0 = (int) v0[0][1];
+    int y1 = (int) v1[0][1];

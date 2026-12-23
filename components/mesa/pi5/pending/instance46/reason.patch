@@ -1,0 +1,129 @@
+--- a/reset/linux_probe.hpp
++++ b/reset/linux_probe.hpp
+@@ -12,6 +12,20 @@
+ #include "uapi/v3d_drm.h"
+ 
+ namespace reset78 {
++// Retain the first failing operation only. Never report paths, contents or a guessed ID.
++struct Failure {
++    const char *operation = nullptr;
++    int fd = -1, error = 0;
++    unsigned read = 0;
++    U client = 0, counters[3] = {};
++    unsigned completed = 0;
++    void record(const char *why, int f=-1, int code=0) {
++        if(!operation){operation=why; fd=f; error=code;}
++    }
++};
++inline void note(Failure *why,const char *op,int fd=-1,int code=0) {
++    if(why) why->record(op,fd,code);
++}
+ static_assert(sizeof(drm_v3d_get_param)==16 && DRM_V3D_PARAM_GLOBAL_RESET_COUNTER==15 &&
+               DRM_V3D_PARAM_CONTEXT_RESET_COUNTER==16);
+ inline std::optional<U> identity(std::istream &in) {
+@@ -37,11 +51,18 @@
+     if(in.bad() || !in.eof() || !v3d || !client)return {};
+     return client;
+ }
+-inline std::optional<U> id(int fd) {
++inline std::optional<U> id(int fd,Failure *why=nullptr) {
+     struct stat st{};
+-    if(fstat(fd,&st) || !S_ISCHR(st.st_mode) || major(st.st_rdev)!=226 || minor(st.st_rdev)!=128)return {};
++    if(fstat(fd,&st)){note(why,"device_stat",fd,errno);return {};}
++    if(!S_ISCHR(st.st_mode) || major(st.st_rdev)!=226 || minor(st.st_rdev)!=128){
++        note(why,"wrong_node",fd);return {};
++    }
++    errno=0;
+     std::ifstream in("/proc/self/fdinfo/"+std::to_string(fd));
+-    return identity(in);
++    if(!in){note(why,"fdinfo_open",fd,errno);return {};}
++    auto result=identity(in);
++    if(!result) note(why,in.bad()?"fdinfo_read":"fdinfo_fields",fd);
++    return result;
+ }
+ // Alias fds from EGL, GL and the loader are allowed only on the same DRM file.
+ struct Client {
+@@ -54,26 +75,29 @@
+         return true;
+     }
+ };
+-inline std::optional<Client> discover() {
++inline std::optional<Client> discover(Failure *why=nullptr) {
+     DIR *dir=opendir("/proc/self/fd");
+-    if(!dir)return {};
++    if(!dir){note(why,"directory_open",-1,errno);return {};}
+     Client selected;
+     bool ok=false;
+     for(;;) {
+         errno=0;
+         auto ent=readdir(dir);
+-        if(!ent){ ok=errno==0; break; }
++        if(!ent){ ok=errno==0; if(!ok)note(why,"directory_read",-1,errno); break; }
+         std::string_view field(ent->d_name);
+         if(field=="." || field=="..")continue;
+         int fd;
+         auto r=std::from_chars(field.data(),field.data()+field.size(),fd);
+-        if(r.ec!=std::errc{} || r.ptr!=field.data()+field.size() || fd<0)break;
++        if(r.ec!=std::errc{} || r.ptr!=field.data()+field.size() || fd<0){
++            note(why,"invalid_number");break;
++        }
+         struct stat st{};
+-        if(fstat(fd,&st))break;
++        if(fstat(fd,&st)){note(why,"scan_stat",fd,errno);break;}
+         if(!S_ISCHR(st.st_mode) || major(st.st_rdev)!=226)continue;
+-        if(!selected.add(fd,id(fd)))break;
++        if(!selected.add(fd,id(fd,why))){note(why,"client_conflict",fd);break;}
+     }
+-    if(closedir(dir) || !ok || selected.fd<0)return {};
++    if(closedir(dir)){note(why,"directory_close",-1,errno);return {};}
++    if(!ok || selected.fd<0){note(why,"no_client");return {};}
+     return selected;
+ }
+ inline U now_us() {
+@@ -93,18 +117,41 @@
+     return s;
+ }
+ struct Kernel {
+-    auto find() const {return discover();}
+-    auto verify(int fd) const {return id(fd);}
+-    bool get(int fd,drm_v3d_param p,U &out) const {
++    Failure why;
++    auto find() {
++        auto c=discover(&why);
++        if(c) why.client=c->number;
++        return c;
++    }
++    auto verify(int fd) {
++        auto n=id(fd,&why);
++        why.fd=fd;
++        return n;
++    }
++    bool get(int fd,drm_v3d_param p,U &out) {
++        ++why.read;
+         drm_v3d_get_param arg{};
+         arg.param=p;
+-        if(ioctl(fd,DRM_IOCTL_V3D_GET_PARAM,&arg)!=0 || arg.param!=unsigned(p) || arg.pad)return false;
++        int rc=ioctl(fd,DRM_IOCTL_V3D_GET_PARAM,&arg);
++        if(rc!=0){why.record("reset_read",fd,rc<0?errno:0);return false;}
++        if(arg.param!=unsigned(p) || arg.pad){why.record("reset_reply",fd);return false;}
++        if(why.completed<3)why.counters[why.completed++]=arg.value;
+         out=arg.value;
+         return true;
+     }
+ };
+ inline bool check(Guard &g,unsigned draw,Stage stage) {
+     Kernel k;
+-    return checkpoint(g,draw,stage,sample(k));
++    auto result=sample(k);
++    if(!result){
++        const Failure &w=k.why;
++        auto n=[](U x){return static_cast<unsigned long long>(x);};
++        std::fprintf(stderr,"RESET_REASON operation=%s fd=%d errno=%d read=%u "
++                     "observed_id=%llu completed=%u values=%llu,%llu,%llu mono_us=%llu\n",
++                     w.operation?w.operation:"client_changed",w.fd,w.error,w.read,
++                     n(w.client),w.completed,n(w.counters[0]),n(w.counters[1]),
++                     n(w.counters[2]),n(now_us()));
++    }
++    return checkpoint(g,draw,stage,result);
+ }
+ }

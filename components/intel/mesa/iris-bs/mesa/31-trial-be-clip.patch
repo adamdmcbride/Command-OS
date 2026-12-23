@@ -1,0 +1,22 @@
+--- a/src/gallium/drivers/crocus/crocus_screen.c
++++ b/src/gallium/drivers/crocus/crocus_screen.c
+@@ -37,6 +37,7 @@
+ #include "pipe/p_state.h"
+ #include "pipe/p_context.h"
+ #include "pipe/p_screen.h"
++#include "compiler/nir/nir_shader_compiler_options.h"
+ #include "util/os_misc.h"
+ #include "util/u_debug.h"
+ #include "util/u_inlines.h"
+@@ -738,6 +739,11 @@
+    isl_device_init(&screen->isl_dev, &screen->devinfo);
+ 
+    screen->compiler = elk_compiler_create(screen, &screen->devinfo);
++   /* ELK fragment interpolation requires constant slots. Compact arrays
++    * consult support_indirect_inputs even when unrolling is forced. */
++   if (screen->devinfo.platform == INTEL_PLATFORM_HSW)
++      screen->compiler->nir_options[MESA_SHADER_FRAGMENT]->support_indirect_inputs &=
++         ~BITFIELD_BIT(MESA_SHADER_FRAGMENT);
+    screen->compiler->shader_debug_log = crocus_shader_debug_log;
+    screen->compiler->shader_perf_log = crocus_shader_perf_log;
+    screen->compiler->supports_shader_constants = false;

@@ -1,0 +1,66 @@
+--- a/src/broadcom/compiler/v3d_stencil_ref_test.cpp
++++ b/src/broadcom/compiler/v3d_stencil_ref_test.cpp
+@@ -6,6 +6,7 @@
+  * See v3d_stencil_ref_test.h and 0070.
+  */
+ #include "v3d_stencil_ref_test.h"
++#include "util/bitscan.h"
+ 
+ #include "compiler/nir/nir_builder.h"
+ #include "pipe/p_defines.h"
+@@ -35,11 +36,13 @@
+  * by primitive. Never speculate a load from a non-selected arm.
+  */
+ static bool
+-draw_value(nir_scalar v, const void *data, unsigned bytes, unsigned fuel,
+-           uint32_t &value)
++draw_value(nir_scalar v, const void *data, unsigned bytes, unsigned depth,
++           unsigned &remaining, uint32_t &value)
+ {
+-        if (!fuel || (v.def->bit_size != 32 && v.def->bit_size != 1))
++        if (!depth || !remaining ||
++            (v.def->bit_size != 32 && v.def->bit_size != 1))
+                 return false;
++        --remaining;
+         if (nir_scalar_is_const(v)) {
+                 value = (uint32_t)nir_scalar_as_uint(v);
+                 return true;
+@@ -75,12 +78,22 @@
+                 return false;
+         auto child = [&](unsigned i, uint32_t &word) {
+                 return draw_value(nir_scalar_chase_alu_src(v, i), data, bytes,
+-                                  fuel - 1, word);
++                                  depth - 1, remaining, word);
+         };
+         uint32_t a, b;
+         switch (nir_scalar_alu_op(v)) {
+         case nir_op_bcsel:
+                 return child(0, a) && child(a ? 1 : 2, value);
++        case nir_op_uclz:
++                /* findMSB(uint) lowers to 31 - uclz. A zero source has
++                 * 32 leading zeroes and thus yields -1 before export.
++                 */
++                if (v.def->bit_size != 32 ||
++                    nir_scalar_chase_alu_src(v, 0).def->bit_size != 32 ||
++                    !child(0, a))
++                        return false;
++                value = 32u - util_last_bit(a);
++                return true;
+         case nir_op_inot:
+                 /* Integer complement can feed a shift before stencil export.
+                  * Preserve all 32 bits and leave boolean inversions alone.
+@@ -220,7 +233,13 @@
+                 }
+         }
+         uint32_t value;
+-        if (!ref || !draw_value(nir_scalar_resolved(ref, 0), data, bytes, 8, value))
++        /* Lowered bitCount and bitfieldReverse exceed eight levels.
++         * A five-stage reversal can visit its input 32 times. Bound
++         * total work across both children as well as recursion depth.
++         */
++        unsigned remaining = 768;
++        if (!ref || !draw_value(nir_scalar_resolved(ref, 0), data, bytes,
++                                32, remaining, value))
+                 return 0;
+         /* Preserve the low eight bits of the signed shader result. */
+         return (uint16_t)(1 + (value & 0xff));

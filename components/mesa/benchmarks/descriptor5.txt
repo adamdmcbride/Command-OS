@@ -1,0 +1,5 @@
+dEQP-VK.binding_model.descriptorset_random.sets16.dynindexed.ubolimitlow.sbolimitlow.sampledimglow.lowimgnotex.iublimitlow.nouab.comp.noia.0
+dEQP-VK.binding_model.descriptorset_random.sets16.unifindexed.ubolimitlow.nosbo.nosampledimg.outimgonly.noiub.nouab.frag.noia.0
+dEQP-VK.binding_model.descriptorset_random.sets16.unifindexed.ubolimitlow.sbolimitlow.sampledimglow.lowimgsingletex.iublimitlow.nouab.frag.noia.0
+dEQP-VK.binding_model.descriptorset_random.sets16.unifindexed.ubolimitlow.sbolimitlow.sampledimglow.outimgtexlow.iublimitlow.nouab.vert.noia.0
+dEQP-VK.binding_model.descriptorset_random.sets16.unifindexed.ubolimitlow.sbolimitlow.sampledimglow.outimgtexlow.noiub.uab.comp.noia.0

@@ -1,0 +1,77 @@
+diff --git a/src/mesa/main/draw.c b/src/mesa/main/draw.c
+index 30df0c1c848..05694ad43a2 100644
+--- a/src/mesa/main/draw.c
++++ b/src/mesa/main/draw.c
+@@ -47,6 +47,7 @@
+ #include "cso_cache/cso_context.h"
+ #include "state_tracker/st_context.h"
+ #include "state_tracker/st_draw.h"
++#include "state_tracker/record.h"
+ #include "util/u_draw.h"
+ #include "util/u_threaded_context.h"
+ 
+@@ -1648,6 +1649,12 @@ _mesa_validated_drawrangeelements(struct gl_context *ctx,
+          draw->info.min_index = (uintptr_t)indices >> index_size_shift;
+          draw->info.max_index = count;
+          draw->index_bias = basevertex;
++         const struct pipe_draw_start_count_bias captured = {
++            .start = draw->info.min_index,
++            .count = draw->info.max_index,
++            .index_bias = draw->index_bias,
++         };
++         observe_draw(&draw->info, 0, 0, &captured, 1);
+          return;
+       }
+    }
+diff --git a/src/mesa/meson.build b/src/mesa/meson.build
+index a5a828d26f4..2346aa80523 100644
+--- a/src/mesa/meson.build
++++ b/src/mesa/meson.build
+@@ -344,6 +344,7 @@ files_libmesa = files(
+   'state_tracker/st_pbo_compute.c',
+   'state_tracker/st_pbo.h',
+   'state_tracker/st_program.c',
++  'state_tracker/record.cpp',
+   'state_tracker/st_program.h',
+   'state_tracker/st_sampler_view.c',
+   'state_tracker/st_sampler_view.h',
+diff --git a/src/mesa/state_tracker/st_draw.c b/src/mesa/state_tracker/st_draw.c
+index cc779bcbef9..3a0fe80c6d1 100644
+--- a/src/mesa/state_tracker/st_draw.c
++++ b/src/mesa/state_tracker/st_draw.c
+@@ -50,6 +50,7 @@
+ #include "st_cb_bitmap.h"
+ #include "st_debug.h"
+ #include "st_draw.h"
++#include "record.h"
+ #include "st_program.h"
+ #include "st_util.h"
+ 
+@@ -171,6 +172,7 @@ st_draw_gallium_prepared(struct gl_context *ctx,
+    if (!st_prepare_index_bounds(ctx, info, indirect, draws, num_draws))
+       return;
+ 
++   observe_draw(info, drawid_offset, indirect != NULL, draws, num_draws);
+    cso_draw_vbo(st->cso_context, info, drawid_offset, indirect, draws, num_draws);
+ }
+ 
+diff --git a/src/mesa/state_tracker/st_program.c b/src/mesa/state_tracker/st_program.c
+index 80f1691fd6b..b2ef31882d6 100644
+--- a/src/mesa/state_tracker/st_program.c
++++ b/src/mesa/state_tracker/st_program.c
+@@ -62,6 +62,7 @@
+ #include "st_cb_drawpixels.h"
+ #include "st_context.h"
+ #include "st_program.h"
++#include "record.h"
+ #include "st_atifs_to_nir.h"
+ #include "st_nir.h"
+ #include "st_shader_cache.h"
+@@ -560,6 +561,7 @@ st_create_nir_shader(struct st_context *st, struct pipe_shader_state *state)
+       }
+    }
+ 
++   observe_linked(nir);
+    void *shader;
+    switch (stage) {
+    case MESA_SHADER_VERTEX:

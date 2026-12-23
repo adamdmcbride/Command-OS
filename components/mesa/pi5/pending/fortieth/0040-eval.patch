@@ -1,0 +1,140 @@
+--- a/src/gallium/drivers/v3d/patches/patch_program.cpp
++++ b/src/gallium/drivers/v3d/patches/patch_program.cpp
+@@ -8,10 +8,10 @@
+         if(!dev||!tcs||!tes||tcs->info.stage!=MESA_SHADER_TESS_CTRL||
+            tes->info.stage!=MESA_SHADER_TESS_EVAL||tcs->info.tess.tcs_vertices_out!=g.out||
+            tcs->xfb_info||
+-           !g.fits(v[0].buffer_size,v[1].buffer_size))return {};
++           !g.fits(v[0].buffer_size,v[1].buffer_size)){fprintf(stderr,"STAGES %d\n",__LINE__);return {};}
+         if((tcs->info.inputs_read&~g.inputs)||
+            (tes->info.inputs_read&~tcs->info.outputs_written)||
+-           (tes->info.patch_inputs_read&~tcs->info.patch_outputs_written))return {};
++           (tes->info.patch_inputs_read&~tcs->info.patch_outputs_written)){fprintf(stderr,"STAGES %d\n",__LINE__);return {};}
+         const auto &limits=dev->compute_caps;
+         if(limits.max_threads_per_block<64||limits.max_block_size[0]<64||
+            limits.max_grid_size[0]<g.patches||limits.max_grid_size[1]<g.instances||
+@@ -19,7 +19,7 @@
+            dev->shader_caps[MESA_SHADER_VERTEX].max_sampler_views<2||
+            dev->shader_caps[MESA_SHADER_VERTEX].max_texture_samplers<2||
+            !dev->caps.texture_buffer_objects||
+-           !dev->is_format_supported(dev,PIPE_FORMAT_R32G32B32A32_UINT,PIPE_BUFFER,0,0,PIPE_BIND_SAMPLER_VIEW))return {};
++           !dev->is_format_supported(dev,PIPE_FORMAT_R32G32B32A32_UINT,PIPE_BUFFER,0,0,PIPE_BIND_SAMPLER_VIEW)){fprintf(stderr,"STAGES %d\n",__LINE__);return {};}
+         uint64_t count=uint64_t(g.patches)*g.instances;
+         const uint64_t size[]={count*g.in*g.input_stride(),count*g.stride(),count*coord_stride*8,
+                                count*index_stride*4,count*20};
+@@ -28,39 +28,39 @@
+             if(!r||r->target!=PIPE_BUFFER||r->screen!=dev||!(r->bind&PIPE_BIND_SHADER_BUFFER)||
+                (r->bind&PIPE_BIND_SHARED)||v[i].buffer_offset||v[i].buffer_size<size[i]||
+                r->width0<v[i].buffer_size||v[i].buffer_size>dev->caps.max_shader_buffer_size)
+-                return {};
++                {fprintf(stderr,"STAGES %d\n",__LINE__);return {};}
+             if((i==1||i==2)&&(!(r->bind&PIPE_BIND_SAMPLER_VIEW)||
+-               v[i].buffer_size%16||v[i].buffer_size/16>dev->caps.max_texel_buffer_elements))return {};
+-            for(unsigned j=0;j<i;++j)if(r==v[j].buffer)return {};
++               v[i].buffer_size%16||v[i].buffer_size/16>dev->caps.max_texel_buffer_elements)){fprintf(stderr,"STAGES %d\n",__LINE__);return {};}
++            for(unsigned j=0;j<i;++j)if(r==v[j].buffer){fprintf(stderr,"STAGES %d\n",__LINE__);return {};}
+         }
+-        if(!(v[3].buffer->bind&PIPE_BIND_INDEX_BUFFER)||!(v[4].buffer->bind&PIPE_BIND_COMMAND_ARGS_BUFFER))return {};
++        if(!(v[3].buffer->bind&PIPE_BIND_INDEX_BUFFER)||!(v[4].buffer->bind&PIPE_BIND_COMMAND_ARGS_BUFFER)){fprintf(stderr,"STAGES %d\n",__LINE__);return {};}
+         auto result=std::make_unique<Stages>();
+         switch(tes->info.tess._primitive_mode){
+             case TESS_PRIMITIVE_TRIANGLES:result->domain=Domain::Triangle;break;
+             case TESS_PRIMITIVE_QUADS:result->domain=Domain::Quad;break;
+             case TESS_PRIMITIVE_ISOLINES:result->domain=Domain::Isoline;break;
+-            default:return {};
++            default:{fprintf(stderr,"STAGES %d\n",__LINE__);return {};}
+         }
+         switch(tes->info.tess.spacing){
+             case TESS_SPACING_EQUAL:result->spacing=Spacing::Equal;break;
+             case TESS_SPACING_FRACTIONAL_ODD:result->spacing=Spacing::Odd;break;
+             case TESS_SPACING_FRACTIONAL_EVEN:result->spacing=Spacing::Even;break;
+-            default:return {};
++            default:{fprintf(stderr,"STAGES %d\n",__LINE__);return {};}
+         }
+         result->clockwise=!tes->info.tess.ccw;
+         // Complete all three transformations before handing any shader to the driver.
+         result->controls.reset(control::lower(tcs,g,v[0].buffer_size,v[1].buffer_size));
+-        if(!result->controls)return {};
++        if(!result->controls){fprintf(stderr,"STAGES %d\n",__LINE__);return {};}
+         result->vertices.reset(evaluation::lower(tes,g,v[1].buffer_size,v[2].buffer_size));
+         if(!result->vertices||result->vertices->info.num_ssbos!=0||
+            // Fixed-function position is separate from the fragment payload.
+            util_bitcount64(result->vertices->info.outputs_written &
+                            ~dev->caps.ignored_output_varyings[MESA_SHADER_TESS_EVAL])>
+               dev->shader_caps[MESA_SHADER_VERTEX].max_outputs||
+-           result->vertices->info.num_textures>internal_views+PATCH_SAMPLERS)return {};
++           result->vertices->info.num_textures>internal_views+PATCH_SAMPLERS){fprintf(stderr,"STAGES %d\n",__LINE__);return {};}
+         Generator gen(dev->nir_options[MESA_SHADER_COMPUTE],result->spacing,result->clockwise,tes->info.tess.point_mode);
+         result->generate.reset(gen.make(g,result->domain,counted));
+-        if(!result->generate)return {};
++        if(!result->generate){fprintf(stderr,"STAGES %d\n",__LINE__);return {};}
+         return result;
+     }
+ }
+--- a/src/gallium/drivers/v3d/patches/evaluation/evaluation.hpp
++++ b/src/gallium/drivers/v3d/patches/evaluation/evaluation.hpp
+@@ -76,6 +76,8 @@
+ }
+ static nir_shader *lower(nir_shader *tes,const Grid &g,uint64_t patch_bytes,uint64_t xy_bytes){
+     const uint64_t patches=uint64_t(g.patches)*g.instances;
++    fprintf(stderr,"lower slot=%u out=%llx\n",g.id_slot,(unsigned long long)tes->info.outputs_written);
++    nir_print_shader(tes,stderr);
+     if(!g.fits(UINT32_MAX,patch_bytes)||xy_bytes>UINT32_MAX||patches*pitch*8>xy_bytes||
+        tes->info.stage!=MESA_SHADER_TESS_EVAL||
+        tes->info.num_ssbos||!exec_list_is_empty(&tes->variables)||
+@@ -98,15 +100,15 @@
+     nir_lower_tess_coord_z(s,mode==TESS_PRIMITIVE_TRIANGLES);
+     auto impl=nir_shader_get_entrypoint(s);
+     nir_foreach_function_impl(fn,s){
+-        if(fn!=impl)return reject();
++        if(fn!=impl){fprintf(stderr,"EVAL %d\n",__LINE__);return reject();}
+         nir_foreach_block(block,fn) nir_foreach_instr(ins,block){
+             if(ins->type==nir_instr_type_intrinsic){
+-                if(!evaluation::supported(nir_instr_as_intrinsic(ins),g))return reject();
++                if(!evaluation::supported(nir_instr_as_intrinsic(ins),g)){fprintf(stderr,"EVAL %d\n",__LINE__);return reject();}
+             }else if(ins->type==nir_instr_type_tex){
+                 if(!mesh::map_texture(nir_instr_as_tex(ins),mesh::internal_views,PATCH_SAMPLERS))
+-                    return reject();
++                    {fprintf(stderr,"EVAL %d\n",__LINE__);return reject();}
+             }else if(ins->type!=nir_instr_type_load_const&&ins->type!=nir_instr_type_alu&&
+-                      ins->type!=nir_instr_type_phi&&ins->type!=nir_instr_type_jump)return reject();
++                      ins->type!=nir_instr_type_phi&&ins->type!=nir_instr_type_jump){fprintf(stderr,"EVAL %d\n",__LINE__);return reject();}
+         }
+     }
+     s->info.tess={};s->info.vs={};
+@@ -117,7 +119,7 @@
+     auto raw=nir_load_vertex_id(&b);
+     if(g.id_slot){
+         if(patches>16||g.id_slot<VARYING_SLOT_VAR0||g.id_slot>=64||
+-           (tes->info.outputs_written&BITFIELD64_BIT(g.id_slot)))return reject();
++           (tes->info.outputs_written&BITFIELD64_BIT(g.id_slot))){fprintf(stderr,"EVAL %d\n",__LINE__);return reject();}
+         raw=nir_iand_imm(&b,raw,0x1ffff);
+         s->info.next_stage=MESA_SHADER_GEOMETRY;
+     }
+@@ -191,7 +193,7 @@
+             nir_src_rewrite(&op->src[0],clip);
+             continue;
+         }
+-        default:return reject();
++        default:{fprintf(stderr,"EVAL %d\n",__LINE__);return reject();}
+         }
+         if(v)nir_def_rewrite_uses(&op->def,v);
+         nir_instr_remove(ins);
+@@ -201,7 +203,7 @@
+     // Rebuild compact driver locations after removing the patch inputs.
+     nir_opt_dce(s);
+     nir_unlower_io_to_vars(s,false);
+-    if(s->num_inputs || !s->num_outputs || s->info.io_lowered)return reject();
++    if(s->num_inputs || !s->num_outputs || s->info.io_lowered){fprintf(stderr,"EVAL %d\n",__LINE__);return reject();}
+     uint64_t expected=tes->info.outputs_written;
+     if(g.id_slot){
+         // Prefixes are stored in the final full texel of each XY region.
+@@ -221,7 +223,7 @@
+         expected|=BITFIELD64_BIT(g.id_slot);
+     }
+     nir_shader_gather_info(s,impl);
+-    if(s->info.outputs_written!=expected)return reject();
++    if(s->info.outputs_written!=expected){fprintf(stderr,"EVAL %d\n",__LINE__);return reject();}
+     mesh::collect_textures(s);
+     return s;
+ }

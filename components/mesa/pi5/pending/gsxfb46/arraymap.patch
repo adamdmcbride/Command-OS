@@ -1,0 +1,24 @@
+--- a/src/gallium/drivers/v3d/v3d_program.c
++++ b/src/gallium/drivers/v3d/v3d_program.c
+@@ -58,6 +58,21 @@
+                         return var->data.location;
+                 }
+ 
++                /* One driver register per element of a plain 32-bit
++                 * scalar/vector array. Split declarations hit above. */
++                if (!var->data.compact && glsl_type_is_array(var->type) &&
++                    var->data.location >= VARYING_SLOT_VAR0 &&
++                    var->data.location <= VARYING_SLOT_VAR31 &&
++                    driver_location > var->data.driver_location) {
++                        const struct glsl_type *element = glsl_get_array_element(var->type);
++                        unsigned delta = driver_location - var->data.driver_location;
++                        if (glsl_type_is_vector_or_scalar(element) &&
++                            glsl_get_bit_size(element) == 32 &&
++                            delta < glsl_array_size(var->type) &&
++                            delta <= VARYING_SLOT_VAR31 - var->data.location)
++                                return var->data.location + delta;
++                }
++
+                 /* For compact arrays, we have more than one location to
+                  * check.
+                  */

@@ -1,0 +1,125 @@
+--- a/src/gallium/drivers/v3d/meson.build
++++ b/src/gallium/drivers/v3d/meson.build
+@@ -4,6 +4,7 @@
+ files_libv3d = files(
+   'patches/patch_program.cpp',
+   'patches/dispatch.cpp',
++  'soft64.cpp',
+   'cube_nir.cpp',
+   'images.cpp',
+   'geometry.cpp',
+--- a/src/gallium/drivers/v3d/v3d_screen.c
++++ b/src/gallium/drivers/v3d/v3d_screen.c
+@@ -928,6 +928,12 @@
+         v3d_init_compute_caps(screen);
+         v3d_init_screen_caps(screen);
+ 
++        if (screen->devinfo.ver == 71 && screen->devinfo.rev == 10 &&
++            screen->devinfo.compat_rev == 2 && screen->has_csd && screen->has_cache_flush) {
++                extern void v3d_install_soft64(struct pipe_screen *);
++                v3d_install_soft64(pscreen);
++        }
++
+         return pscreen;
+ 
+ fail:
+--- a/src/gallium/include/pipe/p_screen.h
++++ b/src/gallium/include/pipe/p_screen.h
+@@ -897,6 +897,10 @@
+     * is used.
+     */
+    struct pipe_screen* (*get_driver_pipe_screen)(struct pipe_screen *screen);
++
++   /* Optional same-build shader math compiled independently of user GLSL.
++    * Returns a newly owned library or NULL on failure. */
++   struct nir_shader *(*load_fp64_library)(const struct nir_shader_compiler_options *);
+ };
+ 
+ 
+--- a/src/mesa/state_tracker/st_extensions.c
++++ b/src/mesa/state_tracker/st_extensions.c
+@@ -1727,6 +1727,9 @@
+       extensions->ARB_ES3_compatibility = GL_TRUE;
+    }
+ 
++   if (screen->load_fp64_library && api == API_OPENGL_CORE && GLSLVersion >= 330)
++      extensions->ARB_gpu_shader_fp64 = GL_TRUE;
++
+    if (screen->caps.doubles) {
+       extensions->ARB_gpu_shader_fp64 = GL_TRUE;
+       extensions->ARB_vertex_attrib_64bit = GL_TRUE;
+--- a/src/mesa/state_tracker/st_glsl_to_nir.cpp
++++ b/src/mesa/state_tracker/st_glsl_to_nir.cpp
+@@ -601,7 +601,13 @@
+           * build the support code.  The support code depends on higher versions of
+           * desktop GLSL, so it will fail to compile (below) anyway.
+           */
+-         if (_mesa_is_desktop_gl(st->ctx) && st->ctx->Const.GLSLVersion >= 400)
++         if (_mesa_is_desktop_gl(ctx) && ctx->screen->load_fp64_library) {
++            ctx->SoftFP64 = ctx->screen->load_fp64_library(options);
++            if (!ctx->SoftFP64) {
++               linker_error(shader_program, "failed to load double-precision math library");
++               return false;
++            }
++         } else if (_mesa_is_desktop_gl(st->ctx) && st->ctx->Const.GLSLVersion >= 400)
+             st->ctx->SoftFP64 = glsl_float64_funcs_to_nir(st->ctx, options);
+          else
+             _mesa_warning(NULL, "Mesa full software implementation of FP64 requires OpenGL >= 4.0\n");
+--- a/src/broadcom/compiler/nir_to_vir.c
++++ b/src/broadcom/compiler/nir_to_vir.c
+@@ -2401,6 +2401,8 @@
+                 NIR_PASS(progress, s, nir_opt_cse);
+                 /* before peephole_select as it can generate 64 bit bcsels */
+                 NIR_PASS(progress, s, nir_lower_64bit_phis);
++                if (s->options->lower_doubles_options & nir_lower_fp64_full_software)
++                        NIR_PASS(progress, s, nir_lower_int64);
+ 
+                 nir_opt_peephole_select_options peephole_select_options = {
+                         .limit = 0,
+--- /dev/null
++++ b/src/gallium/drivers/v3d/soft64.cpp
+@@ -0,0 +1,44 @@
++// SPDX-License-Identifier: MIT
++// Build-time Mesa helper library. No application-supplied NIR is accepted.
++// The application still compiles and links its own GLSL using the state tracker.
++#include "pipe/p_screen.h"
++#include "compiler/nir/nir.h"
++#include "compiler/nir/nir_serialize.h"
++#include "util/blob.h"
++#include <cstdint>
++extern "C" const unsigned char v3d_math_start[], v3d_math_end[];
++asm(".pushsection .rodata\n.balign 16\n.global v3d_math_start,v3d_math_end\n.hidden v3d_math_start,v3d_math_end\n"
++    "v3d_math_start:\n.incbin \"../mesa-main/src/gallium/drivers/v3d/library.nir\"\n"
++    "v3d_math_end:\n.popsection");
++
++static nir_shader *load_math(const nir_shader_compiler_options *options)
++{
++    const auto bytes = uintptr_t(v3d_math_end) - uintptr_t(v3d_math_start);
++    if (!bytes || bytes > 8388608)
++        return nullptr;
++    blob_reader reader{};
++    blob_reader_init(&reader, v3d_math_start, bytes);
++    auto lib = nir_deserialize(nullptr, options, &reader);
++    if (!lib || reader.overrun || reader.current != reader.end) {
++        ralloc_free(lib);
++        return nullptr;
++    }
++    nir_validate_shader(lib, "V3D double library");
++    return lib;
++}
++
++extern "C" void v3d_install_soft64(pipe_screen *dev)
++{
++    const auto base = dev->nir_options[MESA_SHADER_VERTEX];
++    static const auto extended = [base]{
++        auto ops = *base;
++        ops.lower_doubles_options = static_cast<nir_lower_doubles_options>(
++            nir_lower_fp64_full_software | nir_lower_ddiv | nir_lower_dsub |
++            nir_lower_dceil | nir_lower_dsqrt | nir_lower_drcp | nir_lower_drsq);
++        return ops;
++    }();
++    for (unsigned i = 0; i <= MESA_SHADER_COMPUTE; ++i)
++        if (dev->nir_options[i] == base)
++            dev->nir_options[i] = &extended;
++    dev->load_fp64_library = load_math;
++}

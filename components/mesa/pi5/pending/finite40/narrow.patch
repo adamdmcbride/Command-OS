@@ -1,0 +1,61 @@
+--- a/src/gallium/drivers/v3d/patches/binary32.hpp
++++ b/src/gallium/drivers/v3d/patches/binary32.hpp
+@@ -9,6 +9,16 @@
+ inline uint32_t floor_shift(uint32_t x,unsigned n) {
+     return ((x ^ 0x80000000u) >> n) - (0x80000000u >> n);
+ }
++// Low 32 bits of the product. Host controls check both operands
++// before computing, including values derived from special inputs.
++inline uint32_t product_u24(uint32_t x,uint32_t y) {
++    if ((x|y) >= (1u<<24)) __builtin_trap();
++    return x*y;
++}
++inline uint32_t product_s24(uint32_t x,uint32_t y) {
++    if (x+0x800000u >= (1u<<24) || y+0x800000u >= (1u<<24)) __builtin_trap();
++    return x*y;
++}
+ template<class Ops> struct Normal {
+     using W = typename Ops::Word;
+     Ops op;
+@@ -27,18 +37,20 @@
+         // refinements use only 32-bit products. The host proof checks
+         // every denominator and bounds the truncated remainder below.
+         const W d=b>>c(8);
+-        W recip=((c(98304)-d)*c(61681))>>c(16);
++        W recip=product_u24(c(98304)-d,c(61681))>>c(16);
+         for (unsigned i=0; i<2; ++i)
+-            recip=(recip*(c(65536)-((d*recip)>>c(16))))>>c(15);
++            recip=product_u24(recip,c(65536)-(product_u24(d,recip)>>c(16)))>>c(15);
+         const W n=a<<less;
+-        const W initial=((n>>c(9))*recip)>>c(16);
+-        const W err=(n<<c(14))-initial*b;
++        const W initial=product_u24(n>>c(9),recip)>>c(16);
++        const W err=(n<<c(14))-product_u24(initial,b);
+         // Floor the signed residual directly. The discarded fraction is
+         // strictly below one in magnitude even for a negative residual.
+         // The signed product stays within +/- 736 million.
+-        const W delta=floor_shift(floor_shift(err,12)*recip,18);
++        const W delta=floor_shift(product_s24(floor_shift(err,12),recip),18);
+         W q=(initial<<c(9))+delta;
+-        const W residual=(n<<c(23))-q*b;
++        // n < 2b and b < 2^24, so n*2^23/b < 2^24 - 1/2.
++        // The provisional q is less than half a unit above that value.
++        const W residual=(n<<c(23))-product_u24(q,b);
+         // Before flooring, the correction error is strictly below 1/2.
+         // Its floor can only be nearest or one below. A tie is impossible
+         // since b has fewer than 24 factors of two. Increment for
+--- a/src/gallium/drivers/v3d/patches/binary32_nir.hpp
++++ b/src/gallium/drivers/v3d/patches/binary32_nir.hpp
+@@ -4,6 +4,12 @@
+ #include "fused_nir.hpp"
+ 
+ namespace shader5 {
++inline WordIR product_u24(WordIR x, WordIR y) {
++    return {x.b,nir_umul24(x.b,x.v,y.v)};
++}
++inline WordIR product_s24(WordIR x, WordIR y) {
++    return {x.b,nir_imul24(x.b,x.v,y.v)};
++}
+ // Found by argument-dependent lookup for shader words only.
+ inline WordIR floor_shift(WordIR x,unsigned n) {
+     return {x.b,nir_ishr_imm(x.b,x.v,n)};

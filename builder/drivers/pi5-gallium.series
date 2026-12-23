@@ -1,0 +1,12 @@
+pick 6672f80b028f03a27742fde58cd46e2c544457e5ce4002f265a6407272dfa468 components/mesa/pi5/perf/bundle/standards-1219/focus/defaults/relay/wait.patch
+pick b0c4e1c457dc3dbaf558fdc849e828e16250875d83912dad0868ef76de4a4a7a components/mesa/pi5/perf/bundle/standards-1219/focus/defaults/relay/flush.patch
+pick 17b0980dd1b5c1e32d213f98a80b8758c85f51f018c74e3b6ba5807e05c6dc48 components/mesa/pi5/perf/bundle/standards-1219/focus/defaults/synchronization/gl/failure.patch
+pick 415eeb24c51b5cab946efba3856f87017125cc385624c939f2284118c5abaed3 components/mesa/pi5/perf/bundle/standards-1219/focus/defaults/coverage/gl/bits.patch
+pick a6c55868e014fa0e0862470811ee659679ea51c8b96ac69044bacf79e50587a6 components/mesa/pi5/perf/bundle/standards-1219/focus/defaults/coverage/es/samples.patch
+pick 2f49c12838199181288822640011ba44d4cc4f34b060868308c38c1a16dd4ccf components/mesa/pi5/perf/bundle/standards-1219/focus/defaults/wide-interface/gl/wide.patch
+pick f9eceea78411c36010020789bde8149b88dcbdd70ae3b036ed1c710d780485fa components/mesa/pi5/perf/bundle/standards-1219/focus/defaults/wayland-retry/retry.patch
+pick 40cbbcb5f50c5a86266e4b130eaec5f257bac11499649c77ef3b978134c69749 components/mesa/pi5/perf/bundle/standards-1219/focus/defaults/features-1221/egl/luminance.patch
+pick 665d59dddd58b5f4999a7e41a9c65d2e5646c1f41d89a1c70aa475a596dbd1bc components/mesa/pi5/perf/bundle/standards-1219/focus/defaults/features-1221/es/draw-feedback.patch
+pick b26b5d87fbe3cf9d9be9472393394c82097c73015c8c641c1c83cde2fa9f38b4 components/mesa/pi5/perf/bundle/standards-1219/focus/defaults/features-1221/es/geometry/replay.patch
+pick 03e30d0d969b91354826396656580ddf722d80274785b95cb4b66c5572d4fcb9 components/mesa/pi5/pending/gsxfb46/active.patch
+pick 04b0686fc036d1cc9a3f7b26f3639b063eb3cd8521f2db017fb817ea7bbf2a6f components/mesa/pi5/perf/bundle/standards-1219/focus/defaults/features-1221/es/softfix/retained.patch

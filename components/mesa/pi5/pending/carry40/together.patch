@@ -1,0 +1,43 @@
+--- a/src/gallium/drivers/v3d/patches/binary32_nir.hpp
++++ b/src/gallium/drivers/v3d/patches/binary32_nir.hpp
+@@ -509,7 +509,7 @@
+ }
+ // Factor 5*2^s using 4096 = 819*5 + 1. For s>=6 the
+ // unsigned shifted input has high part <=16384, low part <=4095.
+-// Thus t=high+low <=20479 and floor(52429*t/2^18)=floor(t/5).
++// Thus t=high+biased_low <=20483 and floor(52429*t/2^18)=floor(t/5).
+ // All three unsigned low-24 multiplies have exact 32-bit results.
+ inline bool grid(nir_builder *b,nir_alu_instr *a,void *)
+ {
+@@ -532,20 +532,20 @@
+         auto *x=nir_channel(b,a->src[0].src.ssa,a->src[0].swizzle[i]);
+         auto *mag=x;
+         auto *hi=nir_ushr_imm(b,mag,s+12);
+-        auto *lo=nir_iand_imm(b,nir_ushr_imm(b,mag,s),4095);
+-        auto *t=nir_iadd(b,hi,lo);
+-        auto *small=nir_ushr_imm(b,nir_umul24(b,t,nir_imm_int(b,52429)),18);
+-        auto *q=nir_iadd(b,small,nir_umul24(b,hi,nir_imm_int(b,819)));
+-        auto *r=nir_isub(b,x,nir_umul24(b,q,nir_imm_int(b,d)));
++        // x = d*q+r. For negative inputs bias x by d-1-R
++        // before division then subtract C, where 2^32 = d*C+R.
++        auto *base=nir_umul24(b,hi,nir_imm_int(b,819));
++        auto *low=nir_iadd(b,nir_iand_imm(b,x,(4096u<<s)-1),nir_ishl_imm(b,hi,s));
+         if(a->op==nir_op_idiv) {
+-            // Negative x represents unsigned x minus 2^32. Truncate
+-            // toward zero by adding one only if r exceeds 2^32 mod d.
+             constexpr uint64_t wrap=uint64_t(1)<<32;
+-            auto *borrow=nir_ushr_imm(b,nir_isub(b,nir_imm_int(b,wrap%d),r),31);
+-            auto *correction=nir_isub(b,borrow,nir_imm_int(b,wrap/d));
+-            auto *delta=nir_iand(b,correction,nir_ishr_imm(b,x,31));
+-            q=nir_iadd(b,q,delta);
++            auto *sign=nir_ishr_imm(b,x,31);
++            low=nir_iadd(b,low,nir_iand_imm(b,sign,d-1-wrap%d));
++            base=nir_isub(b,base,nir_iand_imm(b,sign,wrap/d));
+         }
++        auto *t=nir_ushr_imm(b,low,s);
++        auto *small=nir_ushr_imm(b,nir_umul24(b,t,nir_imm_int(b,52429)),18);
++        auto *q=nir_iadd(b,small,base);
++        auto *r=nir_isub(b,x,nir_umul24(b,q,nir_imm_int(b,d)));
+         v[i]=a->op==nir_op_umod?r:q;
+     }
+     nir_def_rewrite_uses(&a->def,nir_vec(b,v,n));

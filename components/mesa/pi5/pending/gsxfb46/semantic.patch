@@ -1,0 +1,11 @@
+--- a/src/gallium/drivers/v3d/v3d_program.c
++++ b/src/gallium/drivers/v3d/v3d_program.c
+@@ -65,6 +65,8 @@
+                         assert(glsl_type_is_array(var->type));
+                         for (int i = 0; i < DIV_ROUND_UP(glsl_array_size(var->type), 4); i++) {
+                                 if ((var->data.driver_location + i) == driver_location) {
++                                        if (var->data.location == VARYING_SLOT_CLIP_DIST0 && i == 1)
++                                                return VARYING_SLOT_CLIP_DIST1;
+                                         return var->data.location;
+                                 }
+                         }

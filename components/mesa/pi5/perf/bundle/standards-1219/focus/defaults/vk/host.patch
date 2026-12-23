@@ -1,0 +1,160 @@
+diff --git a/src/broadcom/vulkan/v3dv_device.c b/src/broadcom/vulkan/v3dv_device.c
+index de69bd3..68de83c 100644
+--- a/src/broadcom/vulkan/v3dv_device.c
++++ b/src/broadcom/vulkan/v3dv_device.c
+@@ -1645,7 +1645,7 @@ get_device_properties(const struct v3dv_physical_device *device,
+       .maxMemoryAllocationSize = MAX_MEMORY_ALLOCATION_SIZE,
+ 
+       /* VK_EXT_external_memory_host */
+-      .minImportedHostPointerAlignment = 4096,
++      .minImportedHostPointerAlignment = v3dv_host_alignment(sysconf(_SC_PAGESIZE)),
+ 
+       /* Vulkan 1.2 properties */
+       .driverID = VK_DRIVER_ID_MESA_V3DV,
+@@ -3834,9 +3834,12 @@ v3dv_buffer_init(struct v3dv_device *device,
+    buffer->size = pCreateInfo->size;
+    buffer->usage = vk_buffer_usage_flags(pCreateInfo);
+    buffer->alignment = alignment;
+-   buffer->not_external =
+-      !vk_find_struct_const(pCreateInfo->pNext,
+-                            EXTERNAL_MEMORY_BUFFER_CREATE_INFO);
++   const VkExternalMemoryBufferCreateInfo *external =
++      vk_find_struct_const(pCreateInfo->pNext, EXTERNAL_MEMORY_BUFFER_CREATE_INFO);
++   buffer->not_external = !external || !external->handleTypes;
++   buffer->host_allocation = external && device &&
++      v3dv_host_buffer_match(device->pdevice->has_userptr, buffer->usage,
++                             external->handleTypes);
+ }
+ 
+ static void
+@@ -3863,8 +3866,15 @@ get_buffer_memory_requirements(const struct v3dv_device *device,
+       .alignment = buffer->alignment,
+       .size = align64(buffer->size + V3D_TFU_READAHEAD_SIZE, buffer->alignment),
+    };
+-   pMemoryRequirements->memoryRequirements.memoryTypeBits |=
+-      v3dv_video_buffer_memory_types(device, buffer);
++   /* The host pointer properties query returns only the cached GPU type.
++    * Keep the TFU padding and alignment even for imported pages.
++    */
++   if (buffer->host_allocation)
++      pMemoryRequirements->memoryRequirements.memoryTypeBits =
++         BITFIELD_BIT(V3DV_MEMORY_TYPE_GPU_CACHED);
++   else
++      pMemoryRequirements->memoryRequirements.memoryTypeBits |=
++         v3dv_video_buffer_memory_types(device, buffer);
+ 
+    vk_foreach_struct(sType, ext, pMemoryRequirements->pNext) {
+       switch (sType) {
+diff --git a/src/broadcom/vulkan/v3dv_formats.c b/src/broadcom/vulkan/v3dv_formats.c
+index f6e1ea2..14114c2 100644
+--- a/src/broadcom/vulkan/v3dv_formats.c
++++ b/src/broadcom/vulkan/v3dv_formats.c
+@@ -22,6 +22,7 @@
+  */
+ 
+ #include "v3dv_device.h"
++#include "v3dv_userptr.h"
+ #include "v3dv_image.h"
+ #include "v3dv_entrypoints.h"
+ #include "v3dv_version_dispatch.h"
+@@ -989,9 +990,12 @@ v3dv_GetPhysicalDeviceExternalBufferProperties(
+       return;
+    case VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT: {
+       V3DV_FROM_HANDLE(v3dv_physical_device, pdevice, physicalDevice);
++      const VkBufferUsageFlags2CreateInfoKHR *flags =
++         vk_find_struct_const(pExternalBufferInfo->pNext, BUFFER_USAGE_FLAGS_2_CREATE_INFO_KHR);
++      const VkBufferUsageFlags2KHR usage = flags ? flags->usage : pExternalBufferInfo->usage;
+       pExternalBufferProperties->externalMemoryProperties =
+          (VkExternalMemoryProperties) {
+-            .externalMemoryFeatures = pdevice->has_userptr ?
++            .externalMemoryFeatures = v3dv_host_buffer_supported(pdevice->has_userptr, usage) ?
+                VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT : 0,
+             .compatibleHandleTypes = pExternalBufferInfo->handleType,
+          };
+diff --git a/src/broadcom/vulkan/v3dv_image.h b/src/broadcom/vulkan/v3dv_image.h
+index c44dea9..a74d66d 100644
+--- a/src/broadcom/vulkan/v3dv_image.h
++++ b/src/broadcom/vulkan/v3dv_image.h
+@@ -290,6 +290,7 @@ struct v3dv_buffer {
+     * allows (v3dv_video_buffer_host_memory_ok).
+     */
+    bool not_external;
++   bool host_allocation;
+ 
+    struct v3dv_device_memory *mem;
+    VkDeviceSize mem_offset;
+diff --git a/src/broadcom/vulkan/v3dv_userptr.cpp b/src/broadcom/vulkan/v3dv_userptr.cpp
+index 287c41d..1a9b899 100644
+--- a/src/broadcom/vulkan/v3dv_userptr.cpp
++++ b/src/broadcom/vulkan/v3dv_userptr.cpp
+@@ -27,7 +27,8 @@ extern "C" bool
+ v3dv_userptr_probe(const struct v3dv_physical_device *pdevice,
+                    const VkPhysicalDeviceMemoryProperties *mem)
+ {
+-   if (pdevice->is_shim || !util_has_cache_ops())
++   if (pdevice->is_shim || !util_has_cache_ops() ||
++       !v3dv_host_alignment(sysconf(_SC_PAGESIZE)))
+       return false;
+    if (mem->memoryTypeCount <= V3DV_MEMORY_TYPE_GPU_CACHED ||
+        !(mem->memoryTypes[V3DV_MEMORY_TYPE_GPU_CACHED].propertyFlags &
+@@ -47,11 +48,11 @@ v3dv_userptr_import(struct v3dv_device *device,
+                     const VkImportMemoryHostPointerInfoEXT *info,
+                     VkDeviceSize size)
+ {
+-   const uintptr_t page = (uintptr_t)sysconf(_SC_PAGESIZE);
++   const uintptr_t page = v3dv_host_alignment(sysconf(_SC_PAGESIZE));
+    const uintptr_t ptr = (uintptr_t)info->pHostPointer;
+    if (info->handleType != VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT ||
+        memory_type_index != V3DV_MEMORY_TYPE_GPU_CACHED ||
+-       !ptr || (ptr & (page - 1)) || !size || (size & (page - 1)) ||
++       !page || !ptr || (ptr & (page - 1)) || !size || (size & (page - 1)) ||
+        size > UINT32_MAX - page + 1)
+       return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+ 
+@@ -102,9 +103,9 @@ v3dv_GetMemoryHostPointerPropertiesEXT(VkDevice _device,
+                                        VkMemoryHostPointerPropertiesEXT *pProps)
+ {
+    VK_FROM_HANDLE(vk_device, device, _device);
+-   const uintptr_t page = (uintptr_t)sysconf(_SC_PAGESIZE);
++   const uintptr_t page = v3dv_host_alignment(sysconf(_SC_PAGESIZE));
+    if (handleType != VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT ||
+-       ((uintptr_t)pHostPointer & (page - 1)))
++       !page || !pHostPointer || ((uintptr_t)pHostPointer & (page - 1)))
+       return vk_error(device, VK_ERROR_INVALID_EXTERNAL_HANDLE);
+    pProps->memoryTypeBits = 1u << V3DV_MEMORY_TYPE_GPU_CACHED;
+    return VK_SUCCESS;
+diff --git a/src/broadcom/vulkan/v3dv_userptr.h b/src/broadcom/vulkan/v3dv_userptr.h
+index 9165bb2..4360a8d 100644
+--- a/src/broadcom/vulkan/v3dv_userptr.h
++++ b/src/broadcom/vulkan/v3dv_userptr.h
+@@ -50,6 +50,30 @@ struct drm_v3d_userptr {
+ #define DRM_IOCTL_V3D_USERPTR \
+    DRM_IOWR(DRM_COMMAND_BASE + DRM_V3D_USERPTR, struct drm_v3d_userptr)
+ 
++/* Use the kernel page granularity for the property and both input paths. */
++static inline VkDeviceSize
++v3dv_host_alignment(long page)
++{
++   return page > 0 && !(page & (page - 1)) ? (VkDeviceSize)page : 0;
++}
++
++/* The kernel's CPU job reads indirect parameters through a cached alias.
++ * Keep that usage on write-combined memory, including mixed usage.
++ */
++static inline bool
++v3dv_host_buffer_supported(bool userptr, VkBufferUsageFlags2KHR usage)
++{
++   return userptr && !(usage & VK_BUFFER_USAGE_2_INDIRECT_BUFFER_BIT_KHR);
++}
++
++static inline bool
++v3dv_host_buffer_match(bool userptr, VkBufferUsageFlags2KHR usage,
++                       VkExternalMemoryHandleTypeFlags handles)
++{
++   return handles == VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT &&
++          v3dv_host_buffer_supported(userptr, usage);
++}
++
+ struct v3dv_physical_device;
+ struct v3dv_device;
+ struct v3dv_device_memory;

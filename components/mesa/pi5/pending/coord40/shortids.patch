@@ -1,0 +1,235 @@
+--- a/src/gallium/drivers/v3d/patches/binary32_nir.hpp
++++ b/src/gallium/drivers/v3d/patches/binary32_nir.hpp
+@@ -583,7 +583,36 @@
+ // unsigned shifted input has high part <=16384, low part <=4095.
+ // Thus t=high+low <=20479 and floor(52429*t/2^18)=floor(t/5).
+ // All three unsigned low-24 multiplies have exact 32-bit results.
+-inline bool grid(nir_builder *b,nir_alu_instr *a,void *)
++constexpr bool short_draw(bool indexed,bool indirect,bool other_stages,
++                          bool point,unsigned start,unsigned count) {
++    return point && !indexed && !indirect && !other_stages && count &&
++           start<=65535u && count<=65536u-start;
++}
++constexpr bool short_divisor(uint32_t d) {
++    return d && d<=65535u && (d&63u)==0 && d%5==0 &&
++           ((d/5)&((d/5)-1))==0;
++}
++
++inline bool direct_id(const nir_alu_instr *a) {
++    if(a->def.bit_size!=32 || a->def.num_components!=1 ||
++       (a->op!=nir_op_idiv && a->op!=nir_op_udiv && a->op!=nir_op_umod) ||
++       !nir_src_is_const(a->src[1].src))return false;
++    auto &arg=a->src[0];
++    auto *x=arg.src.ssa;
++    if(x->bit_size!=32 || x->num_components!=1 || arg.swizzle[0])return false;
++    auto *ins=nir_def_instr(x);
++    return ins->type==nir_instr_type_intrinsic &&
++           nir_instr_as_intrinsic(ins)->intrinsic==nir_intrinsic_load_vertex_id &&
++           short_divisor(nir_src_as_const_value(a->src[1].src)[a->src[1].swizzle[0]].u32);
++}
++inline bool grid_candidate(nir_shader *s) {
++    if(s->info.stage!=MESA_SHADER_VERTEX ||
++       !BITSET_TEST(s->info.system_values_read,SYSTEM_VALUE_VERTEX_ID))return false;
++    nir_foreach_function_impl(impl,s) nir_foreach_block(block,impl) nir_foreach_instr(ins,block)
++        if(ins->type==nir_instr_type_alu && direct_id(nir_instr_as_alu(ins)))return true;
++    return false;
++}
++inline bool grid(nir_builder *b,nir_alu_instr *a,void *bounded)
+ {
+     if (b->shader->info.stage!=MESA_SHADER_VERTEX || a->def.bit_size!=32 ||
+         (a->op!=nir_op_idiv && a->op!=nir_op_umod && a->op!=nir_op_udiv) ||
+@@ -603,6 +632,15 @@
+     for (unsigned i=0;i<n;++i) {
+         unsigned s=shifts[i],d=5u<<s;
+         auto *x=nir_channel(b,a->src[0].src.ssa,a->src[0].swizzle[i]);
++        if (bounded && direct_id(a)) {
++            // Only for direct draws whose last vertex is <=65535.
++            // 52429 = (2^18+1)/5. The product fits 32 bits.
++            // Adding x/2^18 before division by d cannot change floor.
++            auto *mul=nir_umul24(b,x,nir_imm_int(b,52429));
++            auto *q=nir_ushr_imm(b,mul,18+s);
++            v[i]=a->op==nir_op_umod?nir_isub(b,x,nir_umul24(b,q,nir_imm_int(b,d))):q;
++            continue;
++        }
+         auto *mag=x;
+         auto *hi=nir_ushr_imm(b,mag,s+12);
+         auto *lo=nir_iand_imm(b,nir_ushr_imm(b,mag,s),4095);
+@@ -625,13 +663,14 @@
+     nir_instr_remove(&a->instr);
+     return true;
+ }
+-inline void lower(nir_shader *s,bool allow_bytes=false)
++inline void lower(nir_shader *s,bool use_variant=false)
+ {
+     if (s->options->lower_fdiv || s->options->lower_fsqrt ||
+         !(s->options->float_mul_add32 & nir_float_muladd_support_has_ffma))
+         return;
+-    nir_shader_alu_pass(s,grid,nir_metadata_control_flow,nullptr);
+-    Stats stats{};stats.allow_bytes=allow_bytes;
++    const bool vertex=s->info.stage==MESA_SHADER_VERTEX;
++    nir_shader_alu_pass(s,grid,nir_metadata_control_flow,vertex && use_variant ? s : nullptr);
++    Stats stats{};stats.allow_bytes=use_variant && s->info.stage==MESA_SHADER_FRAGMENT;
+     if (nir_shader_alu_pass(s, quantize, nir_metadata_control_flow, &stats))
+         nir_validate_shader(s,"V3D bounded integer rounding");
+     if (nir_shader_alu_pass(s, pair_root, nir_metadata_control_flow, nullptr))
+--- a/src/gallium/drivers/v3d/patches/dispatch.cpp
++++ b/src/gallium/drivers/v3d/patches/dispatch.cpp
+@@ -53,13 +53,17 @@
+ }
+ 
+ 
+-extern "C" bool command_byte_candidate(nir_shader *s) {
+-    return binary32::may_use_byte_weights(s);
++extern "C" bool command_short_draw(bool indexed,bool indirect,bool other,bool points,
++                                   unsigned start,unsigned count) {
++    return binary32::short_draw(indexed,indirect,other,points,start,count);
+ }
+-extern "C" bool command_prepare_variant(nir_shader *s,unsigned limit,bool bytes) {
++extern "C" bool command_variant_candidate(nir_shader *s) {
++    return binary32::grid_candidate(s) || binary32::may_use_byte_weights(s);
++}
++extern "C" bool command_prepare_variant(nir_shader *s,unsigned limit,bool use_variant) {
+     lower_graphics_votes(s);
+     if (!vertex64::split(s)) return false;
+-    binary32::lower(s,bytes);
++    binary32::lower(s,use_variant);
+     shader5::lower_fma(s);
+     if (!mesh::indexed::lower(s,limit)) return false;
+     // Front-end division must survive through the arithmetic pass.
+--- a/src/gallium/drivers/v3d/v3d_context.h
++++ b/src/gallium/drivers/v3d/v3d_context.h
+@@ -253,8 +253,8 @@
+ 
+         uint64_t command_image_mask;
+         uint32_t command_geometry_stride;
+-        struct nir_shader *byte_nir;
+-        unsigned char byte_digest[BLAKE3_KEY_LEN];
++        struct nir_shader *bounded_nir;
++        unsigned char bounded_digest[BLAKE3_KEY_LEN];
+         struct nir_shader *patch_gs;
+         const struct pipe_stream_output_info *linked_capture;
+         /* For caching */
+@@ -619,6 +619,7 @@
+          */
+         const struct v3d_clear_region *clear_region;
+         bool clear_region_drawn;
++        bool small_vertex_ids;
+         /* Distinguish a submitted piece from a recorded one even if the
+          * job was retired inside draw_vbo. Context-local, never reset. */
+         uint64_t cl_failures;
+--- a/src/gallium/drivers/v3d/v3d_program.c
++++ b/src/gallium/drivers/v3d/v3d_program.c
+@@ -331,17 +331,17 @@
+                                    nir_metadata_control_flow, NULL);
+ }
+ 
+-extern bool command_byte_candidate(nir_shader *);
++extern bool command_variant_candidate(nir_shader *);
+ extern bool command_prepare_variant(nir_shader *, unsigned, bool);
+ 
+ static struct v3d_uncompiled_shader *
+ command_uncompiled(struct pipe_context *pctx,
+-                   enum pipe_shader_ir type, void *ir, bool bytes)
++                   enum pipe_shader_ir type, void *ir, bool use_variant)
+ {
+         struct v3d_context *v3d = v3d_context(pctx);
+         struct v3d_uncompiled_shader *so = CALLOC_STRUCT(v3d_uncompiled_shader);
+         if (!so) {
+-                if (bytes)
++                if (use_variant)
+                         ralloc_free(ir);
+                 return NULL;
+         }
+@@ -384,7 +384,7 @@
+         }
+ 
+         /* Lower FMA and resolve sampler arrays before specialization and hashing. */
+-        if (!command_prepare_variant(s, V3D_MAX_TEXTURE_SAMPLERS, bytes)) {
++        if (!command_prepare_variant(s, V3D_MAX_TEXTURE_SAMPLERS, use_variant)) {
+                 ralloc_free(s);
+                 free(so);
+                 return NULL;
+@@ -453,7 +453,7 @@
+                 nir_log_shaderi(s);
+         }
+ 
+-        if (!bytes && V3D_DBG(PRECOMPILE))
++        if (!use_variant && V3D_DBG(PRECOMPILE))
+                 v3d_shader_precompile(v3d, so);
+ 
+         return so;
+@@ -466,7 +466,7 @@
+         nir_shader *copy = NULL;
+         if (type == PIPE_SHADER_IR_NIR &&
+             v3d_context(pctx)->screen->devinfo.ver == 71 &&
+-            command_byte_candidate(ir))
++            command_variant_candidate(ir))
+                 copy = nir_shader_clone(NULL, ir);
+ 
+         struct v3d_uncompiled_shader *so = command_uncompiled(pctx, type, ir, false);
+@@ -480,9 +480,9 @@
+                 unsigned char pair[2 * BLAKE3_KEY_LEN];
+                 memcpy(pair, so->blake3, BLAKE3_KEY_LEN);
+                 memcpy(pair + BLAKE3_KEY_LEN, alt->blake3, BLAKE3_KEY_LEN);
+-                _mesa_blake3_compute(pair, sizeof(pair), so->byte_digest);
++                _mesa_blake3_compute(pair, sizeof(pair), so->bounded_digest);
+                 ralloc_steal(so->base.ir.nir, alt->base.ir.nir);
+-                so->byte_nir = alt->base.ir.nir;
++                so->bounded_nir = alt->base.ir.nir;
+                 free(alt);
+         }
+         return so;
+@@ -589,6 +589,12 @@
+         struct v3d_cache_key cache_key;
+         cache_key.key = key;
+         memcpy(cache_key.blake3, uncompiled->blake3, sizeof(cache_key.blake3));
++        if (s->info.stage == MESA_SHADER_VERTEX && v3d->small_vertex_ids &&
++            uncompiled == v3d->prog.bind_vs && uncompiled->bounded_nir) {
++                s = uncompiled->bounded_nir;
++                memcpy(cache_key.blake3, uncompiled->bounded_digest,
++                       sizeof(cache_key.blake3));
++        }
+         enum v3d_point_mode point = POINT_NORMAL;
+         uint32_t extent = 0;
+         if (s->info.stage == MESA_SHADER_COMPUTE || s->info.stage == MESA_SHADER_FRAGMENT) {
+@@ -597,11 +603,11 @@
+                                               textures->textures[0] : NULL;
+                 if (p) {
+                         unsigned mode = v3d_sampler_view(p)->point_mode;
+-                        if (uncompiled->byte_nir && mode == POINT_NORMAL &&
++                        if (uncompiled->bounded_nir && mode == POINT_NORMAL &&
+                             p->target == PIPE_TEXTURE_2D &&
+                             p->format == PIPE_FORMAT_R8G8B8A8_UINT) {
+-                                s = uncompiled->byte_nir;
+-                                memcpy(cache_key.blake3, uncompiled->byte_digest,
++                                s = uncompiled->bounded_nir;
++                                memcpy(cache_key.blake3, uncompiled->bounded_digest,
+                                        sizeof(cache_key.blake3));
+                         }
+                         if (mode != POINT_NORMAL && mode != POINT_DENY) {
+--- a/src/gallium/drivers/v3d/v3dx_draw.c
++++ b/src/gallium/drivers/v3d/v3dx_draw.c
+@@ -1407,7 +1407,23 @@
+         if (instance_slot != v3d->command_instance_slot) {
+                 v3d->command_instance_slot = instance_slot;
+                 v3d->dirty |= V3D_DIRTY_GEOMTEX | V3D_DIRTY_VERTTEX;
++        }
++#if V3D_VERSION == 71
++        /* Both the binning and render keys depend on the proven ID range.
++         * An unchanged shader binding need not mean an unchanged draw range. */
++        extern bool command_short_draw(bool, bool, bool, bool, unsigned, unsigned);
++        const bool small = v3d->prog.bind_vs && v3d->prog.bind_vs->bounded_nir &&
++                !indirect && num_draws == 1 &&
++                command_short_draw(info->index_size != 0, indirect != NULL,
++                                   v3d->prog.bind_gs || v3d->patches.control ||
++                                   v3d->patches.evaluation || v3d->streamout.num_targets,
++                                   info->mode == MESA_PRIM_POINTS,
++                                   draws[0].start, draws[0].count);
++        if (v3d->small_vertex_ids != small) {
++                v3d->small_vertex_ids = small;
++                v3d->dirty |= V3D_DIRTY_UNCOMPILED_VS;
+         }
++#endif
+         v3d_update_compiled_shaders(v3d, info->mode);
+         if (!v3d_check_compiled_shaders(v3d))
+                 return;

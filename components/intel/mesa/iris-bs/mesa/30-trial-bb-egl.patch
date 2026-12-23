@@ -1,0 +1,293 @@
+--- a/src/egl/drivers/dri2/egl_dri2.c
++++ b/src/egl/drivers/dri2/egl_dri2.c
+@@ -77,6 +77,7 @@
+ #include "util/u_math.h"
+ #include "util/u_vector.h"
+ #include "egl_dri2.h"
++#include "command_reusable.h"
+ #include "egldefines.h"
+ #include "dispatch.h"
+ 
+@@ -2802,6 +2803,7 @@
+       switch (dri2_sync->base.Type) {
+       case EGL_SYNC_REUSABLE_KHR:
+          cnd_destroy(&dri2_sync->cond);
++         mtx_destroy(&dri2_sync->mutex);
+          break;
+       case EGL_SYNC_NATIVE_FENCE_ANDROID:
+          if (dri2_sync->base.SyncFd != EGL_NO_NATIVE_FENCE_FD_ANDROID)
+@@ -2826,8 +2828,6 @@
+    struct dri2_egl_display *dri2_dpy = dri2_egl_display_lock(disp);
+    struct dri2_egl_context *dri2_ctx = dri2_egl_context(ctx);
+    struct dri2_egl_sync *dri2_sync;
+-   EGLint ret;
+-   pthread_condattr_t attr;
+ 
+    dri2_sync = calloc(1, sizeof(struct dri2_egl_sync));
+    if (!dri2_sync) {
+@@ -2867,31 +2867,10 @@
+       break;
+ 
+    case EGL_SYNC_REUSABLE_KHR:
+-      /* initialize attr */
+-      ret = pthread_condattr_init(&attr);
+-
+-      if (ret) {
+-         _eglError(EGL_BAD_ACCESS, "eglCreateSyncKHR");
+-         goto fail;
+-      }
+-
+-#if !defined(__APPLE__) && !defined(__MACOSX)
+-      /* change clock attribute to CLOCK_MONOTONIC */
+-      ret = pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
+-
+-      if (ret) {
+-         _eglError(EGL_BAD_ACCESS, "eglCreateSyncKHR");
+-         goto fail;
+-      }
+-#endif
+-
+-      ret = pthread_cond_init(&dri2_sync->cond, &attr);
+-
+-      if (ret) {
++      if (command_reusable_init(&dri2_sync->mutex, &dri2_sync->cond)) {
+          _eglError(EGL_BAD_ACCESS, "eglCreateSyncKHR");
+          goto fail;
+       }
+-
+       /* initial status of reusable sync must be "unsignaled" */
+       dri2_sync->base.SyncStatus = EGL_UNSIGNALED_KHR;
+       break;
+@@ -2929,11 +2908,10 @@
+     * then unlock all threads possibly blocked by the reusable sync before
+     * destroying it.
+     */
+-   if (dri2_sync->base.Type == EGL_SYNC_REUSABLE_KHR &&
+-       dri2_sync->base.SyncStatus == EGL_UNSIGNALED_KHR) {
+-      dri2_sync->base.SyncStatus = EGL_SIGNALED_KHR;
+-      /* unblock all threads currently blocked by sync */
+-      err = cnd_broadcast(&dri2_sync->cond);
++   if (dri2_sync->base.Type == EGL_SYNC_REUSABLE_KHR) {
++      err = command_reusable_set(&dri2_sync->mutex, &dri2_sync->cond,
++                                 &dri2_sync->signal_epoch, &dri2_sync->base.SyncStatus,
++                                 EGL_SIGNALED_KHR);
+ 
+       if (err) {
+          _eglError(EGL_BAD_ACCESS, "eglDestroySyncKHR");
+@@ -3022,55 +3000,14 @@
+       break;
+ 
+    case EGL_SYNC_REUSABLE_KHR:
+-      if (dri2_ctx && dri2_sync->base.SyncStatus == EGL_UNSIGNALED_KHR &&
+-          (flags & EGL_SYNC_FLUSH_COMMANDS_BIT_KHR)) {
+-         /* flush context if EGL_SYNC_FLUSH_COMMANDS_BIT_KHR is set */
++      if (dri2_ctx && (flags & EGL_SYNC_FLUSH_COMMANDS_BIT_KHR) &&
++          __atomic_load_n(&dri2_sync->base.SyncStatus, __ATOMIC_ACQUIRE) == EGL_UNSIGNALED_KHR)
+          dri2_gl_flush();
+-      }
+-
+-      /* if timeout is EGL_FOREVER_KHR, it should wait without any timeout.*/
+-      if (timeout == EGL_FOREVER_KHR) {
+-         mtx_lock(&dri2_sync->mutex);
+-         cnd_wait(&dri2_sync->cond, &dri2_sync->mutex);
+-         mtx_unlock(&dri2_sync->mutex);
+-      } else {
+-         /* if reusable sync has not been yet signaled */
+-         if (dri2_sync->base.SyncStatus != EGL_SIGNALED_KHR) {
+-            /* timespecs for cnd_timedwait */
+-            struct timespec current;
+-            struct timespec expire;
+-
+-            /* We override the clock to monotonic when creating the condition
+-             * variable. */
+-            clock_gettime(CLOCK_MONOTONIC, &current);
+-
+-            /* calculating when to expire */
+-            expire.tv_nsec = timeout % 1000000000L;
+-            expire.tv_sec = timeout / 1000000000L;
+-
+-            expire.tv_nsec += current.tv_nsec;
+-            expire.tv_sec += current.tv_sec;
+-
+-            /* expire.nsec now is a number between 0 and 1999999998 */
+-            if (expire.tv_nsec > 999999999L) {
+-               expire.tv_sec++;
+-               expire.tv_nsec -= 1000000000L;
+-            }
+-
+-            mtx_lock(&dri2_sync->mutex);
+-            ret = cnd_timedwait(&dri2_sync->cond, &dri2_sync->mutex, &expire);
+-            mtx_unlock(&dri2_sync->mutex);
+-
+-            if (ret == thrd_timedout) {
+-               if (dri2_sync->base.SyncStatus == EGL_UNSIGNALED_KHR) {
+-                  ret = EGL_TIMEOUT_EXPIRED_KHR;
+-               } else {
+-                  _eglError(EGL_BAD_ACCESS, "eglClientWaitSyncKHR");
+-                  ret = EGL_FALSE;
+-               }
+-            }
+-         }
+-      }
++      ret = command_reusable_wait(&dri2_sync->mutex, &dri2_sync->cond,
++                                  &dri2_sync->signal_epoch, &dri2_sync->base.SyncStatus,
++                                  timeout);
++      if (ret == EGL_FALSE)
++         _eglError(EGL_BAD_ACCESS, "eglClientWaitSyncKHR");
+       break;
+    }
+ 
+@@ -3091,16 +3028,10 @@
+    if (mode != EGL_SIGNALED_KHR && mode != EGL_UNSIGNALED_KHR)
+       return _eglError(EGL_BAD_ATTRIBUTE, "eglSignalSyncKHR");
+ 
+-   dri2_sync->base.SyncStatus = mode;
+-
+-   if (mode == EGL_SIGNALED_KHR) {
+-      ret = cnd_broadcast(&dri2_sync->cond);
+-
+-      /* fail to broadcast */
+-      if (ret)
+-         return _eglError(EGL_BAD_ACCESS, "eglSignalSyncKHR");
+-   }
+-
++   ret = command_reusable_set(&dri2_sync->mutex, &dri2_sync->cond,
++                              &dri2_sync->signal_epoch, &dri2_sync->base.SyncStatus, mode);
++   if (ret)
++      return _eglError(EGL_BAD_ACCESS, "eglSignalSyncKHR");
+    return EGL_TRUE;
+ }
+ 
+--- a/src/egl/drivers/dri2/egl_dri2.h
++++ b/src/egl/drivers/dri2/egl_dri2.h
+@@ -402,6 +402,7 @@
+    struct _egl_sync base;
+    mtx_t mutex;
+    cnd_t cond;
++   uint64_t signal_epoch;
+    int refcount;
+    void *fence;
+ };
+--- a/src/egl/main/eglapi.c
++++ b/src/egl/main/eglapi.c
+@@ -2074,7 +2074,7 @@
+           disp->Extensions.KHR_fence_sync ||
+           disp->Extensions.ANDROID_native_fence_sync);
+ 
+-   if (s->SyncStatus == EGL_SIGNALED_KHR)
++   if (s->Type != EGL_SYNC_REUSABLE_KHR && s->SyncStatus == EGL_SIGNALED_KHR)
+       RETURN_EGL_EVAL(disp, EGL_CONDITION_SATISFIED_KHR);
+ 
+    egl_relax (disp, &s->Resource) {
+--- a/src/egl/main/eglsync.c
++++ b/src/egl/main/eglsync.c
+@@ -125,11 +125,14 @@
+       *value = sync->Type;
+       break;
+    case EGL_SYNC_STATUS_KHR:
++      if (sync->Type == EGL_SYNC_REUSABLE_KHR) {
++         *value = __atomic_load_n(&sync->SyncStatus, __ATOMIC_ACQUIRE);
++         break;
++      }
+       /* update the sync status */
+       if (sync->SyncStatus != EGL_SIGNALED_KHR &&
+           (sync->Type == EGL_SYNC_FENCE_KHR ||
+            sync->Type == EGL_SYNC_CL_EVENT_KHR ||
+-           sync->Type == EGL_SYNC_REUSABLE_KHR ||
+            sync->Type == EGL_SYNC_NATIVE_FENCE_ANDROID))
+          Driver.ClientWaitSyncKHR(disp, sync, 0, 0);
+ 
+--- a/src/egl/meson.build
++++ b/src/egl/meson.build
+@@ -72,6 +72,7 @@
+ if with_dri
+   files_egl += files(
+     'drivers/dri2/egl_dri2.c',
++    'drivers/dri2/command_reusable.cpp',
+     'drivers/dri2/egl_dri2.h',
+   )
+   files_egl += sha1_h
+--- /dev/null
++++ b/src/egl/drivers/dri2/command_reusable.h
+@@ -0,0 +1,13 @@
++// SPDX-License-Identifier: MIT
++#pragma once
++#include <pthread.h>
++#include <stdint.h>
++#ifdef __cplusplus
++extern "C" {
++#endif
++int command_reusable_init(pthread_mutex_t *, pthread_cond_t *);
++int command_reusable_set(pthread_mutex_t *, pthread_cond_t *, uint64_t *, unsigned *, unsigned);
++int command_reusable_wait(pthread_mutex_t *, pthread_cond_t *, const uint64_t *, const unsigned *, uint64_t);
++#ifdef __cplusplus
++}
++#endif
+--- /dev/null
++++ b/src/egl/drivers/dri2/command_reusable.cpp
+@@ -0,0 +1,65 @@
++// SPDX-License-Identifier: MIT
++#include "command_reusable.h"
++#include <EGL/egl.h>
++#include <cerrno>
++#include <climits>
++#include <limits>
++
++int command_reusable_init(pthread_mutex_t *mutex, pthread_cond_t *cond) {
++    int rc = pthread_mutex_init(mutex, nullptr);
++    if (rc) return rc;
++    pthread_condattr_t attr;
++    rc = pthread_condattr_init(&attr);
++    if (!rc) {
++        rc = pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
++        if (!rc) rc = pthread_cond_init(cond, &attr);
++        pthread_condattr_destroy(&attr);
++    }
++    if (rc) pthread_mutex_destroy(mutex);
++    return rc;
++}
++
++int command_reusable_set(pthread_mutex_t *mutex, pthread_cond_t *cond,
++                         uint64_t *epoch, unsigned *state, unsigned mode) {
++    int rc = pthread_mutex_lock(mutex);
++    if (rc) return rc;
++    __atomic_store_n(state, mode, __ATOMIC_RELEASE);
++    if (mode == EGL_SIGNALED) {
++        // A reset cannot cancel the wake of a thread already waiting.
++        ++*epoch;
++        rc = pthread_cond_broadcast(cond);
++    }
++    pthread_mutex_unlock(mutex);
++    return rc;
++}
++
++int command_reusable_wait(pthread_mutex_t *mutex, pthread_cond_t *cond,
++                          const uint64_t *epoch, const unsigned *state,
++                          uint64_t timeout) {
++    const bool forever = timeout == EGL_FOREVER;
++    timespec end{};
++    if (!forever && timeout) {
++        if (clock_gettime(CLOCK_MONOTONIC, &end)) return EGL_FALSE;
++        end.tv_nsec += static_cast<long>(timeout % 1000000000u);
++        const uint64_t seconds = timeout / 1000000000u + end.tv_nsec / 1000000000L;
++        end.tv_nsec %= 1000000000L;
++        const auto max = std::numeric_limits<time_t>::max();
++        if (seconds > uint64_t(max - end.tv_sec)) end = {max, 999999999L};
++        else end.tv_sec += static_cast<time_t>(seconds);
++    }
++    if (pthread_mutex_lock(mutex)) return EGL_FALSE;
++    const uint64_t start = *epoch;
++    int result = EGL_CONDITION_SATISFIED;
++    while (*epoch == start && __atomic_load_n(state, __ATOMIC_ACQUIRE) != EGL_SIGNALED) {
++        if (!timeout) { result = EGL_TIMEOUT_EXPIRED; break; }
++        const int rc = forever ? pthread_cond_wait(cond, mutex)
++                               : pthread_cond_timedwait(cond, mutex, &end);
++        if (rc == ETIMEDOUT) {
++            if (*epoch == start) result = EGL_TIMEOUT_EXPIRED;
++            break;
++        }
++        if (rc) { result = EGL_FALSE; break; }
++    }
++    pthread_mutex_unlock(mutex);
++    return result;
++}

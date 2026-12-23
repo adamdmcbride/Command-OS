@@ -1,0 +1,31 @@
+--- a/src/broadcom/compiler/v3d_nir_lower_io.c
++++ b/src/broadcom/compiler/v3d_nir_lower_io.c
+@@ -197,6 +197,18 @@
+                 nir_store_var(b, state->gs.header_var, header, 0x1);
+         }
+ 
++        /* The coordinate shader packs the capture list in requested order.
++         * A second clip-distance register is a semantic, not a four-word
++         * advance in that list. Leave the GS vertex base independent. */
++        unsigned index = nir_src_is_const(intr->src[1]) ?
++                         nir_src_as_uint(intr->src[1]) : 0;
++        if (location == VARYING_SLOT_CLIP_DIST0 && index == 1 &&
++            (c->s->info.stage == MESA_SHADER_VERTEX ? c->vs_key->is_coord :
++                                                      c->gs_key->is_coord)) {
++                location = VARYING_SLOT_CLIP_DIST1;
++                index = 0;
++        }
++
+         /* Scalarize outputs if it hasn't happened already, since we want to
+          * schedule each VPM write individually.  We can skip any output
+          * components not read by the FS.
+@@ -211,8 +223,7 @@
+                 if (vpm_offset == -1)
+                         continue;
+ 
+-                if (nir_src_is_const(intr->src[1]))
+-                    vpm_offset += nir_src_as_uint(intr->src[1]) * 4;
++                vpm_offset += index * 4;
+ 
+                 /* If this fires it means the shader has too many outputs */
+                 assert(BITSET_BITWORD(vpm_offset) < ARRAY_SIZE(state->varyings_stored));

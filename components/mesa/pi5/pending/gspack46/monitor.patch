@@ -1,0 +1,27 @@
+--- a/src/gallium/drivers/v3d/v3d_program.c
++++ b/src/gallium/drivers/v3d/v3d_program.c
+@@ -854,2 +854,3 @@
+         key->has_gs = v3d->prog.bind_gs != NULL;
++        fprintf(stderr, "GS_FS points=%u lines=%u gs=%u\n", (unsigned)key->is_points, (unsigned)key->is_lines, (unsigned)key->has_gs);
+         if (v3d->blend->base.logicop_enable) {
+--- a/src/gallium/drivers/v3d/v3dx_draw.c
++++ b/src/gallium/drivers/v3d/v3dx_draw.c
+@@ -497,2 +497,3 @@
+                                  v3d->rasterizer->base.point_size_per_vertex);
++                        fprintf(stderr, "GS_RECORD psiz=%u\n", (unsigned)shader.point_size_in_shaded_vertex_data);
+                         shader.fragment_shader_does_z_writes =
+@@ -578,2 +579,3 @@
+                          v3d->rasterizer->base.point_size_per_vertex);
++                        fprintf(stderr, "GS_RECORD psiz=%u\n", (unsigned)shader.point_size_in_shaded_vertex_data);
+ 
+--- a/src/broadcom/compiler/v3d_nir_lower_io.c
++++ b/src/broadcom/compiler/v3d_nir_lower_io.c
+@@ -160,2 +160,4 @@
+             state->psiz_vpm_offset != -1) {
++                if (c->s->info.stage == MESA_SHADER_GEOMETRY)
++                        fprintf(stderr, "GS_STORE coord=%u psiz=%u offset=%d\n", (unsigned)c->gs_key->is_coord, (unsigned)c->gs_key->per_vertex_point_size, state->psiz_vpm_offset);
+                 v3d_nir_store_output(b, state->psiz_vpm_offset, offset_reg, src);
+@@ -519,2 +521,3 @@
+ 
++        fprintf(stderr, "GS_LAYOUT coord=%u psiz=%u prefix=%u\n", (unsigned)c->gs_key->is_coord, (unsigned)c->gs_key->per_vertex_point_size, (unsigned)state->varyings_vpm_offset);
+         state->gs.output_vertex_data_size =

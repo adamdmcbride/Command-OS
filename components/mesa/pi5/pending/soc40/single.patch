@@ -1,0 +1,13 @@
+--- a/src/vulkan/runtime/vk_graphics_state.c
++++ b/src/vulkan/runtime/vk_graphics_state.c
+@@ -2646,4 +2646,9 @@
+ 
+    SET_DYN_VALUE(dyn, VP_SCISSOR_COUNT, vp.scissor_count, scissorCount);
+-   SET_DYN_ARRAY(dyn, VP_SCISSORS, vp.scissors, 0, scissorCount, pScissors);
++   /* Keep the common single rectangle compare and copy fixed-width.
++    * Use the same state tracking for every count. */
++   if (scissorCount == 1)
++      SET_DYN_ARRAY(dyn, VP_SCISSORS, vp.scissors, 0, 1, pScissors);
++   else
++      SET_DYN_ARRAY(dyn, VP_SCISSORS, vp.scissors, 0, scissorCount, pScissors);
+ }

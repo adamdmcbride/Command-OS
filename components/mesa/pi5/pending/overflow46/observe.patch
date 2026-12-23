@@ -1,0 +1,76 @@
+--- a/src/gallium/drivers/v3d/v3d_blit.c
++++ b/src/gallium/drivers/v3d/v3d_blit.c
+@@ -46,4 +46,7 @@
+ v3d_blitter_save(struct v3d_context *v3d, enum v3d_blitter_op op)
+ {
++        extern int xfb_lab(void *, int, uint64_t, uint64_t) __attribute__((weak));
++        if (xfb_lab && v3d->streamout.num_targets)
++                xfb_lab(&v3d->base, 6, v3d->patches.capture_mode, v3d->streamout.num_targets);
+         util_blitter_save_vertex_buffers(v3d->blitter, v3d->vertexbuf.vb, v3d->vertexbuf.count);
+         util_blitter_save_vertex_elements(v3d->blitter, v3d->vtx);
+--- a/src/gallium/drivers/v3d/v3d_context.c
++++ b/src/gallium/drivers/v3d/v3d_context.c
+@@ -486,4 +486,6 @@
+         v3d->sample_mask = (1 << V3D_MAX_SAMPLES) - 1;
+         v3d->active_queries = true;
++        extern int xfb_lab(void *, int, uint64_t, uint64_t) __attribute__((weak));
++        if (xfb_lab) xfb_lab(pctx, 1, 0, 0);
+         util_dynarray_init(&v3d->global_buffers, v3d);
+ 
+@@ -529,4 +531,6 @@
+                 b->cs = v->prog.bind_compute;
+                 b->bound_gs = v->prog.bind_gs;
++                extern int xfb_lab(void *, int, uint64_t, uint64_t) __attribute__((weak));
++                if (xfb_lab && xfb_lab(ctx, 4, 0, 0)) return NULL;
+                 b->capture_count = v3d_patch_capture_count;
+                 b->submit_readers = v3d_patch_submit_readers;
+--- a/src/gallium/drivers/v3d/v3d_job.c
++++ b/src/gallium/drivers/v3d/v3d_job.c
+@@ -536,4 +536,9 @@
+                         *written = map[V3D_PRIM_COUNTS_TF_WRITTEN];
+                         *overflow = map[V3D_PRIM_COUNTS_TF_OVERFLOW];
++                        extern int xfb_lab(void *, int, uint64_t, uint64_t) __attribute__((weak));
++                        int r = xfb_lab ? xfb_lab(&v3d->base, 3, *written, *overflow) : 0;
++                        if (r == 1) *written = 1;
++                        if (r == 2) *overflow = 1;
++                        if (r == 3) return false;
+                 }
+                 return true;
+@@ -688,5 +693,8 @@
+         if (!V3D_DBG(NORAST)) {
+                 const bool ordered = job->submit.in_sync_bcl != 0;
+-                if (!v3d_input_sync(v3d->fd, v3d->in_fence_fd, v3d->in_syncobj,
++                extern int xfb_lab(void *, int, uint64_t, uint64_t) __attribute__((weak));
++                if ((xfb_lab && job->tf_draw_calls_queued &&
++                     xfb_lab(&v3d->base, 2, job->capture.width, job->tf_draw_calls_queued)) ||
++                    !v3d_input_sync(v3d->fd, v3d->in_fence_fd, v3d->in_syncobj,
+                                     &job->submit.in_sync_bcl)) {
+                         ++v3d->cl_failures;
+--- a/src/gallium/drivers/v3d/v3dx_draw.c
++++ b/src/gallium/drivers/v3d/v3dx_draw.c
+@@ -1876,5 +1876,7 @@
+ 
+         if (!V3D_DBG(NORAST)) {
+-                if (!v3d_input_sync(v3d->fd, v3d->in_fence_fd, v3d->in_syncobj,
++                extern int xfb_lab(void *, int, uint64_t, uint64_t) __attribute__((weak));
++                if ((xfb_lab && xfb_lab(&v3d->base, 5, 0, 0)) ||
++                    !v3d_input_sync(v3d->fd, v3d->in_fence_fd, v3d->in_syncobj,
+                                     &submit.in_sync)) {
+                         mesa_loge("Could not prepare V3D compute dependencies");
+--- a/src/gallium/drivers/v3d/v3dx_state.c
++++ b/src/gallium/drivers/v3d/v3dx_state.c
+@@ -1431,4 +1431,14 @@
+         /* The pending job holds references through the current bindings. */
+         v3d_flush_pending_feedback(ctx);
++        extern int xfb_lab(void *, int, uint64_t, uint64_t) __attribute__((weak));
++        if (xfb_lab) {
++                if (num_targets) xfb_lab(pctx, 7, output_prim, num_targets);
++                xfb_lab(pctx, 8, ctx->feedback_totals.errors, ctx->feedback_totals.events);
++                if (!num_targets) {
++                        for (unsigned t=0; t<so->num_targets; ++t)
++                                if (so->targets[t])
++                                        xfb_lab(pctx, 9, t, v3d_stream_output_target(so->targets[t])->recorded_vertex_count);
++                }
++        }
+ 
+         /* If offset is (unsigned) -1, it means continue appending to the

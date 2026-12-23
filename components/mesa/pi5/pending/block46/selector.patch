@@ -1,0 +1,15 @@
+--- a/src/compiler/nir/nir_lower_io_indirect_loads.c
++++ b/src/compiler/nir/nir_lower_io_indirect_loads.c
+@@ -380,10 +380,10 @@
+          nir_deref_instr *deref_var = nir_build_deref_var(b, *array);
+          nir_deref_instr *deref_vertex =
+             vertex_index_src ? nir_build_deref_array(b, deref_var,
+-                                                        vertex_index.def)
++                                                        vertex_index_src->ssa)
+                                 : deref_var;
+          nir_deref_instr *deref_array = nir_build_deref_array(b, deref_vertex,
+-                                                              array_index.def);
++                                                              array_index_src->ssa);
+          nir_def *value = nir_load_deref(b, deref_array);
+ 
+          value = nir_shift_channels(b, value,

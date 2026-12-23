@@ -1,0 +1,15 @@
+--- a/src/gallium/drivers/crocus/crocus_program.c
++++ b/src/gallium/drivers/crocus/crocus_program.c
+@@ -532,6 +532,12 @@
+             break;
+          case nir_intrinsic_load_tess_level_outer_default:
+             if (tess_outer_default_idx == -1) {
++               /* The ELK vec4 backend reads a single 16-byte constant row.
++                * The generated control shader can place the inner vec2
++                * first, leaving the following outer vec4 across two rows.
++                */
++               while (num_system_values % 4)
++                  system_values[num_system_values++] = ELK_PARAM_BUILTIN_ZERO;
+                tess_outer_default_idx = num_system_values;
+                num_system_values += 4;
+             }

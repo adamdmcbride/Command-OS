@@ -1,0 +1,118 @@
+--- a/adapter_test.cpp
++++ b/adapter_test.cpp
+@@ -52,24 +52,35 @@
+   assert(j->lanes == 1024);
+   if (!j->items) {
+     events += 'C';
+-    r->limit = 1048613;
++    r->limit = 1u<<30;
+     return VK_SUCCESS;
+   }
+-  assert(j->items == 1048613 && j->queue && j->cmd);
++  assert(j->items == (1u<<30) && j->queue && j->cmd);
+   events += 'D';
+-  U word = 0;
+-  assert(j->input.get(j->src, &word, sizeof(word)) && word == 0x5555);
+-  if (fail)
+-    return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+-  ++word;
+-  assert(j->output.put(j->dst, &word, sizeof(word)));
+-  r->completed = j->items;
+-  r->submissions = 2;
++  hsw::Windows plan;
++  assert(plan.plan(j->input,j->output,j->src,j->dst,j->items,j->lanes,
++                   16,4,1u<<30,j->budget,4096));
++  hsw::Window w{};
++  while (plan.slice(r->completed,w)) {
++    assert(w.first == Size(r->submissions)<<20);
++    assert(w.read == 16u<<20 && w.write == 4u<<20);
++    for (U k : {0u,1u}) {
++      U word = 0;
++      assert(j->input.get(w.source + (k ? w.read-4 : 0), &word, sizeof(word)));
++      assert(word == 1+2*r->submissions+k);
++      if (fail && r->submissions==1023)
++        return VK_ERROR_OUT_OF_DEVICE_MEMORY;
++      word = ~word;
++      assert(j->output.put(w.dest + (k ? w.write-4 : 0), &word, sizeof(word)));
++    }
++    r->completed += w.count;
++    ++r->submissions;
++  }
++  assert(r->submissions==1024 && r->completed == j->items);
+   return VK_SUCCESS;
+ }
+ void check() {
+-  constexpr Size g = 1ull << 30, pos = 16 * g - 65536, dst = 4 * g - 65536;
+-  constexpr U n = 1048613;
++  constexpr Size n = 1ull << 30;
+   Device s{};
+   auto q = token<VkQueue>(1);
+   s.queues[q] = 1;
+@@ -80,7 +91,7 @@
+   auto fence = token<VkFence>(4);
+   auto &v = s.sets[set];
+   v.top = token<VkAccelerationStructureKHR>(5);
+-  std::ifstream in("states.spv", std::ios::binary | std::ios::ate);
++  std::ifstream in("15.spv", std::ios::binary | std::ios::ate);
+   assert(in && in.tellg() > 0);
+   auto words = std::make_shared<std::vector<U>>(size_t(in.tellg()) / 4);
+   in.seekg(0);
+@@ -90,21 +101,23 @@
+   corrupted[5] = 1;
+   assert(!localSize(corrupted));
+   s.pipelines[pipe] = words;
+-  void *mapped[2]{};
++  std::shared_ptr<Memory> storage[2];
+   for (U k = 0; k < 2; k++) {
+     auto b = token<VkBuffer>(10 + k);
+     auto m = token<VkDeviceMemory>(20 + k);
+-    auto off = k ? dst : pos;
+-    auto size = off + n * (k ? 4 : 16);
++    Size off = 0;
++    auto size = n * (k ? 4 : 16);
+     s.buffers[b] = {size, size, m};
+     auto &p = s.memory[m];
+     p = std::make_shared<Memory>();
+     assert(p->open(size));
+     v.slots[k] = {b, off, VK_WHOLE_SIZE};
+-    assert(p->map(size, 4, &mapped[k]) == noMap);
+-    assert(p->map(off, 4, &mapped[k]) == VK_SUCCESS);
+-    assert(p->map(off, 4, &mapped[k]) == noMap);
+-    *static_cast<U *>(mapped[k]) = k ? 0xaaaa : 0x5555;
++    storage[k] = p;
++    for (U i=0;i<2048;i++) {
++      U marker = k ? 0 : i+1;
++      const Size at = (Size(i/2 + i%2) * (size/1024)) - (i%2)*4;
++      assert(!p->transfer(at,&marker,4,true));
++    }
+   }
+   Command cmd{pipe, set, 8};
+   VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+@@ -119,14 +132,22 @@
+   v.slots[1].range = 4;
+   assert(run() == invalid && events.empty());
+   v.slots[1].range = VK_WHOLE_SIZE;
++  storage[0]->io_error = true;
++  assert(run()==deviceOOM && events.empty());
++  storage[0]->io_error = false;
+   fail = true;
+-  assert(run() == deviceOOM && events == "CPWD" &&
+-         *static_cast<U *>(mapped[1]) == 0xaaaa);
++  assert(run() == deviceOOM && events == "CPWD");
++  U last = 1;
++  assert(!storage[1]->transfer(4*n-4,&last,4,false) && last==0);
+   fail = false;
+-  assert(run() == VK_SUCCESS && events == "CPWDF" &&
+-         *static_cast<U *>(mapped[1]) == 0x5556);
++  assert(run() == VK_SUCCESS && events == "CPWDF");
++  for (U i=0;i<2048;i++) {
++    U word=0;
++    const Size end = Size(i/2 + i%2) * (4*n/1024) - (i%2)*4;
++    assert(!storage[1]->transfer(end,&word,4,false) && word==~(i+1));
++  }
+   assert(!downstream);
+-  printf("PASS adapter unit abi=%zu order=%s\n", sizeof(void *) * 8,
++  printf("PASS routing abi=%zu windows=1024 output_markers=2048 order=%s\n", sizeof(void *) * 8,
+          events.c_str());
+ }
+ } // namespace

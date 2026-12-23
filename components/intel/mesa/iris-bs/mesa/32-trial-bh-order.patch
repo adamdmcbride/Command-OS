@@ -1,0 +1,125 @@
+--- a/src/gallium/drivers/crocus/crocus_context.h
++++ b/src/gallium/drivers/crocus/crocus_context.h
+@@ -584,6 +584,7 @@
+       unsigned num_viewports;
+       unsigned sample_mask;
+       struct crocus_blend_state *cso_blend;
++      bool hsw_blend_order;
+       struct crocus_rasterizer_state *cso_rast;
+       struct crocus_depth_stencil_alpha_state *cso_zsa;
+       struct crocus_vertex_element_state *cso_vertex_elements;
+--- a/src/gallium/drivers/crocus/crocus_state.c
++++ b/src/gallium/drivers/crocus/crocus_state.c
+@@ -1667,6 +1667,7 @@
+    struct crocus_blend_state *cso = state;
+ 
+    ice->state.cso_blend = cso;
++   ice->state.hsw_blend_order = cso && cso->cso.blend_coherent;
+    ice->state.blend_enables = cso ? cso->blend_enables : 0;
+ 
+ #if GFX_VER <= 5
+--- a/src/gallium/drivers/crocus/crocus_draw.c
++++ b/src/gallium/drivers/crocus/crocus_draw.c
+@@ -364,8 +364,47 @@
+ /**
+  * The pipe->draw_vbo() driver hook.  Performs a draw on the GPU.
+  */
++extern bool crocus_order_direct(struct pipe_context *, const struct pipe_draw_info *,
++                                unsigned, const struct pipe_draw_start_count_bias *,
++                                pipe_draw_func);
++
++static void
++crocus_draw_original(struct pipe_context *, const struct pipe_draw_info *, unsigned,
++                     const struct pipe_draw_indirect_info *,
++                     const struct pipe_draw_start_count_bias *, unsigned);
++
+ void
+-crocus_draw_vbo(struct pipe_context *ctx,
++crocus_draw_vbo(struct pipe_context *ctx, const struct pipe_draw_info *info,
++                unsigned drawid_offset, const struct pipe_draw_indirect_info *indirect,
++                const struct pipe_draw_start_count_bias *draws, unsigned num_draws)
++{
++   struct crocus_context *ice = (struct crocus_context *)ctx;
++   const struct crocus_screen *s = (const struct crocus_screen *)ctx->screen;
++   if (ice->state.hsw_blend_order && s->devinfo.platform == INTEL_PLATFORM_HSW &&
++       !indirect && num_draws == 1 && !ice->state.streamout_active &&
++       !ice->state.framebuffer.viewmask && ice->state.framebuffer.samples <= 1 &&
++       ice->state.framebuffer.nr_cbufs == 1 &&
++       !ice->shaders.uncompiled[MESA_SHADER_GEOMETRY] &&
++       !ice->shaders.uncompiled[MESA_SHADER_TESS_EVAL]) {
++      const struct shader_info *vs = crocus_get_shader_info(ice, MESA_SHADER_VERTEX);
++      const struct shader_info *fs = crocus_get_shader_info(ice, MESA_SHADER_FRAGMENT);
++      if (vs && fs && fs->outputs_read && !vs->writes_memory && !fs->writes_memory &&
++          !(fs->inputs_read & VARYING_BIT_PRIMITIVE_ID) &&
++          !BITSET_TEST(fs->system_values_read, SYSTEM_VALUE_PRIMITIVE_ID) &&
++          !BITSET_TEST(vs->system_values_read, SYSTEM_VALUE_BASE_VERTEX) &&
++          /* NIR lowers gl_VertexID to zero-based ID + first vertex.
++           * Crocus updates firstvertex per piece. Reject unpaired reads. */
++          (!!BITSET_TEST(vs->system_values_read, SYSTEM_VALUE_FIRST_VERTEX) ==
++           !!BITSET_TEST(vs->system_values_read, SYSTEM_VALUE_VERTEX_ID_ZERO_BASE)) &&
++          !BITSET_TEST(vs->system_values_read, SYSTEM_VALUE_IS_INDEXED_DRAW) &&
++          crocus_order_direct(ctx, info, drawid_offset, draws, crocus_draw_original))
++         return;
++   }
++   crocus_draw_original(ctx, info, drawid_offset, indirect, draws, num_draws);
++}
++
++static void
++crocus_draw_original(struct pipe_context *ctx,
+                 const struct pipe_draw_info *info,
+                 unsigned drawid_offset,
+                 const struct pipe_draw_indirect_info *indirect,
+--- a/src/gallium/drivers/crocus/meson.build
++++ b/src/gallium/drivers/crocus/meson.build
+@@ -15,6 +15,7 @@
+   'crocus_cl.cpp',
+   'crocus_nir_atomics.cpp',
+   'crocus_ms.cpp',
++  'crocus_order.cpp',
+   'crocus_xfb.cpp',
+   'crocus_cl.h',
+   'crocus_context.c',
+--- /dev/null
++++ b/src/gallium/drivers/crocus/crocus_order.cpp
+@@ -0,0 +1,41 @@
++// SPDX-License-Identifier: MIT
++// Haswell experiment for unsampled framebuffer reads on direct primitive lists.
++// Keep GL extension discovery unchanged until the other draw forms are covered.
++#include "pipe/p_state.h"
++#include "pipe/p_context.h"
++#include "util/u_debug.h"
++#include <limits>
++
++using Emit = decltype(pipe_context::draw_vbo);
++extern "C" bool
++crocus_order_direct(pipe_context *pipe, const pipe_draw_info *info,
++                    unsigned draw_id, const pipe_draw_start_count_bias *draw,
++                    Emit emit) {
++   static const bool enabled =
++       debug_get_bool_option("CROCUS_HSW_ORDER_DIRECT", false);
++   if (!enabled || info->instance_count != 1 || info->primitive_restart ||
++       info->was_line_loop || !pipe->texture_barrier || info->has_user_indices)
++      return false;
++
++   unsigned width;
++   switch (info->mode) {
++   case MESA_PRIM_TRIANGLES: width = 3; break;
++   case MESA_PRIM_LINES: width = 2; break;
++   case MESA_PRIM_POINTS: width = 1; break;
++   default: return false;
++   }
++
++   const unsigned count = draw->count / width;
++   if (!count || count * width - 1 > std::numeric_limits<unsigned>::max() - draw->start)
++      return false;
++   // The render target cache and texture fetch path need a handoff even
++   // on the first primitive when the preceding draw used ordinary blending.
++   pipe_draw_start_count_bias piece = *draw;
++   piece.count = width;
++   for (unsigned i = 0; i < count; ++i) {
++      piece.start = draw->start + i * width;
++      pipe->texture_barrier(pipe, PIPE_TEXTURE_BARRIER_FRAMEBUFFER);
++      emit(pipe, info, draw_id, nullptr, &piece, 1);
++   }
++   return true;
++}

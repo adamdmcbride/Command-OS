@@ -1,0 +1,59 @@
+diff --git a/src/gallium/drivers/v3d/patches/dispatch.cpp b/src/gallium/drivers/v3d/patches/dispatch.cpp
+index 93c7623..984a5bd 100644
+--- a/src/gallium/drivers/v3d/patches/dispatch.cpp
++++ b/src/gallium/drivers/v3d/patches/dispatch.cpp
+@@ -1,4 +1,5 @@
+ // SPDX-License-Identifier: MIT
++#include <cstdio>
+ #include "route.hpp"
+ #include "indexed.hpp"
+ #include "fused_nir.hpp"
+@@ -393,6 +394,27 @@ struct Batch {
+             st.dispatched++;
+         };
+         auto &v=private_data;
++        // Lab-only observer for the fourth 15 -> 17 draw. Reserve a
++        // distinct marker in each word before the GPU owns the buffer.
++        static thread_local unsigned seen=0;
++        const bool probe=g.in==15 && g.out==17 && seen<4 && ++seen==4;
++        const unsigned start=g.stride()-3*64;
++        constexpr unsigned length=3*64;
++        if (probe) {
++            if (!g.restart || g.stored_ids() || rows!=2 || g.patches!=2 || g.instances!=1 ||
++                g.patch_slots!=1 || g.vertex_stride()!=64 ||
++                !(start==936 || start==944) || !v[1].buffer || v[1].buffer_offset ||
++                v[1].buffer_size!=2*g.stride() || v[1].buffer->width0<v[1].buffer_size ||
++                !ctx->buffer_map || !ctx->buffer_unmap)
++                return false;
++            pipe_transfer *tr=nullptr;
++            auto *w=static_cast<uint32_t *>(pipe_buffer_map_range(
++                ctx,v[1].buffer,start,length,PIPE_MAP_WRITE,&tr));
++            if (!w) return false;
++            for (unsigned i=0;i<length/4;i++) w[i]=0x8e790000u+i;
++            pipe_buffer_unmap(ctx,tr);
++            fprintf(stderr,"MARKER draw=4 offset=%u bytes=%u stride=%u\n",start,length,g.stride());
++        }
+         Constants::bind(ctx,saved,MESA_SHADER_VERTEX,MESA_SHADER_COMPUTE,used.mask[MESA_SHADER_VERTEX]);
+         restore.compute.bind(MESA_SHADER_COMPUTE,saved.tex[MESA_SHADER_VERTEX]);
+         dispatch(0,g.in,input,input_count,2);
+@@ -432,6 +454,20 @@ struct Batch {
+         if(sparse)before=sparse->start(saved,capture);
+         else cursor.start(ctx,saved);
+         st.forward(ctx,&info,0,&indirect,&range,1);
++        if (probe) {
++            pipe_transfer *tr=nullptr;
++            const auto *w=static_cast<const uint32_t *>(pipe_buffer_map_range(
++                ctx,v[1].buffer,start,length,PIPE_MAP_READ,&tr));
++            if (!w) return false;
++            uint32_t copy[length/4];
++            std::copy_n(w,length/4,copy);
++            pipe_buffer_unmap(ctx,tr);
++            for (unsigned i=0;i<12;i++) {
++                const auto r=copy+i*4;
++                fprintf(stderr,"CONTROL draw=4 row=0 lane=%u rank=%u words=%08x,%08x,%08x,%08x\n",
++                    14+i/4,i%4,r[0],r[1],r[2],r[3]);
++            }
++        }
+         if(sparse){
+             const unsigned initial=*saved.targets[0].offset;
+             if(!sparse->finish(saved,capture,before,output))return false;

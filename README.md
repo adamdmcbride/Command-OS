@@ -17,6 +17,8 @@ The default path compiles Mesa 26.3.2 from source. No personal disk image, SSH c
 
 ## Explore the source
 
+See [Rebuild Command driver sources](builder/drivers/README.md) for the separate Pi and Intel Mesa development trees.
+
 * [Image builder and pinned downloads](builder/clean/inputs.hpp)
 * [Command Modes](components/gaming/modes), [desktop switching](components/gaming/pi5/sessions/switch) and [Gaming Mode](components/gaming/pi5/gamescope)
 * [Runtime profiles](components/gaming/runtime/README.md) and [Proton, FEX and DXVK tests](components/gaming/pi5/compat/games/README.md)

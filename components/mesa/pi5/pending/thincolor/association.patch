@@ -1,0 +1,30 @@
+--- a/stream.hpp
++++ b/stream.hpp
+@@ -92,7 +92,7 @@
+     // Independent identity from the parent. A row may arrive before association.
+     void associate(U ino,U t) {
+         remaining(t);
+-        check(ready() && !group && ino && (!w.ino || w.ino==ino),"association");
++        check(ready() && !w.gone && !group && ino && (!w.ino || w.ino==ino),"association");
+         group=ino;
+     }
+     // Time just before the parent's single D, after verified client termination.
+--- a/test.cpp
++++ b/test.cpp
+@@ -14,7 +14,7 @@
+     return "RAM t="+std::to_string(t)+" KiB=8388608 cma=31220/65536 failures=0 temp=45000 alarm=0 some=30 full=7 pswpout=22 oom=3 cgroup=0 bytes=0\n";
+ }
+ static void run(string name) {
+-    std::ifstream f("../ready41-1216/evidence/observer/"+name+"/records");
++    std::ifstream f("../../ready41-1216/evidence/observer/"+name+"/records");
+     string header,a,b,c,d,e,rest;
+     std::getline(f,header); assert(header=="FIXTURE_ONLY");
+     for (auto p:{&a,&b,&c,&d,&e}) { assert(std::getline(f,*p)); *p+='\n'; }
+@@ -49,6 +49,7 @@
+     reject([&]{auto x=first;x.terminated(start);});
+     reject([&]{auto x=first;x.feed(b,start);});
+     reject([&]{auto x=group;x.associate(id+1,active);});
++    reject([&]{auto x=group;x.feed(d,end);x.associate(id,end);});
+     reject([&]{auto x=group;x.associate(id,active);x.associate(id,active);});
+     reject([&]{auto x=first;x.associate(id+1,start);x.feed(c,active);});
+     reject([&]{auto x=group;x.feed(d+e,end);});

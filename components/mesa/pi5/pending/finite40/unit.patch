@@ -1,0 +1,79 @@
+--- a/src/gallium/drivers/v3d/patches/binary32.hpp
++++ b/src/gallium/drivers/v3d/patches/binary32.hpp
+@@ -17,6 +17,29 @@
+     W mantissa(W x) const { return (x & c(0x7fffff)) | c(0x800000); }
+     W exponent(W x) const { return (x >> c(23)) & c(255); }
+     W choose(W t, W yes, W no) const { return op.pick(t, yes, no); }
++    W seed(W b) const {
++        const W d=b>>c(8);
++        const W v=c(73728)-d;
++        const W r=c(31775)+((((v*v)>>c(15))*c(42367))>>c(16));
++        return ((r*(c(65536)-((d*r)>>c(16))))>>c(15))+c(2);
++    }
++    W reciprocal(W x) const {
++        // Normalize once for both exact powers of two and the open
++        // interval. The carry at b = 2^23 adjusts the packed exponent.
++        const W sign=x & c(0x80000000), ax=x & c(0x7fffffff);
++        const W zero=c(0), unit=c(0x800000), inf=c(0x7f800000);
++        const W b=mantissa(x), r=seed(b);
++        const W err=zero-r*b;
++        W q=(r<<c(8))+floor_shift(floor_shift(err,11)*r,20);
++        const W residual=zero-q*b;
++        q=q+(((b>>c(1))-residual)>>c(31));
++        W result=(c(252u<<23)-(ax & c(0x7f800000)))+q;
++        // Reciprocal of 2^126 is the smallest normal. The next input
++        // rounds below that threshold. Preserve signed FTZ and NaNs.
++        result=choose(c(253u<<23)<ax,zero,result);
++        result=choose(ax<unit,inf,result);
++        return sign | choose(inf<ax,c(0x7fc00000),result);
++    }
+     W div(W x, W y, bool positive_normal=false, bool both_bounded=false) const {
+         const W zero=c(0), one=c(1), inf=c(0x7f800000), nan=c(0x7fc00000);
+         const W sign=(positive_normal ? y : x^y) & c(0x80000000);
+@@ -27,10 +50,7 @@
+         // Complete the square in a quadratic estimate of 2^31 / d.
+         // One integer Newton step, then a 2-unit bias. The exhaustive
+         // denominator proof covers truncation and both signs of error.
+-        const W d=b>>c(8);
+-        const W v=c(73728)-d;
+-        const W r=c(31775)+((((v*v)>>c(15))*c(42367))>>c(16));
+-        const W recip=((r*(c(65536)-((d*r)>>c(16))))>>c(15))+c(2);
++        const W recip=seed(b);
+         const W n=a<<less;
+         const W initial=((n>>c(9))*recip)>>c(16);
+         const W err=(n<<c(14))-initial*b;
+--- a/src/gallium/drivers/v3d/patches/binary32_nir.hpp
++++ b/src/gallium/drivers/v3d/patches/binary32_nir.hpp
+@@ -110,7 +110,6 @@
+     }
+     b->cursor = nir_before_instr(&alu->instr);
+     const Normal<shader5::Emit> math{{b}};
+-    const auto one = math.c(0x3f800000);
+     auto *src = nir_ssa_for_alu_src(b, alu, 0);
+     auto *den = alu->op == nir_op_fdiv ? nir_ssa_for_alu_src(b, alu, 1) : nullptr;
+     nir_def *out[NIR_MAX_VEC_COMPONENTS];
+@@ -130,8 +129,13 @@
+                     break;
+                 }
+             }
+-            // Leave constants to normal folding. Specializing 1/y in a
+-            // mixed shader increased the measured vertex program size.
++            if (nir_src_is_const(alu->src[0].src)) {
++                const auto *k=nir_src_as_const_value(alu->src[0].src);
++                if (k[alu->src[0].swizzle[i]].u32==0x3f800000u) {
++                    out[i]=math.reciprocal({b,nir_channel(b,den,i)}).v;
++                    break;
++                }
++            }
+             bool specialize=false;
+             if (!nir_src_is_const(alu->src[0].src)) {
+                 const Range range=dividend_range(alu->src[0],i);
+@@ -145,7 +149,7 @@
+             out[i] = math.div(x, {b, nir_channel(b, den, i)}, specialize, bounded).v;
+             break;
+         }
+-        case nir_op_frcp: out[i] = math.div(one, x).v; break;
++        case nir_op_frcp: out[i] = math.reciprocal(x).v; break;
+         case nir_op_fsqrt: out[i] = math.root(x).v; break;
+         case nir_op_frsq: out[i] = math.rsqrt(x).v; break;
+         default: return false;

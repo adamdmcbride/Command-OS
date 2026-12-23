@@ -1,0 +1,141 @@
+--- a/src/gallium/include/pipe/p_screen.h
++++ b/src/gallium/include/pipe/p_screen.h
+@@ -53,6 +53,7 @@
+ /** Opaque types */
+ struct winsys_handle;
+ struct pipe_fence_handle;
++struct pipe_stream_output_info;
+ struct pipe_resource;
+ struct pipe_surface;
+ struct pipe_transfer;
+@@ -897,6 +898,9 @@
+     * is used.
+     */
+    struct pipe_screen* (*get_driver_pipe_screen)(struct pipe_screen *screen);
++
++   /* Optional per-stream hardware packet limits, including skipped slots. */
++   bool (*stream_output_fits)(const struct pipe_stream_output_info *info);
+ };
+ 
+ 
+--- a/src/gallium/drivers/crocus/crocus_screen.c
++++ b/src/gallium/drivers/crocus/crocus_screen.c
+@@ -775,6 +775,8 @@
+    crocus_init_shader_caps(screen);
+    crocus_init_compute_caps(screen);
+    crocus_init_screen_caps(screen);
++   if (screen->devinfo.ver >= 7)
++      pscreen->stream_output_fits = crocus_xfb_fits;
+ 
+    genX_call(&screen->devinfo, crocus_init_screen_state, screen);
+    genX_call(&screen->devinfo, crocus_init_screen_query, screen);
+--- a/src/mesa/state_tracker/st_glsl_to_nir.cpp
++++ b/src/mesa/state_tracker/st_glsl_to_nir.cpp
+@@ -539,7 +539,7 @@
+ 
+    /* Return early if we are loading the shader from on-disk cache */
+    if (st_load_nir_from_disk_cache(ctx, shader_program)) {
+-      return GL_TRUE;
++      return shader_program->data->LinkStatus != LINKING_FAILURE;
+    }
+ 
+    MESA_TRACE_FUNC();
+@@ -713,8 +713,19 @@
+       /* Get pipe_stream_output_info. */
+       if (shader->Stage == MESA_SHADER_VERTEX ||
+           shader->Stage == MESA_SHADER_TESS_EVAL ||
+-          shader->Stage == MESA_SHADER_GEOMETRY)
++          shader->Stage == MESA_SHADER_GEOMETRY) {
++         const auto *xfb = prog->sh.LinkedTransformFeedback;
++         if (xfb && xfb->NumOutputs > PIPE_MAX_SO_OUTPUTS) {
++            linker_error(shader_program, "Too many transform feedback outputs");
++            return false;
++         }
+          st_translate_stream_output_info(prog);
++         if (xfb && st->screen->stream_output_fits &&
++             !st->screen->stream_output_fits(&prog->state.stream_output)) {
++            linker_error(shader_program, "Transform feedback layout exceeds stream declaration limits");
++            return false;
++         }
++      }
+ 
+       st_store_nir_in_disk_cache(st, prog);
+ 
+--- a/src/mesa/state_tracker/st_shader_cache.c
++++ b/src/mesa/state_tracker/st_shader_cache.c
+@@ -25,6 +25,8 @@
+ #include "st_debug.h"
+ #include "st_program.h"
+ #include "st_shader_cache.h"
++#include "pipe/p_screen.h"
++#include "compiler/glsl/linker_util.h"
+ #include "st_util.h"
+ #include "compiler/nir/nir.h"
+ #include "compiler/nir/nir_serialize.h"
+@@ -147,7 +149,7 @@
+    }
+ }
+ 
+-void
++bool
+ st_deserialise_nir_program(struct gl_context *ctx,
+                           struct gl_shader_program *shProg,
+                           struct gl_program *prog)
+@@ -184,8 +186,13 @@
+ 
+    if (prog->info.stage == MESA_SHADER_VERTEX ||
+        prog->info.stage == MESA_SHADER_TESS_EVAL ||
+-       prog->info.stage == MESA_SHADER_GEOMETRY)
++       prog->info.stage == MESA_SHADER_GEOMETRY) {
+       read_stream_out_from_cache(&blob_reader, &prog->state);
++      const struct pipe_stream_output_info *so = &prog->state.stream_output;
++      if (so->num_outputs > PIPE_MAX_SO_OUTPUTS ||
++          (st->screen->stream_output_fits && !st->screen->stream_output_fits(so)))
++         return false;
++   }
+ 
+    assert(prog->nir == NULL);
+    assert(prog->serialized_nir == NULL);
+@@ -223,6 +230,7 @@
+    }
+ 
+    st_finalize_program(st, prog, false);
++   return true;
+ }
+ 
+ bool
+@@ -243,7 +251,10 @@
+          continue;
+ 
+       struct gl_program *glprog = prog->_LinkedShaders[i]->Program;
+-      st_deserialise_nir_program(ctx, prog, glprog);
++      if (!st_deserialise_nir_program(ctx, prog, glprog)) {
++         linker_error(prog, "Cached transform feedback layout exceeds stream declaration limits");
++         return true;
++      }
+ 
+       /* We don't need the cached blob anymore so free it */
+       ralloc_free(glprog->driver_cache_blob);
+--- a/src/mesa/state_tracker/st_shader_cache.h
++++ b/src/mesa/state_tracker/st_shader_cache.h
+@@ -40,7 +40,7 @@
+ void
+ st_serialise_nir_program(struct gl_context *ctx, struct gl_program *prog);
+ 
+-void
++bool
+ st_deserialise_nir_program(struct gl_context *ctx,
+                            struct gl_shader_program *shProg,
+                            struct gl_program *prog);
+--- a/src/mesa/main/program_binary.c
++++ b/src/mesa/main/program_binary.c
+@@ -209,7 +209,8 @@
+       if (!shader)
+          continue;
+ 
+-      st_deserialise_nir_program(ctx, sh_prog, shader->Program);
++      if (!st_deserialise_nir_program(ctx, sh_prog, shader->Program))
++         return false;
+    }
+ 
+    return true;

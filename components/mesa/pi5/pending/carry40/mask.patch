@@ -1,0 +1,60 @@
+--- a/src/gallium/drivers/v3d/patches/binary32_nir.hpp
++++ b/src/gallium/drivers/v3d/patches/binary32_nir.hpp
+@@ -57,6 +57,41 @@
+     return {1+(l.upper>r.upper ? l.upper : r.upper),l.positive || r.positive};
+ }
+ 
++// Refine only a direct conversion of a positive bounded integer.
++// Treat everything else as potentially zero, including wraparound.
++struct UIntBounds { uint32_t lo, hi; };
++inline UIntBounds uint_bounds(const nir_alu_src &in, unsigned lane, unsigned depth=4)
++{
++    constexpr UIntBounds unknown{0,UINT32_MAX};
++    const auto *v=in.src.ssa;
++    if (!v || v->bit_size!=32 || lane>=NIR_MAX_VEC_COMPONENTS) return unknown;
++    const unsigned i=in.swizzle[lane];
++    if (i>=v->num_components) return unknown;
++    if (nir_src_is_const(in.src)) {
++        const auto k=nir_src_as_const_value(in.src)[i].u32;
++        return {k,k};
++    }
++    auto *instr=nir_def_instr(in.src.ssa);
++    if (!depth || instr->type!=nir_instr_type_alu) return unknown;
++    const auto *a=nir_instr_as_alu(instr);
++    switch (a->op) {
++    case nir_op_mov: return uint_bounds(a->src[0],i,depth-1);
++    case nir_op_vec2: case nir_op_vec3: case nir_op_vec4:
++        return uint_bounds(a->src[i],0,depth-1);
++    case nir_op_iand: case nir_op_iadd: case nir_op_imul: break;
++    default: return unknown;
++    }
++    const auto l=uint_bounds(a->src[0],i,depth-1);
++    const auto r=uint_bounds(a->src[1],i,depth-1);
++    if (a->op==nir_op_iand) return {0,l.hi<r.hi ? l.hi:r.hi};
++    if (a->op==nir_op_iadd) {
++        if (uint64_t(l.hi)+r.hi>UINT32_MAX) return unknown;
++        return {l.lo+r.lo,l.hi+r.hi};
++    }
++    if (uint64_t(l.hi)*r.hi>UINT32_MAX) return unknown;
++    return {l.lo*r.lo,l.hi*r.hi};
++}
++
+ // The same proof used by division bounds nonzero inputs to
+ // [2^-32,2^64]. Its only zero leaf is an unsigned conversion.
+ // The allowed operations preserve +0 and cannot overflow or underflow.
+@@ -64,7 +99,14 @@
+ {
+     const Range r=dividend_range(src,lane);
+     if (!r.valid()) return RootDomain::general;
+-    return r.positive ? RootDomain::positive : RootDomain::nonnegative;
++    if (r.positive) return RootDomain::positive;
++    const auto *instr=nir_def_instr(src.src.ssa);
++    if (instr->type==nir_instr_type_alu) {
++        const auto *a=nir_instr_as_alu(instr);
++        if (a->op==nir_op_u2f32 && uint_bounds(a->src[0],src.swizzle[lane]).lo)
++            return RootDomain::positive;
++    }
++    return RootDomain::nonnegative;
+ }
+ 
+ // The integer rsqrt implementation rounds sqrt and then the division.

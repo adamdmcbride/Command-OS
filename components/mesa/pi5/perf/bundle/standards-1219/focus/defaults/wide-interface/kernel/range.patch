@@ -1,0 +1,84 @@
+--- a/drivers/gpu/drm/v3d/v3d_mmu.c
++++ b/drivers/gpu/drm/v3d/v3d_mmu.c
+@@ -101,6 +101,70 @@
+ 	return v3d_mmu_flush_all_locked(v3d);
+ }
+ 
++/*
++ * Stage an independently replaceable span from a pinned DMA mapping.
++ * The caller owns a private scratch array (never the live page table) and
++ * holds the mapping stable across both passes. No allocation or GPU access.
++ * A failed validation must leave all entries unchanged.
++ */
++int v3d_mmu_stage_pages(const struct v3d_bo *bo, u64 offset, u64 size,
++			u32 *entries, u32 capacity)
++{
++	const struct sg_table *table = bo->base.sgt;
++	const u64 bytes = bo->base.base.size;
++	const u32 flags = V3D_PTE_VALID | (bo->read_only ? 0 : V3D_PTE_WRITEABLE);
++	unsigned int pass;
++
++	if (!entries || !table || !table->sgl || !size ||
++	    !IS_ALIGNED(offset | size, SZ_4K) ||
++	    offset > bytes || size > bytes - offset)
++		return -EINVAL;
++	if ((size >> V3D_MMU_PAGE_SHIFT) > capacity)
++		return -ENOSPC;
++
++	for (pass = 0; pass < 2; pass++) {
++		struct scatterlist *sg;
++		unsigned int i;
++		u64 skip = offset, remaining = size;
++		u32 written = 0;
++
++		for_each_sgtable_dma_sg(table, sg, i) {
++			u64 addr = sg_dma_address(sg);
++			u64 len = sg_dma_len(sg);
++			u64 take;
++
++			if (!len || !IS_ALIGNED(addr | len, SZ_4K))
++				return -EINVAL;
++			if (skip >= len) {
++				skip -= len;
++				continue;
++			}
++
++			take = min(remaining, len - skip);
++			/* Check before addition or truncation to the 24-bit PFN. */
++			if (skip >= BIT_ULL(24 + V3D_MMU_PAGE_SHIFT) ||
++			    addr >= BIT_ULL(24 + V3D_MMU_PAGE_SHIFT) - skip ||
++			    take > BIT_ULL(24 + V3D_MMU_PAGE_SHIFT) - (addr + skip))
++				return -ERANGE;
++			if (pass) {
++				u32 pfn = (addr + skip) >> V3D_MMU_PAGE_SHIFT;
++				u32 pages = take >> V3D_MMU_PAGE_SHIFT;
++
++				/* No big-page bits across independent rebinds. */
++				while (pages--)
++					entries[written++] = flags | pfn++;
++			}
++			skip = 0;
++			remaining -= take;
++			if (!remaining)
++				break;
++		}
++		if (remaining)
++			return -EINVAL;
++	}
++	return 0;
++}
++
+ void v3d_mmu_insert_ptes(struct v3d_bo *bo)
+ {
+ 	struct drm_gem_shmem_object *shmem_obj = &bo->base;
+--- a/drivers/gpu/drm/v3d/v3d_drv.h
++++ b/drivers/gpu/drm/v3d/v3d_drv.h
+@@ -700,6 +700,8 @@
+ /* v3d_mmu.c */
+ int v3d_mmu_flush_all(struct v3d_dev *v3d);
+ int v3d_mmu_set_page_table(struct v3d_dev *v3d);
++int v3d_mmu_stage_pages(const struct v3d_bo *bo, u64 offset, u64 size,
++			u32 *entries, u32 capacity);
+ void v3d_mmu_insert_ptes(struct v3d_bo *bo);
+ void v3d_mmu_remove_ptes(struct v3d_bo *bo);
+ 

@@ -1,0 +1,37 @@
+--- a/src/broadcom/compiler/nir_to_vir.c
++++ b/src/broadcom/compiler/nir_to_vir.c
+@@ -1143,6 +1143,7 @@
+         }
+ 
+         int i = c->num_inputs++;
++        fprintf(stderr, "INTERFACE FS loc=%u frac=%u element=%d array=%d mode=%u slot=%d\n", var->data.location, swizzle, array_index, glsl_type_is_array(var->type), var->data.interpolation, i);
+         c->input_slots[i] =
+                 v3d_slot_from_slot_and_component(var->data.location +
+                                                  array_index, swizzle);
+@@ -2608,6 +2609,7 @@
+                 assert(glsl_type_is_array(var->type));
+                 const struct glsl_type *type = glsl_get_array_element(var->type);
+                 unsigned var_len = glsl_count_vec4_slots(type, false, false);
++                fprintf(stderr, "INTERFACE GS loc=%u frac=%u len=%u array=%d\n", var->data.location, var->data.location_frac, var_len, glsl_type_is_array(type));
+                 unsigned loc = var->data.driver_location;
+ 
+                 resize_qreg_array(c, &c->inputs, &c->inputs_array_size,
+@@ -2635,6 +2637,7 @@
+                                 struct v3d_varying_slot slot =
+                                         v3d_slot_from_slot_and_component(var->data.location + j, chan);
+                                 c->input_slots[input_idx] = slot;
++                                fprintf(stderr, "INTERFACE INPUT loc=%u comp=%u row=%u\n", var->data.location + j, chan, input_idx);
+                         }
+                 }
+         }
+--- a/src/broadcom/compiler/v3d_nir_lower_io.c
++++ b/src/broadcom/compiler/v3d_nir_lower_io.c
+@@ -217,6 +217,8 @@
+                 if (!(nir_intrinsic_write_mask(intr) & (1 << i)))
+                         continue;
+ 
++                if (generic)
++                        fprintf(stderr, "INTERFACE OUTPUT stage=%s loc=%u index=%u comp=%u packed=%d\n", c->s->info.stage == MESA_SHADER_VERTEX ? "VS" : "GS", location, index, start_comp + i, vpm_offset);
+                 if (vpm_offset == -1)
+                         continue;
+ 

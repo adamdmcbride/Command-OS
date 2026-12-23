@@ -1,0 +1,33 @@
+--- a/loader/linux/icd_exports.map
++++ b/loader/linux/icd_exports.map
+@@ -18,6 +18,11 @@
+
+ OPENCL_1.0 {
+     global:
++        clCreateEventFromEGLSyncKHR;
++        clCreateFromEGLImageKHR;
++        clEnqueueAcquireEGLObjectsKHR;
++        clEnqueueReleaseEGLObjectsKHR;
++        clGetGLContextInfoKHR;
+         clBuildProgram;
+         clCreateBuffer;
+         clCreateCommandQueue;
+@@ -100,6 +105,10 @@
+
+ OPENCL_1.1 {
+     global:
++        clCreateEventFromGLsyncKHR;
++        clCreateSubDevicesEXT;
++        clReleaseDeviceEXT;
++        clRetainDeviceEXT;
+         clCreateSubBuffer;
+         clCreateUserEvent;
+         clEnqueueCopyBufferRect;
+@@ -132,6 +141,7 @@
+
+ OPENCL_2.0 {
+     global:
++        clGetKernelSubGroupInfoKHR;
+         clCreateCommandQueueWithProperties;
+         clCreatePipe;
+         clGetPipeInfo;

@@ -1,0 +1,76 @@
+name: Public driver sources
+on: workflow_dispatch
+permissions: {}
+jobs:
+  replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Fetch the public commit without a token
+        run: |
+          export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
+          git init -q .
+          git -c credential.helper= fetch --no-tags --depth 1 "https://github.com/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain)"
+      - name: Reconstruct and reverse the Mesa patch series
+        run: |
+          rustc --edition 2021 -Dwarnings builder/drivers/main.rs -o "$RUNNER_TEMP/source"
+          for target in intel pi5; do
+            case "$target" in
+              intel) id=7fb148e3c7381f7d093cc7bff94ffdbe547a2fd7 ;;
+              pi5) id=2054aebe68aaef8082a7126543acfffe1a2b1234 ;;
+            esac
+            file="$RUNNER_TEMP/$target.tgz"
+            curl -qfsSL --retry 3 --proto '=https' "https://gitlab.freedesktop.org/mesa/mesa/-/archive/$id/mesa-$id.tar.gz" -o "$file"
+            "$RUNNER_TEMP/source" "$target" "$file" "$RUNNER_TEMP/$target"
+            cat "$RUNNER_TEMP/$target/verified"
+          done
+          # The other platform's archive must fail before extraction.
+          if "$RUNNER_TEMP/source" pi5 "$RUNNER_TEMP/intel.tgz" "$RUNNER_TEMP/wrong" 2>"$RUNNER_TEMP/rejection"; then exit 1; fi
+          grep 'checksum for' "$RUNNER_TEMP/rejection"
+          test ! -e "$RUNNER_TEMP/wrong/verified"
+      - name: Verify the Haswell sources and the separate Iris88 export
+        run: |
+          overlay="$PWD/components/intel/mesa/iris-bs"
+          (cd "$overlay" && sha256sum -c manifest.sha files.sha)
+          (cd "$RUNNER_TEMP/intel/intel-bs" && sha256sum -c "$overlay/hashes/graphics.sha")
+          (cd "$RUNNER_TEMP/intel/intel-rusticl" && sha256sum -c "$overlay/hashes/runtime.sha")
+          rustc --edition 2021 --test components/intel/mesa/iris67/replay.rs -o "$RUNNER_TEMP/test"
+          "$RUNNER_TEMP/test"
+          rustc --edition 2021 components/intel/mesa/iris67/replay.rs -o "$RUNNER_TEMP/replay"
+          "$RUNNER_TEMP/replay" "$RUNNER_TEMP/intel/upstream" --export-iris88-spans "$RUNNER_TEMP/iris88"
+      - name: Build and inspect the optional Khronos loader
+        run: |
+          src="$PWD/components/mesa/pi5/perf/bundle/standards-1219/focus/defaults"
+          cd "$RUNNER_TEMP"
+          for entry in OpenCL-Headers/7bb4d0f409b4f8087e1a978f67f508d6fe9f2e7f OpenCL-ICD-Loader/0681b9e7c4dca4ce378cf09dbf299de28ff545ac; do
+            name=${entry%/*}
+            curl -qfsSL --retry 3 --proto '=https' "https://codeload.github.com/KhronosGroup/$name/tar.gz/${entry#*/}" -o "$name.tgz"
+          done
+          sha256sum -c <<'SHA'
+          5f79886f95fbca86b16cae5a1a639e0316ab9a5cce7a26cab479310ac7d57f30  OpenCL-Headers.tgz
+          a218ab81105882cf5364df17126a129a5767101ed70db3814d6509575f855625  OpenCL-ICD-Loader.tgz
+          SHA
+          for name in OpenCL-Headers OpenCL-ICD-Loader; do
+            mkdir "$name"
+            tar -xzf "$name.tgz" -C "$name" --strip-components=1
+          done
+          (cd OpenCL-Headers && sha256sum -c "$src/defaultpack22/driver/headers.sha")
+          patch="$src/loader-gap22/exports.patch"
+          echo "a4772439cdfcb5f18f5ba5ab77635ac74847dcb475fe21a876044b49783e5a34  $patch" | sha256sum -c -
+          git -C OpenCL-ICD-Loader apply "$patch"
+          cmake -S OpenCL-ICD-Loader -B build -DOPENCL_ICD_LOADER_HEADERS_DIR="$PWD/OpenCL-Headers" -DBUILD_TESTING=OFF
+          cmake --build build --target OpenCL -j2
+          nm -D --defined-only build/libOpenCL.so | awk '{print $3}' > exports
+          for sym in clCreateEventFromEGLSyncKHR clCreateFromEGLImageKHR clEnqueueAcquireEGLObjectsKHR clEnqueueReleaseEGLObjectsKHR clGetGLContextInfoKHR; do
+            grep -Fx "$sym@@OPENCL_1.0" exports
+          done
+          for sym in clCreateEventFromGLsyncKHR clCreateSubDevicesEXT clReleaseDeviceEXT clRetainDeviceEXT; do
+            grep -Fx "$sym@@OPENCL_1.1" exports
+          done
+          grep -Fx 'clGetKernelSubGroupInfoKHR@@OPENCL_2.0' exports

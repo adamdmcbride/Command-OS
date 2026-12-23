@@ -1,0 +1,714 @@
+diff --git a/base/current.cpp b/src/current.cpp
+index 2b5f02a..9888a06 100644
+--- a/base/current.cpp
++++ b/src/current.cpp
+@@ -1,8 +1,5 @@
+ // SPDX-License-Identifier: MIT
+-// Private surfaceless desktop test. TRACE checks API state and submissions only.
+-#if defined(REFERENCE) == defined(TRACE)
+-#error Choose exactly one of REFERENCE or TRACE
+-#endif
++#include "isolated.hpp"
+ #define GL_GLEXT_PROTOTYPES 1
+ #include <GL/gl.h>
+ #include <GL/glext.h>
+@@ -117,7 +114,7 @@ static void verify_current(const Constants &c) {
+         start+=i+1;
+     }
+ }
+-#ifdef REFERENCE
++#ifndef TRACE
+ static void read(unsigned phase,unsigned page,const Constants &c) {
+     std::array<GLuint,4*width> pixels{};
+     glReadPixels(0,0,width,1,GL_RGBA_INTEGER,GL_UNSIGNED_INT,pixels.data());
+@@ -216,21 +213,11 @@ static void run() {
+     glDeleteFramebuffers(1,&fb);
+     CHECK(!glGetError());
+ }
+-int main() {
++int main(int argc,char**) {
++    if(argc!=1)return 64;
+     std::setvbuf(stdout,nullptr,_IOLBF,0);
+-    struct stat st{};
+-    CHECK(lstat("/dev/dri",&st)<0 && errno==ENOENT);
+-    for(auto key:{"MESA_GL_VERSION_OVERRIDE","MESA_GLES_VERSION_OVERRIDE","MESA_GLSL_VERSION_OVERRIDE",
+-                  "MESA_EXTENSION_OVERRIDE","GALLIUM_DRIVER","MESA_LOADER_DRIVER_OVERRIDE",
+-                  "LIBGL_ALWAYS_SOFTWARE","V3D_DEBUG","LD_AUDIT"})CHECK(!std::getenv(key));
+-#ifdef TRACE
+-    auto mod=std::getenv("LD_PRELOAD");
+-    CHECK(mod && std::strstr(mod,"libv3d_noop_drm_shim.so"));
+-#else
+-    CHECK(!std::getenv("LD_PRELOAD"));
+-#endif
+-    auto d=eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA,EGL_DEFAULT_DISPLAY,nullptr);
+-    CHECK(d && eglInitialize(d,nullptr,nullptr) && eglBindAPI(EGL_OPENGL_API));
++    auto d=isolated::begin();
++    CHECK(eglBindAPI(EGL_OPENGL_API));
+     EGLint attrs[]={EGL_CONTEXT_MAJOR_VERSION,4,EGL_CONTEXT_MINOR_VERSION,0,
+                     EGL_CONTEXT_OPENGL_PROFILE_MASK,EGL_CONTEXT_OPENGL_CORE_PROFILE_BIT,EGL_NONE};
+     auto ctx=eglCreateContext(d,EGL_NO_CONFIG_KHR,EGL_NO_CONTEXT,attrs);
+@@ -239,12 +226,7 @@ int main() {
+     auto v=reinterpret_cast<const char*>(glGetString(GL_VERSION));
+     auto l=reinterpret_cast<const char*>(glGetString(GL_SHADING_LANGUAGE_VERSION));
+     CHECK(r && v && l);
+-    std::printf("OFFLINE %s %s GLSL %s\n",r,v,l);
+-#ifdef TRACE
+-    CHECK(!std::strcmp(r,"V3D 7.1.10.2") && std::strstr(v,"Mesa 27.0.0-devel (git-5040b58efe)"));
+-#else
+-    CHECK(!std::strncmp(r,"llvmpipe (",10));
+-#endif
++    isolated::identify(false,r,v,l);
+     GLint major=0,profile=0,count=0;
+     glGetIntegerv(GL_MAJOR_VERSION,&major);
+     glGetIntegerv(GL_CONTEXT_PROFILE_MASK,&profile);
+@@ -258,11 +240,14 @@ int main() {
+     }
+     CHECK(!glGetError() && major>=4 && (profile&GL_CONTEXT_CORE_PROFILE_BIT) && attr && fp);
+     run();
++#ifdef DEVICE
++    glFinish(); CHECK(!glGetError()); CHECK(!sleep(2));
++#endif
+     CHECK(eglMakeCurrent(d,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT));
+     CHECK(eglDestroyContext(d,ctx) && eglTerminate(d));
+ #ifdef TRACE
+     std::puts("TRACE_ONLY draws=24 current_queries=24 current_components=60 pixels_checked=0");
+ #else
+-    std::puts("REFERENCE_PASS draws=24 current_queries=24 current_components=60 pixels_checked=192 words=768");
++    std::puts("PIXEL_PASS draws=24 current_queries=24 current_components=60 pixels_checked=192 words=768");
+ #endif
+ }
+diff --git a/src/device.hpp b/src/device.hpp
+new file mode 100644
+index 0000000..b18faf1
+--- /dev/null
++++ b/src/device.hpp
+@@ -0,0 +1,76 @@
++// SPDX-License-Identifier: MIT
++#pragma once
++#include <EGL/egl.h>
++#include <EGL/eglext.h>
++#include <array>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <sys/stat.h>
++#include <sys/sysmacros.h>
++#include <unistd.h>
++
++namespace headless_v3d {
++inline void require(bool ok,const char *label) {
++    if(!ok){std::fprintf(stderr,"DEVICE_REFUSED %s egl=0x%x\n",label,eglGetError());std::exit(2);}
++}
++inline bool has(const char *extensions,const char *name) {
++    if(!extensions || !name || !*name || std::strchr(name,' ')) return false;
++    const size_t n=std::strlen(name);
++    for(const char *s=extensions; (s=std::strstr(s,name)); s+=n)
++        if((s==extensions || s[-1]==' ') && (!s[n] || s[n]==' ')) return true;
++    return false;
++}
++template<class T> inline T proc(const char *name) {
++    auto f=reinterpret_cast<T>(eglGetProcAddress(name));
++    require(f!=nullptr,name);
++    return f;
++}
++inline EGLDisplay initialize() {
++    for(const char *s: {"DISPLAY","WAYLAND_DISPLAY","EGL_PLATFORM","MESA_LOADER_DRIVER_OVERRIDE",
++         "GALLIUM_DRIVER","MESA_GL_VERSION_OVERRIDE","MESA_GLES_VERSION_OVERRIDE",
++         "MESA_GLSL_VERSION_OVERRIDE","MESA_EXTENSION_OVERRIDE","LIBGL_ALWAYS_SOFTWARE",
++         "DRI_PRIME","V3D_DEBUG","LD_AUDIT","LIBGL_DRIVERS_PATH","GBM_BACKEND"})
++        require(!std::getenv(s),s);
++#ifdef COMMAND_EGL_TRACE_ONLY
++    const char *shim=std::getenv("LD_PRELOAD");
++    require(shim && std::strstr(shim,"libv3d_noop_drm_shim.so") && access("/sys/class/drm/card0",F_OK)!=0,"offline only");
++#else
++    require(!std::getenv("LD_PRELOAD") && geteuid()!=0,"unprivileged");
++#endif
++    const char *ext=eglQueryString(EGL_NO_DISPLAY,EGL_EXTENSIONS);
++    require(has(ext,"EGL_EXT_platform_device") && has(ext,"EGL_EXT_platform_base"),"platform");
++    require(has(ext,"EGL_EXT_device_base") ||
++            (has(ext,"EGL_EXT_device_enumeration") && has(ext,"EGL_EXT_device_query")),"enumeration");
++    auto list=proc<PFNEGLQUERYDEVICESEXTPROC>("eglQueryDevicesEXT");
++    auto query=proc<PFNEGLQUERYDEVICESTRINGEXTPROC>("eglQueryDeviceStringEXT");
++    auto open=proc<PFNEGLGETPLATFORMDISPLAYEXTPROC>("eglGetPlatformDisplayEXT");
++    auto attr=proc<PFNEGLQUERYDISPLAYATTRIBEXTPROC>("eglQueryDisplayAttribEXT");
++    std::array<EGLDeviceEXT,16> devices{};
++    EGLint count=0,n=0;
++    require(list(0,nullptr,&count) && count>0 && count<=int(devices.size()),"count");
++    require(list(int(devices.size()),devices.data(),&n) && n==count,"list");
++    EGLDeviceEXT chosen=EGL_NO_DEVICE_EXT;
++    for(int i=0;i<n;i++){
++        auto d=devices[i];
++        auto tags=query(d,EGL_EXTENSIONS);
++        if(!has(tags,"EGL_EXT_device_drm_render_node") || has(tags,"EGL_MESA_device_software"))continue;
++        auto node=query(d,EGL_DRM_RENDER_NODE_FILE_EXT);
++        if(!node || std::strcmp(node,"/dev/dri/renderD128"))continue;
++#ifndef COMMAND_EGL_TRACE_ONLY
++        struct stat st{};
++        require(!lstat(node,&st)&&S_ISCHR(st.st_mode)&&major(st.st_rdev)==226&&minor(st.st_rdev)==128,"render node");
++#endif
++        require(chosen==EGL_NO_DEVICE_EXT,"duplicate");
++        chosen=d;
++    }
++    require(chosen!=EGL_NO_DEVICE_EXT,"renderD128");
++    auto dpy=open(EGL_PLATFORM_DEVICE_EXT,chosen,nullptr);
++    require(dpy!=EGL_NO_DISPLAY && eglInitialize(dpy,nullptr,nullptr),"initialize");
++    EGLAttrib identity=0;
++    require(attr(dpy,EGL_DEVICE_EXT,&identity) && reinterpret_cast<EGLDeviceEXT>(identity)==chosen,"display association");
++    const char *display=eglQueryString(dpy,EGL_EXTENSIONS);
++    require(has(display,"EGL_KHR_no_config_context") && has(display,"EGL_KHR_surfaceless_context"),"surfaceless");
++    return dpy;
++}
++}
+diff --git a/base/edge.cpp b/src/edge.cpp
+index bedacd7..ba5d9ae 100644
+--- a/base/edge.cpp
++++ b/src/edge.cpp
+@@ -1,8 +1,5 @@
+ // SPDX-License-Identifier: MIT
+-// Off-board double vertex fetch. The trace target never clears or reads back.
+-#if defined(REFERENCE) == defined(TRACE)
+-#error Select either REFERENCE or TRACE
+-#endif
++#include "isolated.hpp"
+ #define GL_GLEXT_PROTOTYPES 1
+ #include <GL/gl.h>
+ #include <GL/glext.h>
+@@ -76,7 +73,7 @@ void main(){color=result;})");
+     }
+     glBufferData(GL_ARRAY_BUFFER,sizeof data,data,GL_STATIC_DRAW);
+     glDrawArrays(GL_POINTS,0,1);glFlush();CHECK(!glGetError());
+-#ifdef REFERENCE
++#ifndef TRACE
+     Pixel got{};glReadPixels(0,0,1,1,GL_RGBA_INTEGER,GL_UNSIGNED_INT,got.data());CHECK(!glGetError()&&got==expected);
+ #endif
+     std::printf("EDGE mode=%u attrs=%u expected=%08x,%08x,%08x,%08x\n",mode,n,expected[0],expected[1],expected[2],expected[3]);
+@@ -85,19 +82,8 @@ void main(){color=result;})");
+ int main(int argc,char**){
+     setvbuf(stdout,nullptr,_IOLBF,0);
+     if(argc!=1)return 64;
+-    struct stat st{};
+-    CHECK(lstat("/dev/dri",&st)<0 && errno==ENOENT);
+-    for(auto key:{"MESA_GL_VERSION_OVERRIDE","MESA_GLES_VERSION_OVERRIDE","MESA_GLSL_VERSION_OVERRIDE",
+-                  "MESA_EXTENSION_OVERRIDE","GALLIUM_DRIVER","MESA_LOADER_DRIVER_OVERRIDE",
+-                  "LIBGL_ALWAYS_SOFTWARE","V3D_DEBUG","LD_AUDIT"})CHECK(!getenv(key));
+-#ifdef TRACE
+-    auto mod=getenv("LD_PRELOAD");
+-    CHECK(mod&&std::strstr(mod,"libv3d_noop_drm_shim.so"));
+-#else
+-    CHECK(!getenv("LD_PRELOAD"));
+-#endif
+-    auto d=eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA,EGL_DEFAULT_DISPLAY,nullptr);
+-    CHECK(d&&eglInitialize(d,nullptr,nullptr)&&eglBindAPI(EGL_OPENGL_API));
++    auto d=isolated::begin();
++    CHECK(eglBindAPI(EGL_OPENGL_API));
+     EGLint attrs[]={EGL_CONTEXT_MAJOR_VERSION,4,EGL_CONTEXT_MINOR_VERSION,0,
+         EGL_CONTEXT_OPENGL_PROFILE_MASK,EGL_CONTEXT_OPENGL_CORE_PROFILE_BIT,EGL_NONE};
+     auto ctx=eglCreateContext(d,EGL_NO_CONFIG_KHR,EGL_NO_CONTEXT,attrs);
+@@ -106,12 +92,7 @@ int main(int argc,char**){
+     auto v=reinterpret_cast<const char*>(glGetString(GL_VERSION));
+     auto l=reinterpret_cast<const char*>(glGetString(GL_SHADING_LANGUAGE_VERSION));
+     CHECK(r&&v&&l);
+-    std::printf("OFFLINE %s %s GLSL %s\n",r,v,l);
+-#ifdef TRACE
+-    CHECK(!std::strcmp(r,"V3D 7.1.10.2") && std::strstr(v,"Mesa 27.0.0-devel (git-5040b58efe)"));
+-#else
+-    CHECK(!std::strncmp(r,"llvmpipe",8));
+-#endif
++    isolated::identify(false,r,v,l);
+     GLint major=0,profile=0,count=0;
+     glGetIntegerv(GL_MAJOR_VERSION,&major);
+     glGetIntegerv(GL_CONTEXT_PROFILE_MASK,&profile);
+@@ -132,6 +113,9 @@ int main(int argc,char**){
+     glViewport(0,0,1,1);
+     for(unsigned mode=0;mode<=4;mode++)run(mode);
+     glDeleteRenderbuffers(1,&b);glDeleteFramebuffers(1,&f);CHECK(!glGetError());
++#ifdef DEVICE
++    glFinish(); CHECK(!glGetError()); CHECK(!sleep(2));
++#endif
+     CHECK(eglMakeCurrent(d,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT));
+     CHECK(eglDestroyContext(d,ctx)&&eglTerminate(d));
+     std::puts("EDGE_END");
+diff --git a/base/fetch.cpp b/src/fetch.cpp
+index 1181372..0cd13ae 100644
+--- a/base/fetch.cpp
++++ b/src/fetch.cpp
+@@ -1,8 +1,5 @@
+ // SPDX-License-Identifier: MIT
+-// Off-board double vertex fetch. The trace target never clears or reads back.
+-#if defined(REFERENCE) == defined(TRACE)
+-#error Select either REFERENCE or TRACE
+-#endif
++#include "isolated.hpp"
+ #define GL_GLEXT_PROTOTYPES 1
+ #include <GL/gl.h>
+ #include <GL/glext.h>
+@@ -83,7 +80,7 @@ void main(){outLo=lo;outHi=hi;outStamp=stamp;}
+     CHECK(ok);return p;
+ }
+ 
+-#ifdef REFERENCE
++#ifndef TRACE
+ static constexpr Pixel blank={0x5a4b3c2d,0x6c7d8e9f,0xa1b2c3d4,0x76543210};
+ static void verify(unsigned id,unsigned pass){
+     for(unsigned plane=0;plane<3;plane++){
+@@ -152,7 +149,7 @@ static void run(unsigned id){
+     const auto offset=reinterpret_cast<void*>(sizeof(GLushort));
+     for(unsigned pass=0;pass<3;pass++){
+         glVertexAttribDivisor(loc,pass==2?2:0);
+-#ifdef REFERENCE
++#ifndef TRACE
+         for(GLint i=0;i<3;i++)glClearBufferuiv(GL_COLOR,i,blank.data());
+ #endif
+         CHECK(!glGetError());
+@@ -160,7 +157,7 @@ static void run(unsigned id){
+         else if(pass==1)glDrawElements(GL_POINTS,4,GL_UNSIGNED_SHORT,offset);
+         else glDrawElementsInstanced(GL_POINTS,4,GL_UNSIGNED_SHORT,offset,height);
+         glFlush();CHECK(!glGetError());
+-#ifdef REFERENCE
++#ifndef TRACE
+         verify(id,pass);
+ #endif
+         std::printf("DRAW %u %u vertices=%u divisor=%u\n",id,pass,pass==0?8u:pass==1?4u:16u,pass==2?2u:0u);
+@@ -171,19 +168,8 @@ static void run(unsigned id){
+ int main(int argc,char**){
+     setvbuf(stdout,nullptr,_IOLBF,0);
+     if(argc!=1)return 64;
+-    struct stat st{};
+-    CHECK(lstat("/dev/dri",&st)<0 && errno==ENOENT);
+-    for(auto key:{"MESA_GL_VERSION_OVERRIDE","MESA_GLES_VERSION_OVERRIDE","MESA_GLSL_VERSION_OVERRIDE",
+-                  "MESA_EXTENSION_OVERRIDE","GALLIUM_DRIVER","MESA_LOADER_DRIVER_OVERRIDE",
+-                  "LIBGL_ALWAYS_SOFTWARE","V3D_DEBUG","LD_AUDIT"})CHECK(!getenv(key));
+-#ifdef TRACE
+-    auto mod=getenv("LD_PRELOAD");
+-    CHECK(mod&&std::strstr(mod,"libv3d_noop_drm_shim.so"));
+-#else
+-    CHECK(!getenv("LD_PRELOAD"));
+-#endif
+-    auto d=eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA,EGL_DEFAULT_DISPLAY,nullptr);
+-    CHECK(d&&eglInitialize(d,nullptr,nullptr)&&eglBindAPI(EGL_OPENGL_API));
++    auto d=isolated::begin();
++    CHECK(eglBindAPI(EGL_OPENGL_API));
+     EGLint attrs[]={EGL_CONTEXT_MAJOR_VERSION,4,EGL_CONTEXT_MINOR_VERSION,0,
+         EGL_CONTEXT_OPENGL_PROFILE_MASK,EGL_CONTEXT_OPENGL_CORE_PROFILE_BIT,EGL_NONE};
+     auto ctx=eglCreateContext(d,EGL_NO_CONFIG_KHR,EGL_NO_CONTEXT,attrs);
+@@ -192,12 +178,7 @@ int main(int argc,char**){
+     auto v=reinterpret_cast<const char*>(glGetString(GL_VERSION));
+     auto l=reinterpret_cast<const char*>(glGetString(GL_SHADING_LANGUAGE_VERSION));
+     CHECK(r&&v&&l);
+-    std::printf("OFFLINE %s %s GLSL %s\n",r,v,l);
+-#ifdef TRACE
+-    CHECK(!std::strcmp(r,"V3D 7.1.10.2") && std::strstr(v,"Mesa 27.0.0-devel (git-5040b58efe)"));
+-#else
+-    CHECK(!std::strncmp(r,"llvmpipe",8));
+-#endif
++    isolated::identify(false,r,v,l);
+     GLint major=0,profile=0,count=0;
+     glGetIntegerv(GL_MAJOR_VERSION,&major);
+     glGetIntegerv(GL_CONTEXT_PROFILE_MASK,&profile);
+@@ -222,11 +203,14 @@ int main(int argc,char**){
+     glViewport(0,0,width,height);CHECK(!glGetError());
+     for(unsigned i=0;i<sizeof(cases)/sizeof(cases[0]);i++)run(i);
+     glDeleteRenderbuffers(3,rb);glDeleteFramebuffers(1,&fb);CHECK(!glGetError());
++#ifdef DEVICE
++    glFinish(); CHECK(!glGetError()); CHECK(!sleep(2));
++#endif
+     CHECK(eglMakeCurrent(d,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT));
+     CHECK(eglDestroyContext(d,ctx)&&eglTerminate(d));
+ #ifdef TRACE
+     std::puts("TRACE_ONLY draws=18 pixels_checked=0");
+ #else
+-    std::puts("REFERENCE_PASS draws=18 active=168 inactive=408 doubles=476 words=6912");
++    std::puts("PIXEL_PASS draws=18 active=168 inactive=408 doubles=476 words=6912");
+ #endif
+ }
+diff --git a/src/isolated.hpp b/src/isolated.hpp
+new file mode 100644
+index 0000000..dabe53f
+--- /dev/null
++++ b/src/isolated.hpp
+@@ -0,0 +1,46 @@
++// SPDX-License-Identifier: MIT
++#pragma once
++#if defined(DEVICE) + defined(REFERENCE) + defined(TRACE) != 1
++#error select one client
++#endif
++#if defined(COMMAND_EGL_TRACE_ONLY) != defined(TRACE)
++#error invalid trace configuration
++#endif
++#include "device.hpp"
++#include <cerrno>
++namespace isolated {
++inline EGLDisplay begin(){
++    using headless_v3d::require;
++    require(geteuid()!=0,"unprivileged");
++    for(auto name:{"DISPLAY","WAYLAND_DISPLAY","EGL_PLATFORM","MESA_GL_VERSION_OVERRIDE",
++      "MESA_GLES_VERSION_OVERRIDE","MESA_EXTENSION_OVERRIDE","MESA_GLSL_VERSION_OVERRIDE",
++      "GALLIUM_DRIVER","MESA_LOADER_DRIVER_OVERRIDE","V3D_DEBUG","LIBGL_ALWAYS_SOFTWARE",
++      "V3D_GPU_ID","LD_AUDIT","DRI_PRIME","GBM_BACKEND"}) require(!getenv(name),name);
++#ifndef DEVICE
++    struct stat st{};
++    require(lstat("/dev/dri",&st)<0 && errno==ENOENT,"off-device only");
++#endif
++#ifdef REFERENCE
++    require(!getenv("LD_PRELOAD") && !getenv("LIBGL_DRIVERS_PATH"),"reference");
++    auto d=eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA,EGL_DEFAULT_DISPLAY,nullptr);
++    require(d && eglInitialize(d,nullptr,nullptr),"reference init");
++    return d;
++#else
++    return headless_v3d::initialize();
++#endif
++}
++inline void identify(bool es, const char *r,const char *v,const char *lang){
++    using headless_v3d::require;
++    require(r&&v&&lang,"context");
++    fprintf(stderr,"CONTEXT %s %s GLSL %s\n",r,v,lang);
++#ifdef REFERENCE
++    (void)es;
++    require(!strncmp(r,"llvmpipe",8),"software reference");
++#else
++    require(!strcmp(r,"V3D 7.1.10.2"),"V3D");
++    require(!strcmp(v,es?"OpenGL ES 3.2 Mesa 27.0.0-devel (git-5040b58efe)":
++        "4.0 (Core Profile) Mesa 27.0.0-devel (git-5040b58efe)"),"driver");
++    require(!strcmp(lang,es?"OpenGL ES GLSL ES 3.20":"4.00"),"language");
++#endif
++}
++}
+diff --git a/src/observe.cpp b/src/observe.cpp
+new file mode 100644
+index 0000000..30cfa25
+--- /dev/null
++++ b/src/observe.cpp
+@@ -0,0 +1,21 @@
++// SPDX-License-Identifier: MIT
++// Offline packet counter between the private V3D driver and the no-op DRM shim.
++#include <cstdio>
++#include <cstdlib>
++#include <dlfcn.h>
++#include "drm-uapi/v3d_drm.h"
++extern "C" int drmIoctl(int fd,unsigned long request,void *arg) {
++    using Call=int(*)(int,unsigned long,void*);
++    static auto call=reinterpret_cast<Call>(dlsym(RTLD_NEXT,"drmIoctl"));
++    if (!call) std::abort();
++    int rc=call(fd,request,arg);
++    if(request==DRM_IOCTL_V3D_SUBMIT_CSD){
++        auto &job=*static_cast<drm_v3d_submit_csd*>(arg);
++        printf("CSD %d %u %u %u %u %u %u\n",rc,job.bo_handle_count,job.cfg[0]>>16,
++            job.cfg[1]>>16,job.cfg[2]>>16,job.cfg[3],job.cfg[4]);
++    }else if (request==DRM_IOCTL_V3D_SUBMIT_CL){
++        auto &job=*static_cast<drm_v3d_submit_cl*>(arg);
++        printf("CL %d %u bcl=%u\n",rc,job.bo_handle_count,job.bcl_end-job.bcl_start);
++    }
++    return rc;
++}
+diff --git a/src/provider.sha b/src/provider.sha
+new file mode 100644
+index 0000000..cc30849
+--- /dev/null
++++ b/src/provider.sha
+@@ -0,0 +1,2 @@
++adb60e8a9114b83c48605ed54d522daa13ad082aa5abf7198f524bd4493d2e22  loader/libexpat.so.1
++0483f99888ba2a76501204f447a65a0d1d4537710a3b3679ec2a36a0b6e4b513  loader/libgallium-27.0.0-devel.so
+diff --git a/base/transition.cpp b/src/transition.cpp
+index 3c36c95..dfd8ae1 100644
+--- a/base/transition.cpp
++++ b/src/transition.cpp
+@@ -1,8 +1,5 @@
+ // SPDX-License-Identifier: MIT
+-// Desktop GL 4.0 off-board. Only the software reference reads pixels.
+-#if defined(REFERENCE) == defined(TRACE)
+-#error Select exactly one of REFERENCE or TRACE
+-#endif
++#include "isolated.hpp"
+ #define GL_GLEXT_PROTOTYPES 1
+ #include <GL/gl.h>
+ #include <GL/glext.h>
+@@ -82,21 +79,11 @@ void main(){ color=uvec4(99u, uint(gl_ViewportIndex), uint(round(gl_FragCoord.z*
+     return p;
+ }
+ 
+-int main() {
++int main(int argc,char**) {
++    if(argc!=1)return 64;
+     std::setvbuf(stdout,nullptr,_IOLBF,0);
+-    struct stat st{};
+-    CHECK(lstat("/dev/dri",&st)<0 && errno==ENOENT);
+-    for(auto key:{"MESA_GL_VERSION_OVERRIDE","MESA_GLES_VERSION_OVERRIDE","MESA_GLSL_VERSION_OVERRIDE",
+-                  "MESA_EXTENSION_OVERRIDE","GALLIUM_DRIVER","MESA_LOADER_DRIVER_OVERRIDE",
+-                  "LIBGL_ALWAYS_SOFTWARE","V3D_DEBUG","LD_AUDIT"})CHECK(!std::getenv(key));
+-#ifdef TRACE
+-    auto mod=std::getenv("LD_PRELOAD");
+-    CHECK(mod && std::strstr(mod,"libv3d_noop_drm_shim.so"));
+-#else
+-    CHECK(!std::getenv("LD_PRELOAD"));
+-#endif
+-    auto d=eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA,EGL_DEFAULT_DISPLAY,nullptr);
+-    CHECK(d && eglInitialize(d,nullptr,nullptr) && eglBindAPI(EGL_OPENGL_API));
++    auto d=isolated::begin();
++    CHECK(eglBindAPI(EGL_OPENGL_API));
+     EGLint attrs[]={EGL_CONTEXT_MAJOR_VERSION,4,EGL_CONTEXT_MINOR_VERSION,0,
+                     EGL_CONTEXT_OPENGL_PROFILE_MASK,EGL_CONTEXT_OPENGL_CORE_PROFILE_BIT,EGL_NONE};
+     auto ctx=eglCreateContext(d,EGL_NO_CONFIG_KHR,EGL_NO_CONTEXT,attrs);
+@@ -105,12 +92,7 @@ int main() {
+     auto v=reinterpret_cast<const char*>(glGetString(GL_VERSION));
+     auto lang=reinterpret_cast<const char*>(glGetString(GL_SHADING_LANGUAGE_VERSION));
+     CHECK(r && v && lang);
+-    std::printf("OFFLINE %s %s GLSL %s\n",r,v,lang);
+-#ifdef TRACE
+-    CHECK(!std::strcmp(r,"V3D 7.1.10.2") && std::strstr(v,"Mesa 27.0.0-devel (git-5040b58efe)"));
+-#else
+-    CHECK(!std::strncmp(r,"llvmpipe (",10));
+-#endif
++    isolated::identify(false,r,v,lang);
+     GLint major=0,profile=0,n=0,limit=0;
+     glGetIntegerv(GL_MAJOR_VERSION,&major);
+     glGetIntegerv(GL_CONTEXT_PROFILE_MASK,&profile);
+@@ -157,7 +139,7 @@ int main() {
+         if(phase==5)glUseProgram(a);
+         if(phase==6||phase==7||phase==9)glUniform1f(loc,z);
+         if(phase==8)glDepthRangeIndexed(13,.5,.5);
+-#ifdef REFERENCE
++#ifndef TRACE
+         const GLuint blank[4]={0,0,0,0};
+         glClearBufferuiv(GL_COLOR,0,blank);
+ #endif
+@@ -166,7 +148,7 @@ int main() {
+         glEndTransformFeedback();
+         glFlush();
+         CHECK(glGetError()==GL_NO_ERROR);
+-#ifdef REFERENCE
++#ifndef TRACE
+         float captured[12]{};
+         glGetBufferSubData(GL_TRANSFORM_FEEDBACK_BUFFER,0,sizeof(captured),captured);
+         for(int vtx=0;vtx<3;++vtx){
+@@ -205,11 +187,14 @@ int main() {
+     glDeleteFramebuffers(1,&fb);
+     glDeleteVertexArrays(1,&vao);
+     CHECK(!glGetError());
++#ifdef DEVICE
++    glFinish(); CHECK(!glGetError()); CHECK(!sleep(2));
++#endif
+     CHECK(eglMakeCurrent(d,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT));
+     CHECK(eglDestroyContext(d,ctx) && eglTerminate(d));
+ #ifdef TRACE
+     std::puts("TRACE_ONLY draws=10 pixels_checked=0");
+ #else
+-    std::puts("REFERENCE_PASS draws=10 pixels=10240 feedback_words=120");
++    std::puts("PIXEL_PASS draws=10 pixels=10240 feedback_words=120");
+ #endif
+ }
+diff --git a/src/untouched.sha b/src/untouched.sha
+new file mode 100644
+index 0000000..cd60d11
+--- /dev/null
++++ b/src/untouched.sha
+@@ -0,0 +1,4 @@
++9984fda70ccaf7b8c99cd836543741d0f96715fcdab96b83af2169b6bcd6479d  mc-build-pf/compile_commands.json
++196c383d3736404e627be4066bd2447e2345682070b4b7da28d5b6a4db7c4832  mc-build-pf/meson-private/coredata.dat
++0e62f7dfbe0dbc2151e12a7071d8c538a5599b995e03d7abd57e997684c1870f  mc-build-pf/meson-info/intro-buildoptions.json
++b41f692de1e6b3f916947253d4e9ca51a07476e362a0d89b5b2195e63d69432c  mc-build-pf/src/gallium/targets/dri/libgallium-27.0.0-devel.so
+diff --git a/base/view.cpp b/src/view.cpp
+index e924666..f212fb5 100644
+--- a/base/view.cpp
++++ b/src/view.cpp
+@@ -1,8 +1,5 @@
+ // SPDX-License-Identifier: MIT
+-// Desktop GL 4.0 off-board. Only the software reference reads pixels.
+-#if defined(REFERENCE) == defined(TRACE)
+-#error Select exactly one of REFERENCE or TRACE
+-#endif
++#include "isolated.hpp"
+ #define GL_GLEXT_PROTOTYPES 1
+ #include <GL/gl.h>
+ #include <GL/glext.h>
+@@ -147,7 +144,7 @@ static void check_state(const State &s) {
+     }
+ }
+ 
+-#ifdef REFERENCE
++#ifndef TRACE
+ using Pixel=std::array<GLuint,4>;
+ static constexpr Pixel blank={0xdeadbeef,0xcafed00d,0xff00ff00,0xffffffff};
+ static unsigned verify(const State &s,int phase) {
+@@ -184,21 +181,11 @@ static unsigned verify(const State &s,int phase) {
+ }
+ #endif
+ 
+-int main() {
++int main(int argc,char**) {
++    if(argc!=1)return 64;
+     std::setvbuf(stdout,nullptr,_IOLBF,0);
+-    struct stat st{};
+-    CHECK(lstat("/dev/dri",&st)<0 && errno==ENOENT);
+-    for(auto key:{"MESA_GL_VERSION_OVERRIDE","MESA_GLES_VERSION_OVERRIDE","MESA_GLSL_VERSION_OVERRIDE",
+-                  "MESA_EXTENSION_OVERRIDE","GALLIUM_DRIVER","MESA_LOADER_DRIVER_OVERRIDE",
+-                  "LIBGL_ALWAYS_SOFTWARE","V3D_DEBUG","LD_AUDIT"})CHECK(!std::getenv(key));
+-#ifdef TRACE
+-    auto mod=std::getenv("LD_PRELOAD");
+-    CHECK(mod && std::strstr(mod,"libv3d_noop_drm_shim.so"));
+-#else
+-    CHECK(!std::getenv("LD_PRELOAD"));
+-#endif
+-    auto d=eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA,EGL_DEFAULT_DISPLAY,nullptr);
+-    CHECK(d && eglInitialize(d,nullptr,nullptr) && eglBindAPI(EGL_OPENGL_API));
++    auto d=isolated::begin();
++    CHECK(eglBindAPI(EGL_OPENGL_API));
+     EGLint attrs[]={EGL_CONTEXT_MAJOR_VERSION,4,EGL_CONTEXT_MINOR_VERSION,0,
+                     EGL_CONTEXT_OPENGL_PROFILE_MASK,EGL_CONTEXT_OPENGL_CORE_PROFILE_BIT,EGL_NONE};
+     auto ctx=eglCreateContext(d,EGL_NO_CONFIG_KHR,EGL_NO_CONTEXT,attrs);
+@@ -207,12 +194,7 @@ int main() {
+     auto v=reinterpret_cast<const char*>(glGetString(GL_VERSION));
+     auto lang=reinterpret_cast<const char*>(glGetString(GL_SHADING_LANGUAGE_VERSION));
+     CHECK(r && v && lang);
+-    std::printf("OFFLINE %s %s GLSL %s\n",r,v,lang);
+-#ifdef TRACE
+-    CHECK(!std::strcmp(r,"V3D 7.1.10.2") && std::strstr(v,"Mesa 27.0.0-devel (git-5040b58efe)"));
+-#else
+-    CHECK(!std::strncmp(r,"llvmpipe (",10));
+-#endif
++    isolated::identify(false,r,v,lang);
+     GLint major=0,profile=0,n=0,limit=0;
+     glGetIntegerv(GL_MAJOR_VERSION,&major);
+     glGetIntegerv(GL_CONTEXT_PROFILE_MASK,&profile);
+@@ -241,11 +223,11 @@ int main() {
+     glUseProgram(p);
+     GLint loc=glGetUniformLocation(p,"phase");
+     CHECK(loc>=0 && !glGetError());
+-#ifdef REFERENCE
++#ifndef TRACE
+     unsigned active=0;
+ #endif
+     for(int phase=0;phase<3;++phase) {
+-#ifdef REFERENCE
++#ifndef TRACE
+         glDisable(GL_SCISSOR_TEST);
+         glClearBufferuiv(GL_COLOR,0,blank.data());
+         CHECK(!glGetError());
+@@ -257,7 +239,7 @@ int main() {
+         glFlush();
+         CHECK(!glGetError());
+         check_state(s);
+-#ifdef REFERENCE
++#ifndef TRACE
+         active+=verify(s,phase);
+ #endif
+         std::printf("DRAW phase=%d primitives=16 viewports=16\n",phase);
+@@ -268,12 +250,15 @@ int main() {
+     glDeleteFramebuffers(1,&fb);
+     glDeleteVertexArrays(1,&vao);
+     CHECK(!glGetError());
++#ifdef DEVICE
++    glFinish(); CHECK(!glGetError()); CHECK(!sleep(2));
++#endif
+     CHECK(eglMakeCurrent(d,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT));
+     CHECK(eglDestroyContext(d,ctx) && eglTerminate(d));
+ #ifdef TRACE
+     std::puts("TRACE_ONLY draws=3 primitives=48 indexed_states=96 pixels_checked=0");
+ #else
+-    std::printf("REFERENCE_PASS draws=3 primitives=48 indexed_states=96 active=%u blank=%u pixels=3072 words=12288\n",
++    std::printf("PIXEL_PASS draws=3 primitives=48 indexed_states=96 active=%u blank=%u pixels=3072 words=12288\n",
+                 active,3072-active);
+ #endif
+ }
+diff --git a/base/viewes.cpp b/src/viewes.cpp
+index ab3fd8d..1c90503 100644
+--- a/base/viewes.cpp
++++ b/src/viewes.cpp
+@@ -1,8 +1,5 @@
+ // SPDX-License-Identifier: MIT
+-// OpenGL ES 3.2 off-board. Only the software reference reads pixels.
+-#if defined(REFERENCE) == defined(TRACE)
+-#error Select exactly one of REFERENCE or TRACE
+-#endif
++#include "isolated.hpp"
+ #define GL_GLEXT_PROTOTYPES 1
+ #include <GLES3/gl32.h>
+ #include <GLES2/gl2ext.h>
+@@ -162,7 +159,7 @@ static void check_state(const State &s) {
+     }
+ }
+ 
+-#ifdef REFERENCE
++#ifndef TRACE
+ using Pixel=std::array<GLuint,4>;
+ static constexpr Pixel blank={0xdeadbeef,0xcafed00d,0xff00ff00,0xffffffff};
+ static unsigned verify(const State &s,int phase) {
+@@ -199,21 +196,11 @@ static unsigned verify(const State &s,int phase) {
+ }
+ #endif
+ 
+-int main() {
++int main(int argc,char**) {
++    if(argc!=1)return 64;
+     std::setvbuf(stdout,nullptr,_IOLBF,0);
+-    struct stat st{};
+-    CHECK(lstat("/dev/dri",&st)<0 && errno==ENOENT);
+-    for(auto key:{"MESA_GL_VERSION_OVERRIDE","MESA_GLES_VERSION_OVERRIDE","MESA_GLSL_VERSION_OVERRIDE",
+-                  "MESA_EXTENSION_OVERRIDE","GALLIUM_DRIVER","MESA_LOADER_DRIVER_OVERRIDE",
+-                  "LIBGL_ALWAYS_SOFTWARE","V3D_DEBUG","LD_AUDIT"})CHECK(!std::getenv(key));
+-#ifdef TRACE
+-    auto mod=std::getenv("LD_PRELOAD");
+-    CHECK(mod && std::strstr(mod,"libv3d_noop_drm_shim.so"));
+-#else
+-    CHECK(!std::getenv("LD_PRELOAD"));
+-#endif
+-    auto d=eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA,EGL_DEFAULT_DISPLAY,nullptr);
+-    CHECK(d && eglInitialize(d,nullptr,nullptr) && eglBindAPI(EGL_OPENGL_ES_API));
++    auto d=isolated::begin();
++    CHECK(eglBindAPI(EGL_OPENGL_ES_API));
+     EGLint attrs[]={EGL_CONTEXT_MAJOR_VERSION,3,EGL_CONTEXT_MINOR_VERSION,2,EGL_NONE};
+     auto ctx=eglCreateContext(d,EGL_NO_CONFIG_KHR,EGL_NO_CONTEXT,attrs);
+     CHECK(ctx && eglMakeCurrent(d,EGL_NO_SURFACE,EGL_NO_SURFACE,ctx));
+@@ -221,12 +208,7 @@ int main() {
+     auto v=reinterpret_cast<const char*>(glGetString(GL_VERSION));
+     auto lang=reinterpret_cast<const char*>(glGetString(GL_SHADING_LANGUAGE_VERSION));
+     CHECK(r && v && lang);
+-    std::printf("OFFLINE %s %s GLSL %s\n",r,v,lang);
+-#ifdef TRACE
+-    CHECK(!std::strcmp(r,"V3D 7.1.10.2") && std::strstr(v,"Mesa 27.0.0-devel (git-5040b58efe)"));
+-#else
+-    CHECK(!std::strncmp(r,"llvmpipe (",10));
+-#endif
++    isolated::identify(true,r,v,lang);
+     GLint major=0,minor=0,n=0,limit=0;
+     glGetIntegerv(GL_MAJOR_VERSION,&major);
+     glGetIntegerv(GL_MINOR_VERSION,&minor);
+@@ -273,11 +255,11 @@ int main() {
+     glUseProgram(p);
+     GLint loc=glGetUniformLocation(p,"phase");
+     CHECK(loc>=0 && !glGetError());
+-#ifdef REFERENCE
++#ifndef TRACE
+     unsigned active=0;
+ #endif
+     for(int phase=0;phase<3;++phase) {
+-#ifdef REFERENCE
++#ifndef TRACE
+         glDisable(GL_SCISSOR_TEST);
+         glClearBufferuiv(GL_COLOR,0,blank.data());
+         CHECK(!glGetError());
+@@ -289,7 +271,7 @@ int main() {
+         glFlush();
+         CHECK(!glGetError());
+         check_state(s);
+-#ifdef REFERENCE
++#ifndef TRACE
+         active+=verify(s,phase);
+ #endif
+         std::printf("DRAW phase=%d primitives=16 viewports=16\n",phase);
+@@ -300,12 +282,15 @@ int main() {
+     glDeleteFramebuffers(1,&fb);
+     glDeleteVertexArrays(1,&vao);
+     CHECK(!glGetError());
++#ifdef DEVICE
++    glFinish(); CHECK(!glGetError()); CHECK(!sleep(2));
++#endif
+     CHECK(eglMakeCurrent(d,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT));
+     CHECK(eglDestroyContext(d,ctx) && eglTerminate(d));
+ #ifdef TRACE
+     std::puts("TRACE_ONLY draws=3 primitives=48 indexed_states=96 pixels_checked=0");
+ #else
+-    std::printf("REFERENCE_PASS draws=3 primitives=48 indexed_states=96 active=%u blank=%u pixels=3072 words=12288\n",
++    std::printf("PIXEL_PASS draws=3 primitives=48 indexed_states=96 active=%u blank=%u pixels=3072 words=12288\n",
+                 active,3072-active);
+ #endif
+ }

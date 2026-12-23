@@ -1,0 +1,70 @@
+diff --git a/src/broadcom/vulkan/v3dv_cmd_buffer.c b/src/broadcom/vulkan/v3dv_cmd_buffer.c
+index 18326fa..ab9b41d 100644
+--- a/src/broadcom/vulkan/v3dv_cmd_buffer.c
++++ b/src/broadcom/vulkan/v3dv_cmd_buffer.c
+@@ -3208,9 +3208,10 @@ v3dv_cmd_buffer_emit_pre_draw(struct v3dv_cmd_buffer *cmd_buffer,
+     * calls to ensure this flush always happens and there is never a chance of
+     * overflowing the binner.
+     */
+-   if ((dyn->ia.primitive_topology == VK_PRIMITIVE_TOPOLOGY_POINT_LIST &&
+-       !job->emitted_default_point_size) ||
+-       device->devinfo.ver == 42) {
++   if (device->devinfo.ver == 42 ||
++       (!job->emitted_default_point_size &&
++        v3dv_raster_topology(pipeline, vk_topology_to_mesa(dyn->ia.primitive_topology)) ==
++           MESA_PRIM_POINTS)) {
+       v3d_X((&device->devinfo), cmd_buffer_emit_default_point_size)(cmd_buffer);
+    }
+ 
+diff --git a/src/broadcom/vulkan/v3dv_pipeline.h b/src/broadcom/vulkan/v3dv_pipeline.h
+index e027447..95b1864 100644
+--- a/src/broadcom/vulkan/v3dv_pipeline.h
++++ b/src/broadcom/vulkan/v3dv_pipeline.h
+@@ -576,6 +576,31 @@ struct v3dv_pipeline {
+    uint8_t stencil_cfg[2][V3DV_STENCIL_CFG_LENGTH];
+ };
+ 
++/* Mirror pipeline_output_topology() at draw time. NIR can be absent on a
++ * cache or binary hit, so use the final compiled stage's execution modes.
++ * Keep input assembly topology for the primitive packet and IA queries.
++ */
++static inline enum mesa_prim
++v3dv_raster_topology(const struct v3dv_pipeline *pipeline, enum mesa_prim ia)
++{
++   if (pipeline->has_gs) {
++      const struct v3d_gs_prog_data *gs =
++         pipeline->shared_data->variants[BROADCOM_SHADER_GEOMETRY]->prog_data.gs;
++      return (enum mesa_prim)gs->out_prim_type;
++   }
++
++   if (pipeline->has_tess) {
++      const struct v3d_tes_prog_data *tes =
++         pipeline->shared_data->variants[BROADCOM_SHADER_TESS_EVAL]->prog_data.tes;
++      if (tes->tess_point_mode)
++         return MESA_PRIM_POINTS;
++      return tes->tess_mode == TESS_PRIMITIVE_ISOLINES ?
++             MESA_PRIM_LINES : MESA_PRIM_TRIANGLES;
++   }
++
++   return ia;
++}
++
+ /* VK_EXT_vertex_input_dynamic_state: the pipeline's vertex input fields,
+  * built at draw time from the command buffer's vertex input state.
+  */
+diff --git a/src/broadcom/vulkan/v3dvx_cmd_buffer.c b/src/broadcom/vulkan/v3dvx_cmd_buffer.c
+index cddd840..1bb5c9e 100644
+--- a/src/broadcom/vulkan/v3dvx_cmd_buffer.c
++++ b/src/broadcom/vulkan/v3dvx_cmd_buffer.c
+@@ -2236,8 +2236,9 @@ v3dX(cmd_buffer_emit_configuration_bits)(struct v3dv_cmd_buffer *cmd_buffer)
+       if (!dyn->rs.rasterizer_discard_enable) {
+          assert(BITSET_TEST(dyn->set, MESA_VK_DYNAMIC_RS_CULL_MODE));
+          assert(BITSET_TEST(dyn->set, MESA_VK_DYNAMIC_RS_FRONT_FACE));
+-         const enum mesa_prim reduced_prim =
+-            u_reduced_prim(vk_topology_to_mesa(dyn->ia.primitive_topology));
++         const enum mesa_prim reduced_prim = u_reduced_prim(
++            v3dv_raster_topology(pipeline,
++                                 vk_topology_to_mesa(dyn->ia.primitive_topology)));
+          /* When drawing points and lines, they will be discarded if forward
+           * facing primitive is not enabled.
+           */

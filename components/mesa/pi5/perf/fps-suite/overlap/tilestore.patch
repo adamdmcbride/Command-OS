@@ -1,0 +1,134 @@
+--- a/src/gallium/drivers/v3d/v3d_job.c
++++ b/src/gallium/drivers/v3d/v3d_job.c
+@@ -29,6 +29,7 @@
+ #include <xf86drm.h>
+ #include <libsync.h>
+ #include "v3d_context.h"
++#include "patches/store.hpp"
+ /* The OQ/semaphore packets are the same across V3D versions. */
+ #define V3D_VERSION 42
+ #include "broadcom/cle/v3dx_pack.h"
+@@ -420,7 +421,12 @@
+          * later on (except for msaa) if we don't find any other reason
+          * to disable it.
+          */
+-        job->can_use_double_buffer = !job->msaa && V3D_DBG(DOUBLE_BUFFER);
++        const struct v3d_device_info *device=&v3d->screen->devinfo;
++        job->can_use_double_buffer = !job->msaa &&
++                (V3D_DBG(DOUBLE_BUFFER) ||
++                 (device->ver == 71 && device->rev == 10 &&
++                  device->compat_rev == 2 && nr_cbufs == 1 &&
++                  cbufs[0].texture && !job->bbuf.texture && !job->sbuf.texture));
+         job->double_buffer = false;
+ 
+         memcpy(&job->key, &local_key, sizeof(local_key));
+@@ -614,10 +620,11 @@
+         if (!job->can_use_double_buffer)
+                 return;
+ 
+-         /* For now we only allow double buffer via envvar and only for jobs
+-          * that are not MSAA, which is incompatible.
+-          */
+-        assert(V3D_DBG(DOUBLE_BUFFER) && !job->msaa);
++        /* The framebuffer may have changed the sample count since
++         * v3d_get_job. Never change tile sizes for multisample jobs.
++         */
++        if (job->msaa || !job->bcl_tile_binning_mode_ptr)
++                return;
+ 
+         /* Tile loads are serialized against stores, in which case we don't get
+          * any benefits from enabling double-buffer and would just pay the price
+@@ -632,8 +639,37 @@
+         if (!job->store)
+                return;
+ 
+-        if (!v3d_double_buffer_score_ok(&job->double_buffer_score))
+-              return;
++        if (V3D_DBG(DOUBLE_BUFFER)) {
++                if (!v3d_double_buffer_score_ok(&job->double_buffer_score))
++                        return;
++        } else {
++                const struct v3d_device_info *d = &job->v3d->screen->devinfo;
++                const struct pipe_surface *c = &job->cbufs[0];
++                if (job->nr_cbufs != 1 || !c->texture || c->level ||
++                    c->texture->target != PIPE_TEXTURE_2D ||
++                    c->texture->array_size != 1 || c->texture->nr_samples > 1 ||
++                    (c->format != PIPE_FORMAT_B8G8R8A8_UNORM &&
++                     c->format != PIPE_FORMAT_B8G8R8X8_UNORM &&
++                     c->format != PIPE_FORMAT_R8G8B8A8_UNORM &&
++                     c->format != PIPE_FORMAT_R8G8B8X8_UNORM))
++                        return;
++                const unsigned layout = v3d_resource(c->texture)->slices[0].tiling;
++                const struct StoreJob state = {
++                        d->ver, d->rev, d->compat_rev,
++                        job->draw_width, job->draw_height,
++                        job->num_layers, job->draw_calls_queued,
++                        job->double_buffer_score.geom, job->double_buffer_score.render,
++                        job->store == PIPE_CLEAR_COLOR0 && !job->bbuf.texture &&
++                                !job->sbuf.texture,
++                        layout == V3D_TILING_UIF_NO_XOR || layout == V3D_TILING_UIF_XOR,
++                        (job->clear_tlb & PIPE_CLEAR_COLOR0) != 0,
++                        job->load != 0, job->msaa,
++                        job->tf_enabled || job->needs_primitives_generated,
++                        job->windowed,
++                };
++                if (!command_store_overlap(&state))
++                        return;
++        }
+ 
+         /* Enable double-buffer mode.
+          *
+--- a/src/gallium/drivers/v3d/v3dx_draw.c
++++ b/src/gallium/drivers/v3d/v3dx_draw.c
+@@ -2335,7 +2335,13 @@
+                 v3d->clear_region_drawn = job->load == PIPE_CLEAR_COLOR0 &&
+                                           job->store == PIPE_CLEAR_COLOR0;
+ 
+-        if (indirect && indirect->buffer)
++        if ((indirect && indirect->buffer) ||
++            (!V3D_DBG(DOUBLE_BUFFER) && job->can_use_double_buffer &&
++             (!v3d->prog.vs || !v3d->prog.fs || v3d->prog.bind_tes ||
++              v3d->rasterizer->base.rasterizer_discard || v3d->tf_stream ||
++              (uint64_t)draws[0].count * info->instance_count > 2048 ||
++              job->draw_calls_queued > 64 ||
++              job->double_buffer_score.geom > 200000)))
+                 job->can_use_double_buffer = false;
+         else
+                 update_double_buffer_score(job, draws[0].count * info->instance_count);
+--- a/src/gallium/drivers/v3d/patches/dispatch.cpp
++++ b/src/gallium/drivers/v3d/patches/dispatch.cpp
+@@ -1,4 +1,5 @@
+ // SPDX-License-Identifier: MIT
++#include "store.hpp"
+ #include "route.hpp"
+ #include "wide_loads.hpp"
+ #include "indexed.hpp"
+--- /dev/null
++++ b/src/gallium/drivers/v3d/patches/store.hpp
+@@ -0,0 +1,26 @@
++// SPDX-License-Identifier: MIT
++#pragma once
++// Decide only whether to try overlapping tile stores on a single
++// color surface. The driver still owns tile geometry, address and sync.
++struct StoreJob {
++    unsigned version, revision, compatibility;
++    unsigned width, height, layers, draws;
++    unsigned geometry, fragment;
++    bool color_only, tiled, cleared, reload, multisample, feedback, window;
++};
++#ifdef __cplusplus
++extern "C" bool command_store_overlap(const struct StoreJob *job)
++{
++    const StoreJob &j=*job;
++    // Keep the geometry ceiling. Permit a short fragment program on
++    // large surfaces where storing the previous tile can dominate.
++    return j.version==71 && j.revision==10 && j.compatibility==2 &&
++        j.width>=512 && j.height>=512 && j.width<=4096 && j.height<=4096 &&
++        j.layers<=1 && j.draws>0 && j.draws<=64 &&
++        j.geometry>0 && j.geometry<=200000 && j.fragment>0 &&
++        j.color_only && j.tiled && j.cleared &&
++        !j.reload && !j.multisample && !j.feedback && !j.window;
++}
++#else
++bool command_store_overlap(const struct StoreJob *job);
++#endif

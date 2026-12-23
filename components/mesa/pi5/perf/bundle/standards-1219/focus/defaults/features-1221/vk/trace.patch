@@ -1,0 +1,54 @@
+diff -ru changed/src/broadcom/vulkan/v3dv_uniforms.c trace/src/broadcom/vulkan/v3dv_uniforms.c
+--- changed/src/broadcom/vulkan/v3dv_uniforms.c	2026-12-21 15:16:51
++++ trace/src/broadcom/vulkan/v3dv_uniforms.c	2026-12-21 15:18:33
+@@ -702,6 +702,7 @@
+             assert(tcs_variant);
+             n = tcs_variant->prog_data.tcs->vertices_out;
+          }
++         fprintf(stderr, "PATCH %s %u\n", (variant->stage == BROADCOM_SHADER_TESS_EVAL || variant->stage == BROADCOM_SHADER_TESS_EVAL_BIN) ? "out" : "in", n);
+          cl_aligned_u32(&uniforms, n);
+          break;
+       }
+diff -ru changed/src/broadcom/vulkan/v3dvx_cmd_buffer.c trace/src/broadcom/vulkan/v3dvx_cmd_buffer.c
+--- changed/src/broadcom/vulkan/v3dvx_cmd_buffer.c	2026-12-21 15:18:33
++++ trace/src/broadcom/vulkan/v3dvx_cmd_buffer.c	2026-12-21 15:18:33
+@@ -3322,6 +3322,7 @@
+    const struct vk_dynamic_graphics_state *dyn =
+       &cmd_buffer->vk.dynamic_graphics_state;
+    uint32_t hw_prim_type = v3dv_pipeline_primitive(cmd_buffer->state.gfx.pipeline, dyn);
++   fprintf(stderr, "MODE %u\n", hw_prim_type);
+ 
+    if (info->first_instance > 0) {
+       v3dv_cl_ensure_space_with_branch(
+@@ -3429,6 +3430,7 @@
+    const struct vk_dynamic_graphics_state *dyn =
+       &cmd_buffer->vk.dynamic_graphics_state;
+    uint32_t hw_prim_type = v3dv_pipeline_primitive(cmd_buffer->state.gfx.pipeline, dyn);
++   fprintf(stderr, "MODE %u\n", hw_prim_type);
+ 
+    uint8_t index_type = ffs(cmd_buffer->state.index_buffer.index_size) - 1;
+    uint32_t index_offset = firstIndex * cmd_buffer->state.index_buffer.index_size;
+@@ -3522,6 +3524,7 @@
+    const struct vk_dynamic_graphics_state *dyn =
+       &cmd_buffer->vk.dynamic_graphics_state;
+    uint32_t hw_prim_type = v3dv_pipeline_primitive(cmd_buffer->state.gfx.pipeline, dyn);
++   fprintf(stderr, "MODE %u\n", hw_prim_type);
+ 
+    const struct v3dv_indirect_draw_split split =
+       get_indirect_draw_split(drawCount, stride,
+@@ -3556,6 +3559,7 @@
+    const struct vk_dynamic_graphics_state *dyn =
+       &cmd_buffer->vk.dynamic_graphics_state;
+    uint32_t hw_prim_type = v3dv_pipeline_primitive(cmd_buffer->state.gfx.pipeline, dyn);
++   fprintf(stderr, "MODE %u\n", hw_prim_type);
+ 
+    uint8_t index_type = ffs(cmd_buffer->state.index_buffer.index_size) - 1;
+ 
+@@ -3826,6 +3830,7 @@
+    const struct vk_dynamic_graphics_state *dyn =
+       &cmd_buffer->vk.dynamic_graphics_state;
+    uint32_t hw_prim_type = v3dv_pipeline_primitive(cmd_buffer->state.gfx.pipeline, dyn);
++   fprintf(stderr, "MODE %u\n", hw_prim_type);
+    STATIC_ASSERT(cl_packet_length(INDIRECT_INDEXED_INSTANCED_PRIM_LIST) ==
+                  cl_packet_length(INDIRECT_VERTEX_ARRAY_INSTANCED_PRIMS));
+ 

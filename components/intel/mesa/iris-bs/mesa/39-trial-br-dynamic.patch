@@ -1,0 +1,356 @@
+--- a/src/intel/vulkan_hasvk/anv_cmd_buffer.c
++++ b/src/intel/vulkan_hasvk/anv_cmd_buffer.c
+@@ -302,6 +302,29 @@
+    return 32 - __builtin_clz(value - 1);
+ }
+ 
++bool
++hsw_select_patch(struct anv_cmd_buffer *cmd)
++{
++   struct anv_cmd_graphics_state *gfx = &cmd->state.gfx;
++   const unsigned n = cmd->vk.dynamic_graphics_state.ts.patch_control_points;
++   struct anv_graphics_pipeline *next = hsw_patch_select(gfx->pipeline->hsw_patches, n);
++   if (!next || next->patch_control_points != n) {
++      anv_batch_set_error(&cmd->batch, VK_ERROR_UNKNOWN);
++      return false;
++   }
++   if (debug_get_bool_option("HASVK_HSW_PATCH_TRACE", false))
++      fprintf(stderr, "hsw-patch selected=%u compiled=%u\n", n, next->patch_control_points);
++   if (next != gfx->pipeline) {
++      gfx->pipeline = next;
++      gfx->vb_dirty |= next->vb_used;
++      gfx->dirty |= ANV_CMD_DIRTY_PIPELINE;
++      anv_foreach_stage(stage, next->active_stages) {
++         set_dirty_for_bind_map(cmd, stage, &next->shaders[stage]->bind_map);
++      }
++   }
++   return true;
++}
++
+ void anv_CmdBindPipeline(
+     VkCommandBuffer                             commandBuffer,
+     VkPipelineBindPoint                         pipelineBindPoint,
+--- a/src/intel/vulkan_hasvk/anv_command_check.cpp
++++ b/src/intel/vulkan_hasvk/anv_command_check.cpp
+@@ -141,3 +141,8 @@
+    while (dst < 4)
+       ranges[dst++] = {};
+ }
++
++#include "anv_patch_set.hpp"
++extern "C" bool hsw_patch_enabled(bool haswell) {
++   return haswell && debug_get_bool_option("HASVK_HSW_PATCH_SET", false);
++}
+--- a/src/intel/vulkan_hasvk/anv_command_check.h
++++ b/src/intel/vulkan_hasvk/anv_command_check.h
+@@ -2,6 +2,7 @@
+  * or hanging the GPU (anv_command_check.cpp).  SPDX-License-Identifier: MIT */
+ #pragma once
+ #include "nir/nir.h"
++#include "anv_patch_set.h"
+ #include <vulkan/vulkan_core.h>
+ 
+ #ifdef __cplusplus
+--- a/src/intel/vulkan_hasvk/anv_device.c
++++ b/src/intel/vulkan_hasvk/anv_device.c
+@@ -860,7 +860,7 @@
+       /* VK_EXT_extended_dynamic_state2 */
+       .extendedDynamicState2 = true,
+       .extendedDynamicState2LogicOp = true,
+-      .extendedDynamicState2PatchControlPoints = false,
++      .extendedDynamicState2PatchControlPoints = hsw_patch_enabled(pdevice->info.platform == INTEL_PLATFORM_HSW),
+ 
+       /* VK_EXT_multi_draw */
+       .multiDraw = true,
+--- /dev/null
++++ b/src/intel/vulkan_hasvk/anv_patch_set.h
+@@ -0,0 +1,20 @@
++// SPDX-License-Identifier: MIT
++#pragma once
++#include <vulkan/vulkan_core.h>
++
++struct anv_graphics_pipeline;
++struct hsw_patch_set {
++   struct anv_graphics_pipeline *slots[32];
++};
++typedef VkResult (*hsw_make_patch)(void *, unsigned, struct anv_graphics_pipeline **);
++typedef void (*hsw_drop_patch)(void *, struct anv_graphics_pipeline *);
++#ifdef __cplusplus
++extern "C" {
++#endif
++bool hsw_patch_enabled(bool haswell);
++VkResult hsw_patch_compile(struct hsw_patch_set *, void *, hsw_make_patch, hsw_drop_patch);
++struct anv_graphics_pipeline *hsw_patch_select(struct hsw_patch_set *, unsigned);
++void hsw_patch_release(struct hsw_patch_set *, void *, hsw_drop_patch);
++#ifdef __cplusplus
++}
++#endif
+--- /dev/null
++++ b/src/intel/vulkan_hasvk/anv_patch_set.hpp
+@@ -0,0 +1,31 @@
++// SPDX-License-Identifier: MIT
++#include "anv_patch_set.h"
++#include <iterator>
++
++// The owner is slot zero. Compile it LAST so a failed specialization never
++// leaves initialized parent state for the caller to accidentally free twice.
++extern "C" void hsw_patch_release(hsw_patch_set *set, void *user, hsw_drop_patch drop) {
++   for (unsigned i = std::size(set->slots); i-- > 1;) {
++      auto *item = set->slots[i];
++      set->slots[i] = nullptr;
++      if (item) drop(user,item);
++   }
++   set->slots[0] = nullptr;
++}
++
++extern "C" VkResult hsw_patch_compile(hsw_patch_set *set, void *user,
++                                      hsw_make_patch make, hsw_drop_patch drop) {
++   for (unsigned n = 1; n <= std::size(set->slots); ++n) {
++      const unsigned i = n % std::size(set->slots);
++      auto result = make(user,i+1,&set->slots[i]);
++      if (result != VK_SUCCESS) {
++         hsw_patch_release(set,user,drop);
++         return result;
++      }
++   }
++   return VK_SUCCESS;
++}
++
++extern "C" anv_graphics_pipeline *hsw_patch_select(hsw_patch_set *set, unsigned n) {
++   return n && n <= std::size(set->slots) ? set->slots[n-1] : nullptr;
++}
+--- a/src/intel/vulkan_hasvk/anv_pipeline.c
++++ b/src/intel/vulkan_hasvk/anv_pipeline.c
+@@ -379,6 +379,24 @@
+       dst->info.pNext = &dst->robustness;
+    }
+    return VK_SUCCESS;
++}
++
++struct hsw_patch_context {
++   struct anv_device *device;
++   const VkAllocationCallbacks *alloc;
++   struct anv_graphics_pipeline *root;
++   struct vk_pipeline_cache *cache;
++   const VkGraphicsPipelineCreateInfo *info;
++   const struct vk_graphics_pipeline_state *state;
++};
++
++static void
++hsw_patch_drop(void *opaque, struct anv_graphics_pipeline *item)
++{
++   struct hsw_patch_context *ctx = opaque;
++   item->hsw_patches = NULL;
++   anv_DestroyPipeline(anv_device_to_handle(ctx->device),
++                       anv_pipeline_to_handle(&item->base), ctx->alloc);
+ }
+ 
+ void anv_DestroyPipeline(
+@@ -396,6 +414,12 @@
+    case ANV_PIPELINE_GRAPHICS: {
+       struct anv_graphics_pipeline *gfx_pipeline =
+          anv_pipeline_to_graphics(pipeline);
++      if (gfx_pipeline->hsw_patches) {
++         struct hsw_patch_context ctx = { .device = device, .alloc = pAllocator };
++         hsw_patch_release(gfx_pipeline->hsw_patches, &ctx, hsw_patch_drop);
++         vk_free2(&device->vk.alloc, pAllocator, gfx_pipeline->hsw_patches);
++         gfx_pipeline->hsw_patches = NULL;
++      }
+       if (pipeline->flags & VK_PIPELINE_CREATE_LIBRARY_BIT_KHR)
+          hsw_library_finish(device, (struct anv_hsw_library *)pipeline, pAllocator);
+ 
+@@ -2397,7 +2421,7 @@
+ }
+ 
+ static VkResult
+-anv_graphics_pipeline_init(struct anv_graphics_pipeline *pipeline,
++anv_graphics_pipeline_init_single(struct anv_graphics_pipeline *pipeline,
+                            struct anv_device *device,
+                            struct vk_pipeline_cache *cache,
+                            const struct VkGraphicsPipelineCreateInfo *pCreateInfo,
+@@ -2511,10 +2535,80 @@
+          pipeline->color_comp_writes[i] = state->cb->attachments[i].write_mask;
+    }
+ 
++   return VK_SUCCESS;
++}
++
++static VkResult
++hsw_patch_make(void *opaque, unsigned size, struct anv_graphics_pipeline **out)
++{
++   struct hsw_patch_context *ctx = opaque;
++   struct anv_device *device = ctx->device;
++   struct anv_graphics_pipeline *item = size == 1 ? ctx->root :
++      vk_zalloc2(&device->vk.alloc, ctx->alloc, sizeof(*item), 8,
++                 VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
++   if (!item)
++      return VK_ERROR_OUT_OF_HOST_MEMORY;
++
++   struct vk_graphics_pipeline_state state = *ctx->state;
++   struct vk_tessellation_state ts = *state.ts;
++   ts.patch_control_points = size;
++   state.ts = &ts;
++   /* Keep the dynamic bit so binding does not overwrite the caller's size. */
++   VkResult result = anv_graphics_pipeline_init_single(item, device, ctx->cache,
++                                                       ctx->info, &state, ctx->alloc);
++   if (result != VK_SUCCESS) {
++      if (size != 1)
++         vk_free2(&device->vk.alloc, ctx->alloc, item);
++      return result;
++   }
++   if (size != 1) {
++      anv_genX(device->info, graphics_pipeline_emit)(item, &state);
++      result = item->base.batch.status;
++      if (result != VK_SUCCESS) {
++         hsw_patch_drop(ctx, item);
++         return result;
++      }
++   }
++   *out = item;
+    return VK_SUCCESS;
+ }
+ 
+ static VkResult
++anv_graphics_pipeline_init(struct anv_graphics_pipeline *pipeline,
++                           struct anv_device *device,
++                           struct vk_pipeline_cache *cache,
++                           const VkGraphicsPipelineCreateInfo *info,
++                           const struct vk_graphics_pipeline_state *state,
++                           const VkAllocationCallbacks *alloc)
++{
++   STATIC_ASSERT(offsetof(struct anv_graphics_pipeline, base) == 0);
++   if (BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_TS_PATCH_CONTROL_POINTS) &&
++       device->vk.enabled_features.extendedDynamicState2PatchControlPoints &&
++       device->info->platform == INTEL_PLATFORM_HSW) {
++      for (uint32_t i = 0; i < info->stageCount; ++i) {
++         if (info->pStages[i].stage != VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT)
++            continue;
++         if (!state->ts)
++            return VK_ERROR_INITIALIZATION_FAILED;
++         struct hsw_patch_set *set = vk_zalloc2(&device->vk.alloc, alloc, sizeof(*set),
++                                                8, VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
++         if (!set)
++            return VK_ERROR_OUT_OF_HOST_MEMORY;
++         struct hsw_patch_context ctx = {device, alloc, pipeline, cache, info, state};
++         VkResult result = hsw_patch_compile(set, &ctx, hsw_patch_make, hsw_patch_drop);
++         if (result != VK_SUCCESS) {
++            vk_free2(&device->vk.alloc, alloc, set);
++            return result;
++         }
++         for (unsigned k = 0; k < ARRAY_SIZE(set->slots); k++)
++            set->slots[k]->hsw_patches = set;
++         return VK_SUCCESS;
++      }
++   }
++   return anv_graphics_pipeline_init_single(pipeline, device, cache, info, state, alloc);
++}
++
++static VkResult
+ hsw_link_graphics(struct anv_device *device, struct vk_pipeline_cache *cache,
+                   const VkGraphicsPipelineCreateInfo *info,
+                   const VkAllocationCallbacks *alloc, VkPipeline *out)
+--- a/src/intel/vulkan_hasvk/anv_private.h
++++ b/src/intel/vulkan_hasvk/anv_private.h
+@@ -2921,8 +2921,10 @@
+    const struct intel_l3_config *               l3_config;
+ };
+ 
++bool hsw_select_patch(struct anv_cmd_buffer *cmd);
+ struct anv_graphics_pipeline {
+    struct anv_pipeline                          base;
++   struct hsw_patch_set *hsw_patches;
+ 
+    /* Shaders */
+    struct anv_shader_bin *                      shaders[ANV_GRAPHICS_SHADER_STAGE_COUNT];
+--- a/src/intel/vulkan_hasvk/genX_cmd_buffer.c
++++ b/src/intel/vulkan_hasvk/genX_cmd_buffer.c
+@@ -3928,6 +3928,9 @@
+ {
+    ANV_FROM_HANDLE(anv_cmd_buffer, cmd_buffer, commandBuffer);
+    if (unlikely(cmd_buffer->state.gfx.objects.active) && !hsw_prepare_draw(cmd_buffer))
++      return;
++   if (unlikely(cmd_buffer->state.gfx.pipeline && cmd_buffer->state.gfx.pipeline->hsw_patches) &&
++       !hsw_select_patch(cmd_buffer))
+       return;
+    struct anv_graphics_pipeline *pipeline = cmd_buffer->state.gfx.pipeline;
+    const struct elk_vs_prog_data *vs_prog_data = get_vs_prog_data(pipeline);
+@@ -4022,6 +4025,9 @@
+    ANV_FROM_HANDLE(anv_cmd_buffer, cmd_buffer, commandBuffer);
+    if (unlikely(cmd_buffer->state.gfx.objects.active) && !hsw_prepare_draw(cmd_buffer))
+       return;
++   if (unlikely(cmd_buffer->state.gfx.pipeline && cmd_buffer->state.gfx.pipeline->hsw_patches) &&
++       !hsw_select_patch(cmd_buffer))
++      return;
+    struct anv_graphics_pipeline *pipeline = cmd_buffer->state.gfx.pipeline;
+    const struct elk_vs_prog_data *vs_prog_data = get_vs_prog_data(pipeline);
+ 
+@@ -4101,6 +4107,9 @@
+    ANV_FROM_HANDLE(anv_cmd_buffer, cmd_buffer, commandBuffer);
+    if (unlikely(cmd_buffer->state.gfx.objects.active) && !hsw_prepare_draw(cmd_buffer))
+       return;
++   if (unlikely(cmd_buffer->state.gfx.pipeline && cmd_buffer->state.gfx.pipeline->hsw_patches) &&
++       !hsw_select_patch(cmd_buffer))
++      return;
+    struct anv_graphics_pipeline *pipeline = cmd_buffer->state.gfx.pipeline;
+    const struct elk_vs_prog_data *vs_prog_data = get_vs_prog_data(pipeline);
+ 
+@@ -4159,6 +4168,9 @@
+    ANV_FROM_HANDLE(anv_cmd_buffer, cmd_buffer, commandBuffer);
+    if (unlikely(cmd_buffer->state.gfx.objects.active) && !hsw_prepare_draw(cmd_buffer))
+       return;
++   if (unlikely(cmd_buffer->state.gfx.pipeline && cmd_buffer->state.gfx.pipeline->hsw_patches) &&
++       !hsw_select_patch(cmd_buffer))
++      return;
+    struct anv_graphics_pipeline *pipeline = cmd_buffer->state.gfx.pipeline;
+    const struct elk_vs_prog_data *vs_prog_data = get_vs_prog_data(pipeline);
+ 
+@@ -4280,6 +4292,9 @@
+    ANV_FROM_HANDLE(anv_cmd_buffer, cmd_buffer, commandBuffer);
+    if (unlikely(cmd_buffer->state.gfx.objects.active) && !hsw_prepare_draw(cmd_buffer))
+       return;
++   if (unlikely(cmd_buffer->state.gfx.pipeline && cmd_buffer->state.gfx.pipeline->hsw_patches) &&
++       !hsw_select_patch(cmd_buffer))
++      return;
+    ANV_FROM_HANDLE(anv_buffer, counter_buffer, counterBuffer);
+    struct anv_graphics_pipeline *pipeline = cmd_buffer->state.gfx.pipeline;
+    const struct elk_vs_prog_data *vs_prog_data = get_vs_prog_data(pipeline);
+@@ -4406,6 +4421,9 @@
+    ANV_FROM_HANDLE(anv_cmd_buffer, cmd_buffer, commandBuffer);
+    if (unlikely(cmd_buffer->state.gfx.objects.active) && !hsw_prepare_draw(cmd_buffer))
+       return;
++   if (unlikely(cmd_buffer->state.gfx.pipeline && cmd_buffer->state.gfx.pipeline->hsw_patches) &&
++       !hsw_select_patch(cmd_buffer))
++      return;
+    ANV_FROM_HANDLE(anv_buffer, buffer, _buffer);
+    struct anv_graphics_pipeline *pipeline = cmd_buffer->state.gfx.pipeline;
+    const struct elk_vs_prog_data *vs_prog_data = get_vs_prog_data(pipeline);
+@@ -4465,6 +4483,9 @@
+    ANV_FROM_HANDLE(anv_cmd_buffer, cmd_buffer, commandBuffer);
+    if (unlikely(cmd_buffer->state.gfx.objects.active) && !hsw_prepare_draw(cmd_buffer))
+       return;
++   if (unlikely(cmd_buffer->state.gfx.pipeline && cmd_buffer->state.gfx.pipeline->hsw_patches) &&
++       !hsw_select_patch(cmd_buffer))
++      return;
+    ANV_FROM_HANDLE(anv_buffer, buffer, _buffer);
+    struct anv_graphics_pipeline *pipeline = cmd_buffer->state.gfx.pipeline;
+    const struct elk_vs_prog_data *vs_prog_data = get_vs_prog_data(pipeline);
+@@ -4628,6 +4649,9 @@
+    ANV_FROM_HANDLE(anv_cmd_buffer, cmd_buffer, commandBuffer);
+    if (unlikely(cmd_buffer->state.gfx.objects.active) && !hsw_prepare_draw(cmd_buffer))
+       return;
++   if (unlikely(cmd_buffer->state.gfx.pipeline && cmd_buffer->state.gfx.pipeline->hsw_patches) &&
++       !hsw_select_patch(cmd_buffer))
++      return;
+    ANV_FROM_HANDLE(anv_buffer, buffer, _buffer);
+    ANV_FROM_HANDLE(anv_buffer, count_buffer, _countBuffer);
+    struct anv_cmd_state *cmd_state = &cmd_buffer->state;
+@@ -4700,6 +4724,9 @@
+    ANV_FROM_HANDLE(anv_cmd_buffer, cmd_buffer, commandBuffer);
+    if (unlikely(cmd_buffer->state.gfx.objects.active) && !hsw_prepare_draw(cmd_buffer))
+       return;
++   if (unlikely(cmd_buffer->state.gfx.pipeline && cmd_buffer->state.gfx.pipeline->hsw_patches) &&
++       !hsw_select_patch(cmd_buffer))
++      return;
+    ANV_FROM_HANDLE(anv_buffer, buffer, _buffer);
+    ANV_FROM_HANDLE(anv_buffer, count_buffer, _countBuffer);
+    struct anv_cmd_state *cmd_state = &cmd_buffer->state;

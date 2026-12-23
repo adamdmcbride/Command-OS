@@ -1,0 +1,62 @@
+--- a/src/gallium/drivers/v3d/patches/binary32_nir.hpp
++++ b/src/gallium/drivers/v3d/patches/binary32_nir.hpp
+@@ -505,6 +505,51 @@
+     }
+     nir_def_rewrite_uses(&alu->def, nir_vec(b, out, n));
+     nir_instr_remove(&alu->instr);
++    return true;
++}
++// Factor 5*2^s using 4096 = 819*5 + 1. For s>=6 the
++// unsigned shifted input has high part <=16384, low part <=4095.
++// Thus t=high+low <=20479 and floor(52429*t/2^18)=floor(t/5).
++// All three unsigned low-24 multiplies have exact 32-bit results.
++inline bool grid(nir_builder *b,nir_alu_instr *a,void *)
++{
++    if (b->shader->info.stage!=MESA_SHADER_VERTEX || a->def.bit_size!=32 ||
++        (a->op!=nir_op_idiv && a->op!=nir_op_umod && a->op!=nir_op_udiv) ||
++        !nir_src_is_const(a->src[1].src)) return false;
++    const auto *c=nir_src_as_const_value(a->src[1].src);
++    unsigned n=a->def.num_components;
++    unsigned shifts[NIR_MAX_VEC_COMPONENTS];
++    for (unsigned i=0;i<n;++i) {
++        uint32_t d=c[a->src[1].swizzle[i]].u32;
++        if (!d || d>0xffffffu) return false;
++        shifts[i]=__builtin_ctz(d);
++        if (shifts[i]<6 || shifts[i]>19 || (d>>shifts[i])!=5) return false;
++    }
++    b->cursor=nir_before_instr(&a->instr);
++    nir_def *v[NIR_MAX_VEC_COMPONENTS];
++    for (unsigned i=0;i<n;++i) {
++        unsigned s=shifts[i],d=5u<<s;
++        auto *x=nir_channel(b,a->src[0].src.ssa,a->src[0].swizzle[i]);
++        auto *mag=x;
++        auto *hi=nir_ushr_imm(b,mag,s+12);
++        auto *lo=nir_iand_imm(b,nir_ushr_imm(b,mag,s),4095);
++        auto *t=nir_iadd(b,hi,lo);
++        auto *small=nir_ushr_imm(b,nir_umul24(b,t,nir_imm_int(b,52429)),18);
++        auto *q=nir_iadd(b,small,nir_umul24(b,hi,nir_imm_int(b,819)));
++        auto *r=nir_isub(b,x,nir_umul24(b,q,nir_imm_int(b,d)));
++        if(a->op==nir_op_idiv) {
++            // Negative x represents unsigned x minus 2^32. Truncate
++            // toward zero by adding one only if r exceeds 2^32 mod d.
++            constexpr uint64_t wrap=uint64_t(1)<<32;
++            auto *borrow=nir_ushr_imm(b,nir_isub(b,nir_imm_int(b,wrap%d),r),31);
++            auto *correction=nir_isub(b,borrow,nir_imm_int(b,wrap/d));
++            auto *delta=nir_iand(b,correction,nir_ishr_imm(b,x,31));
++            q=nir_iadd(b,q,delta);
++        }
++        v[i]=a->op==nir_op_umod?r:q;
++    }
++    nir_def_rewrite_uses(&a->def,nir_vec(b,v,n));
++    nir_instr_remove(&a->instr);
+     return true;
+ }
+ inline void lower(nir_shader *s)
+@@ -512,6 +557,7 @@
+     if (s->options->lower_fdiv || s->options->lower_fsqrt ||
+         !(s->options->float_mul_add32 & nir_float_muladd_support_has_ffma))
+         return;
++    nir_shader_alu_pass(s,grid,nir_metadata_control_flow,nullptr);
+     Stats stats{};
+     if (nir_shader_alu_pass(s, quantize, nir_metadata_control_flow, &stats))
+         nir_validate_shader(s,"V3D bounded integer rounding");

@@ -1,0 +1,19 @@
+--- a/src/gallium/drivers/v3d/v3d_program.c
++++ b/src/gallium/drivers/v3d/v3d_program.c
+@@ -1288,13 +1288,9 @@
+ {
+         const struct v3d_cache_key *key = (struct v3d_cache_key *) _key;
+ 
+-        blake3_hasher ctx;
+-        unsigned char blake3[BLAKE3_KEY_LEN];
+-        _mesa_blake3_init(&ctx);
+-        _mesa_blake3_update(&ctx, key->key, key_size);
+-        _mesa_blake3_update(&ctx, key->blake3, BLAKE3_KEY_LEN);
+-        _mesa_blake3_final(&ctx, blake3);
+-        return _mesa_hash_data(blake3, BLAKE3_KEY_LEN);
++        (void)key;
++        (void)key_size;
++        return 1; /* Offline collision control only. */
+ }
+ 
+ static inline bool

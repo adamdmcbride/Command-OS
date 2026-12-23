@@ -1,0 +1,408 @@
+--- a/src/intel/vulkan_hasvk/anv_device.c
++++ b/src/intel/vulkan_hasvk/anv_device.c
+@@ -192,6 +192,14 @@
+ {
+    return pdevice->info.platform == INTEL_PLATFORM_HSW &&
+           debug_get_bool_option("HASVK_CONTIGUOUS_BINDS", false);
++}
++
++static bool
++hsw_page_query(const struct anv_physical_device *pdevice)
++{
++   return hsw_contiguous_binds(pdevice) && pdevice->info.has_llc &&
++          debug_get_bool_option("HASVK_HSW_RESIDENT", false) &&
++          debug_get_bool_option("HASVK_HSW_PAGE_QUERY", false);
+ }
+ 
+ static void
+@@ -422,6 +430,7 @@
+       .EXT_separate_stencil_usage            = true,
+       .EXT_shader_atomic_float               = true,
+       .EXT_shader_atomic_float2              = device->info.verx10 == 75,
++      .EXT_shader_image_atomic_int64 = hsw_page_query(device),
+       .KHR_shader_atomic_int64               = device->info.verx10 == 75,
+       .KHR_cooperative_matrix                = device->info.verx10 == 75,
+       .EXT_shader_demote_to_helper_invocation = true,
+@@ -473,6 +482,9 @@
+    *features = (struct vk_features) {
+       /* Vulkan 1.0 */
+       .robustBufferAccess                       = true,
++      .shaderResourceResidency = hsw_page_query(pdevice),
++      .shaderImageInt64Atomics = hsw_page_query(pdevice),
++      .sparseImageInt64Atomics = hsw_page_query(pdevice),
+       .sparseBinding = hsw_contiguous_binds(pdevice),
+       .sparseResidencyBuffer = hsw_contiguous_binds(pdevice) && pdevice->info.has_llc &&
+                                debug_get_bool_option("HASVK_HSW_RESIDENT", false),
+@@ -1441,7 +1453,10 @@
+       .maxFragmentDualSrcAttachments            = 1,
+       .maxFragmentCombinedOutputResources       = MAX_RTS + max_ssbos + max_images,
+       .maxComputeSharedMemorySize               = 64 * 1024,
+-      .maxComputeWorkGroupCount                 = { 65535, 65535, 65535 },
++      .maxComputeWorkGroupCount = {
++         pdevice->info.platform == INTEL_PLATFORM_HSW &&
++         debug_get_bool_option("HASVK_HSW_WIDE_X", false) ? 4194304 : 65535,
++         65535, 65535 },
+       .maxComputeWorkGroupInvocations           = max_workgroup_size,
+       .maxComputeWorkGroupSize = {
+          max_workgroup_size,
+@@ -3297,7 +3312,7 @@
+     */
+    const struct vk_features *ef = &device->vk.enabled_features;
+    if (physical_device->info.platform == INTEL_PLATFORM_HSW &&
+-       (ef->sparseBinding || ef->sparseResidencyBuffer || ef->bufferDeviceAddress || ef->runtimeDescriptorArray || ef->deviceAddressCommands || ef->descriptorHeap ||
++       (ef->shaderResourceResidency || ef->shaderImageInt64Atomics || ef->sparseBinding || ef->sparseResidencyBuffer || ef->bufferDeviceAddress || ef->runtimeDescriptorArray || ef->deviceAddressCommands || ef->descriptorHeap ||
+         ef->descriptorBindingUniformBufferUpdateAfterBind ||
+         ef->descriptorBindingSampledImageUpdateAfterBind ||
+         ef->descriptorBindingStorageImageUpdateAfterBind ||
+@@ -3328,7 +3343,8 @@
+       /* The first 64 KiB hold the atomic lock table (anv_command_atomics.cpp);
+        * the kernel hands the BO out zeroed.
+        */
+-      util_vma_heap_init(&device->command_heap, 2 * 65536, heap_size - 65536);
++      const uint64_t reserved = 65536 + (ef->shaderResourceResidency ? HSW_PAGE_MAP_BYTES : 0);
++      util_vma_heap_init(&device->command_heap, 65536 + reserved, heap_size - reserved);
+       device->command_heap.alloc_high = false;
+       if (ef->descriptorHeap) {
+          device->hsw_heap = hsw_heap_create();
+@@ -4645,6 +4661,8 @@
+ 
+    if (buffer->hsw_pages) {
+       pthread_mutex_lock(&device->mutex);
++      if (device->vk.enabled_features.shaderResourceResidency)
++         hsw_page_clear(buffer->hsw_pages, device->command_host);
+       hsw_resident_remove(&device->hsw_resident_list, buffer->hsw_pages);
+       util_vma_heap_free(&device->command_heap, buffer->address.offset + 65536,
+                          buffer->hsw_view_size);
+--- a/src/intel/vulkan_hasvk/anv_hsw_resident.h
++++ b/src/intel/vulkan_hasvk/anv_hsw_resident.h
+@@ -8,6 +8,10 @@
+ extern "C" {
+ #endif
+ struct hsw_resident;
++#define HSW_PAGE_MAP_START 65536u
++#define HSW_PAGE_MAP_BYTES 131072u
++void hsw_page_publish(const struct hsw_resident *list, void *host);
++void hsw_page_clear(const struct hsw_resident *obj, void *host);
+ struct hsw_resident *hsw_resident_new(struct hsw_resident **list,uint64_t size,uint64_t base,uint64_t capacity);
+ void hsw_resident_remove(struct hsw_resident **list,struct hsw_resident *obj);
+ void hsw_resident_forget(struct hsw_resident *list,uint64_t base,uint64_t span);
+--- a/src/intel/vulkan_hasvk/anv_hsw_resident.cpp
++++ b/src/intel/vulkan_hasvk/anv_hsw_resident.cpp
+@@ -54,6 +54,30 @@
+       q.pending=0;q.edit=false;
+    }
+ }
++// A one bit means *absent*. The kernel zeroes the BO and dense resources
++// have no entry. Views start on 64 KiB boundaries, so they never share a
++// byte. Publish after the queue fence and before dispatch, under its mutex.
++static_assert(HSW_PAGE_MAP_BYTES * 8ull * HSW_RPAGE == 1ull << 32);
++extern "C" void hsw_page_clear(const hsw_resident *p, void *host)
++{
++   auto map = static_cast<unsigned char*>(host) + HSW_PAGE_MAP_START;
++   std::memset(map + p->base / (8 * HSW_RPAGE), 0, (p->size / HSW_RPAGE + 7) / 8);
++}
++extern "C" void hsw_page_publish(const hsw_resident *list, void *host)
++{
++   auto map = static_cast<unsigned char*>(host) + HSW_PAGE_MAP_START;
++   for (auto p = list; p; p = p->next) {
++      auto view = map + p->base / (8 * HSW_RPAGE);
++      const size_t n = p->size / HSW_RPAGE;
++      for (size_t i = 0; i < n; i += 8) {
++         unsigned mask = 0;
++         for (size_t j = 0; j != 8 && i+j < n; ++j)
++            mask |= unsigned(!p->pages[i+j].binding) << j;
++         view[i/8] = mask;
++      }
++   }
++}
++
+ extern "C" void hsw_resident_copy(hsw_resident *list,void *host,bool load){
+    auto buf=static_cast<unsigned char*>(host);
+    for(auto p=list;p;p=p->next){
+--- a/src/intel/vulkan_hasvk/anv_batch_chain.c
++++ b/src/intel/vulkan_hasvk/anv_batch_chain.c
+@@ -2626,6 +2626,8 @@
+       status = vk_sync_reset(&device->vk, fence);
+    if (status == VK_SUCCESS) {
+       hsw_resident_copy(views, device->command_host, true);
++      if (device->vk.enabled_features.shaderResourceResidency)
++         hsw_page_publish(views, device->command_host);
+       struct vk_queue_submit staged = *submit;
+       staged.wait_count = 0;
+       staged.waits = NULL;
+--- a/src/intel/vulkan_hasvk/anv_formats.c
++++ b/src/intel/vulkan_hasvk/anv_formats.c
+@@ -22,6 +22,7 @@
+  */
+ 
+ #include "anv_private.h"
++#include "util/u_debug.h"
+ #include "anv_hsw_packed.h"
+ #include "vk_acceleration_structure.h"
+ #include "anv_hsw_video.h"
+@@ -933,6 +934,14 @@
+         isl_format_supports_typed_writes(devinfo, isl_format)))
+       flags |= VK_FORMAT_FEATURE_2_STORAGE_TEXEL_BUFFER_BIT;
+ 
++   if (devinfo->platform == INTEL_PLATFORM_HSW && devinfo->has_llc &&
++       (vk_format == VK_FORMAT_R64_UINT || vk_format == VK_FORMAT_R64_SINT) &&
++       debug_get_bool_option("HASVK_CONTIGUOUS_BINDS", false) &&
++       debug_get_bool_option("HASVK_HSW_RESIDENT", false) &&
++       debug_get_bool_option("HASVK_HSW_PAGE_QUERY", false))
++      flags |= VK_FORMAT_FEATURE_2_STORAGE_TEXEL_BUFFER_BIT |
++               VK_FORMAT_FEATURE_2_STORAGE_TEXEL_BUFFER_ATOMIC_BIT;
++
+    if (isl_format == ISL_FORMAT_R32_SINT || isl_format == ISL_FORMAT_R32_UINT)
+       flags |= VK_FORMAT_FEATURE_2_STORAGE_TEXEL_BUFFER_ATOMIC_BIT;
+ 
+--- a/src/intel/vulkan_hasvk/anv_command_check.h
++++ b/src/intel/vulkan_hasvk/anv_command_check.h
+@@ -13,6 +13,8 @@
+    ANV_COMMAND_ALLOW_FLOAT_ATOMIC_ADD  = 1 << 1,
+    ANV_COMMAND_ALLOW_FLOAT_ATOMIC_MINMAX = 1 << 2,
+    ANV_COMMAND_ALLOW_COOPERATIVE_MATRIX = 1 << 3,
++   ANV_COMMAND_ALLOW_PAGE_QUERY = 1 << 4,
++   ANV_COMMAND_ALLOW_TEXEL64 = 1 << 5,
+ };
+ 
+ /* Buffer/shared atomics Haswell lacks, built from 32-bit ones
+--- a/src/intel/vulkan_hasvk/anv_pipeline.c
++++ b/src/intel/vulkan_hasvk/anv_pipeline.c
+@@ -857,6 +857,12 @@
+       if (pdevice->info.verx10 == 75 && anv_device_arena_buffers(pipeline->device))
+          allow |= ANV_COMMAND_ALLOW_INT64_ATOMICS | ANV_COMMAND_ALLOW_FLOAT_ATOMIC_ADD |
+                   ANV_COMMAND_ALLOW_FLOAT_ATOMIC_MINMAX;
++      if (anv_device_arena_buffers(pipeline->device)) {
++         if (pipeline->device->vk.enabled_features.shaderResourceResidency)
++            allow |= ANV_COMMAND_ALLOW_PAGE_QUERY;
++         if (pipeline->device->vk.enabled_features.shaderImageInt64Atomics)
++            allow |= ANV_COMMAND_ALLOW_TEXEL64;
++      }
+       const char *why = anv_command_unsupported_reason(nir, allow);
+       if (!why)
+          why = anv_pipeline_check_layout(nir, layout);
+--- a/src/intel/vulkan_hasvk/anv_command_check.cpp
++++ b/src/intel/vulkan_hasvk/anv_command_check.cpp
+@@ -59,9 +59,20 @@
+       }
+       nir_foreach_block(block, impl) {
+          nir_foreach_instr(instr, block) {
++            if (instr->type == nir_instr_type_tex) {
++               nir_tex_instr *t = nir_instr_as_tex(instr);
++               if (t->is_sparse && (!(allow & ANV_COMMAND_ALLOW_PAGE_QUERY) ||
++                                    t->sampler_dim != GLSL_SAMPLER_DIM_BUF ||
++                                    t->op != nir_texop_txf))
++                  return "unsupported sparse sampling operation";
++            }
+             if (instr->type != nir_instr_type_intrinsic)
+                continue;
+             nir_intrinsic_instr *in = nir_instr_as_intrinsic(instr);
++            if (in->intrinsic == nir_intrinsic_image_deref_sparse_load &&
++                (!(allow & ANV_COMMAND_ALLOW_PAGE_QUERY) ||
++                 nir_intrinsic_image_dim(in) != GLSL_SAMPLER_DIM_BUF))
++               return "unsupported sparse storage operation";
+             if (is_cmat_intrinsic(in->intrinsic) &&
+                 !(allow & ANV_COMMAND_ALLOW_COOPERATIVE_MATRIX))
+                return "cooperative matrix (VK_KHR_cooperative_matrix is not enabled)";
+@@ -71,7 +82,11 @@
+             const unsigned bits = nir_intrinsic_infos[in->intrinsic].has_dest ?
+                                   in->def.bit_size : 32;
+             const bool image = strstr(nir_intrinsic_infos[in->intrinsic].name, "image") != nullptr;
+-            if (image && bits == 64)
++            if (image && bits == 64 &&
++                (!(allow & ANV_COMMAND_ALLOW_TEXEL64) ||
++                 (in->intrinsic != nir_intrinsic_image_deref_atomic &&
++                  in->intrinsic != nir_intrinsic_image_deref_atomic_swap) ||
++                 nir_intrinsic_image_dim(in) != GLSL_SAMPLER_DIM_BUF))
+                return "64-bit image atomics (shaderImageInt64Atomics is not supported)";
+             if (image && (op == nir_atomic_op_fadd || op == nir_atomic_op_fmin ||
+                           op == nir_atomic_op_fmax))
+--- a/src/intel/vulkan_hasvk/anv_command_images.cpp
++++ b/src/intel/vulkan_hasvk/anv_command_images.cpp
+@@ -26,6 +26,7 @@
+ 
+ #include "anv_command_images.h"
+ #include "anv_command_texture.h"
++#include "anv_hsw_resident.h"
+ 
+ #include "isl/isl.h"
+ #include "nir/nir_builder.h"
+@@ -68,6 +69,7 @@
+ is_image_intrinsic(nir_intrinsic_op op)
+ {
+    switch (op) {
++   case nir_intrinsic_image_deref_sparse_load:
+    case nir_intrinsic_image_deref_load:
+    case nir_intrinsic_image_deref_store:
+    case nir_intrinsic_image_deref_atomic:
+@@ -365,6 +367,29 @@
+    return nir_vec(b, c, comps);
+ }
+ 
++// The low dword of the arena address is a byte offset. One bit per
++// 4 KiB page, set for a hole. Return Vulkan's zero-for-resident code.
++nir_def *
++page_code(nir_builder *b, nir_def *address)
++{
++   nir_def *page = nir_ushr_imm(b, nir_u2u32(b, address), 12);
++   nir_def *index = nir_ishl_imm(b, nir_ushr_imm(b, page, 5), 2);
++   nir_def *addr = nir_iadd_imm(b, nir_u2u64(b, index), (1ull << 32) + HSW_PAGE_MAP_START);
++   nir_def *word = nir_build_load_global(b, 1, 32, addr, .access = ACCESS_NON_WRITEABLE,
++                                          .align_mul = 4);
++   return nir_iand_imm(b, nir_ushr(b, word, nir_iand_imm(b, page, 31)), 1);
++}
++
++nir_def *
++with_code(nir_builder *b, nir_def *v, nir_def *code)
++{
++   nir_def *c[NIR_MAX_VEC_COMPONENTS];
++   for (unsigned i = 0; i < v->num_components; ++i)
++      c[i] = nir_channel(b, v, i);
++   c[v->num_components] = nir_u2uN(b, code, v->bit_size);
++   return nir_vec(b, c, v->num_components + 1);
++}
++
+ bool
+ lower_tex(nir_builder *b, nir_tex_instr *tex, FarImages &s)
+ {
+@@ -373,6 +398,30 @@
+       return false;
+    nir_variable *var = deref_var(tex->src[ti].src);
+    const unsigned set = var->data.descriptor_set, binding = var->data.binding;
++   if (tex->is_sparse && tex->sampler_dim == GLSL_SAMPLER_DIM_BUF &&
++       tex->op == nir_texop_txf && set < s.set_count && binding < s.sets[set].binding_count) {
++      auto &bl = s.sets[set].bindings[binding];
++      int ci = nir_tex_instr_src_index(tex, nir_tex_src_coord);
++      if (ci < 0 || !bl.texture)
++         return false;
++      b->cursor = nir_before_instr(&tex->instr);
++      auto *deref = nir_src_as_deref(tex->src[ti].src);
++      auto *row = load_param(b, deref, bl.tex_offset / 4, 4);
++      auto *size = load_param(b, deref, bl.tex_offset / 4 + 8, 4);
++      auto *cpp = nir_iand_imm(b, nir_ushr_imm(b, nir_channel(b, row, 2), 9), 31);
++      auto *x = nir_u2u32(b, nir_channel(b, tex->src[ci].src.ssa, 0));
++      auto *at = nir_iadd(b, nir_channel(b, row, 0), nir_imul(b, x, cpp));
++      auto *code = nir_bcsel(b, nir_ult(b, x, nir_channel(b, size, 3)),
++                             page_code(b, at), nir_imm_int(b, 1));
++      auto *plain = nir_instr_as_tex(nir_instr_clone(b->shader, &tex->instr));
++      plain->is_sparse = false;
++      plain->def.num_components--;
++      nir_builder_instr_insert(b, &plain->instr);
++      nir_def_replace(&tex->def, with_code(b, &plain->def, code));
++      if (s.far[set][binding])
++         lower_tex(b, plain, s);
++      return true;
++   }
+    if (set >= s.far.size() || binding >= s.far[set].size() || !s.far[set][binding])
+       return false;
+    const anv_command_binding_info &bl = s.sets[set].bindings[binding];
+@@ -539,6 +588,14 @@
+ bool
+ lower_one(nir_builder *b, nir_intrinsic_instr *in, FarImages &s)
+ {
++   if (in->intrinsic == nir_intrinsic_is_sparse_texels_resident ||
++       in->intrinsic == nir_intrinsic_sparse_residency_code_and) {
++      b->cursor = nir_before_instr(&in->instr);
++      auto *a = in->src[0].ssa;
++      nir_def_replace(&in->def, in->intrinsic == nir_intrinsic_is_sparse_texels_resident ?
++         nir_b2bN(b, nir_ieq_imm(b, a, 0), in->def.bit_size) : nir_ior(b, a, in->src[1].ssa));
++      return true;
++   }
+    if (!is_image_intrinsic(in->intrinsic))
+       return false;
+    nir_deref_instr *deref = nir_src_as_deref(in->src[0]);
+@@ -562,7 +619,11 @@
+        std::find(s.clones.begin(), s.clones.end(), &in->instr) == s.clones.end()) {
+       return lower_formatless_store(b, in, deref, var, far, s.clones);
+    }
+-   if (!far)
++   const bool sparse = in->intrinsic == nir_intrinsic_image_deref_sparse_load;
++   const bool wide = nir_intrinsic_image_dim(in) == GLSL_SAMPLER_DIM_BUF &&
++                     (var->data.image.format == PIPE_FORMAT_R64_UINT ||
++                      var->data.image.format == PIPE_FORMAT_R64_SINT);
++   if (!far && !sparse && !wide)
+       return false;
+ 
+    b->cursor = nir_before_instr(&in->instr);
+@@ -584,6 +645,7 @@
+       return true;
+    }
+ 
++   case nir_intrinsic_image_deref_sparse_load:
+    case nir_intrinsic_image_deref_load: {
+       if (fmt == PIPE_FORMAT_NONE)
+          return false; /* shaderStorageImageReadWithoutFormat is off */
+@@ -591,13 +653,25 @@
+       const unsigned bits = format_bits(fmt);
+       nir_def *ok = in_bounds(b, in, deref, coord);
+       nir_push_if(b, ok);
+-      nir_def *packed = load_texel(b, texel_address(b, in, deref, coord), bits, access);
+-      nir_def *rgba = nir_format_unpack_rgba(b, packed, fmt);
++      auto *addr = texel_address(b, in, deref, coord);
++      nir_def *packed = load_texel(b, addr, bits, access);
++      nir_def *rgba;
++      if (wide) {
++         auto *z = nir_imm_int64(b, 0);
++         rgba = nir_vec4(b, nir_pack_64_2x32(b, packed), z, z, nir_imm_int64(b, 1));
++      } else {
++         rgba = nir_format_unpack_rgba(b, packed, fmt);
++      }
+       if (in->def.bit_size == 16)
+          rgba = util_format_is_pure_integer(fmt) ? nir_u2u16(b, rgba) : nir_f2f16(b, rgba);
+-      rgba = nir_trim_vector(b, rgba, in->def.num_components);
++      const unsigned count = in->def.num_components - unsigned(sparse);
++      rgba = nir_trim_vector(b, rgba, count);
++      if (sparse)
++         rgba = with_code(b, rgba, page_code(b, addr));
+       nir_push_else(b, nullptr);
+-      nir_def *zero = oob_value(b, fmt, in->def.num_components, in->def.bit_size);
++      nir_def *zero = wide ? nir_imm_zero(b, count, 64) : oob_value(b, fmt, count, in->def.bit_size);
++      if (sparse)
++         zero = with_code(b, zero, nir_imm_int(b, 1));
+       nir_pop_if(b, nullptr);
+       nir_def_replace(&in->def, nir_if_phi(b, rgba, zero));
+       return true;
+@@ -614,7 +688,8 @@
+                  nir_f2f32(b, value);
+       const unsigned bits = format_bits(fmt);
+       nir_push_if(b, in_bounds(b, in, deref, coord));
+-      nir_def *packed = nir_format_pack_rgba(b, fmt, nir_pad_vec4(b, value));
++      nir_def *packed = wide ? nir_unpack_64_2x32(b, nir_channel(b, value, 0)) :
++                               nir_format_pack_rgba(b, fmt, nir_pad_vec4(b, value));
+       store_texel(b, texel_address(b, in, deref, coord), packed, bits, access);
+       nir_pop_if(b, nullptr);
+       nir_instr_remove(&in->instr);
+@@ -655,13 +730,24 @@
+                              unsigned bt_budget)
+ {
+    FarImages s{set_count, sets, bt_budget, {}, {}};
++   bool force = false;
+    bool formatless = false;
+    nir_foreach_function_impl(impl, nir) {
+       nir_foreach_block(block, impl) {
+          nir_foreach_instr(instr, block) {
++            if (instr->type == nir_instr_type_tex && nir_instr_as_tex(instr)->is_sparse)
++               force = true;
+             if (instr->type != nir_instr_type_intrinsic)
+                continue;
+             nir_intrinsic_instr *in = nir_instr_as_intrinsic(instr);
++            if (in->intrinsic == nir_intrinsic_image_deref_sparse_load ||
++                in->intrinsic == nir_intrinsic_is_sparse_texels_resident ||
++                in->intrinsic == nir_intrinsic_sparse_residency_code_and)
++               force = true;
++            if (is_image_intrinsic(in->intrinsic)) {
++               auto fmt = deref_var(in->src[0])->data.image.format;
++               force |= fmt == PIPE_FORMAT_R64_UINT || fmt == PIPE_FORMAT_R64_SINT;
++            }
+             if (in->intrinsic == nir_intrinsic_image_deref_load &&
+                 deref_var(in->src[0])->data.image.format == PIPE_FORMAT_NONE) {
+                formatless = true;
+@@ -675,7 +761,7 @@
+          }
+       }
+    }
+-   if (!choose_far(nir, s) && !formatless)
++   if (!choose_far(nir, s) && !formatless && !force)
+       return false;
+ 
+    bool progress = nir_shader_instructions_pass(

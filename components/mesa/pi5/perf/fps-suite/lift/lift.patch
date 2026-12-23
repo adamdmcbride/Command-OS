@@ -1,0 +1,170 @@
+--- a/src/gallium/drivers/v3d/patches/binary32.hpp
++++ b/src/gallium/drivers/v3d/patches/binary32.hpp
+@@ -1,6 +1,8 @@
+ // SPDX-License-Identifier: MIT
+ #pragma once
+ #include <cstdint>
++#include <cmath>
++#include <cstring>
+ 
+ // Exact reference lowering. The same code emits scalar 32-bit NIR for V3D
+ // and executes with unsigned integers in the standalone oracle comparison.
+@@ -39,6 +41,24 @@
+ inline uint32_t high_product(uint32_t x,uint32_t y) {
+     return uint32_t(uint64_t(x)*y>>32);
+ }
++// Host model. Device suitability is checked separately on [1,4).
++inline float as_float(uint32_t v) {
++    float x;
++    std::memcpy(&x,&v,sizeof x);
++    return x;
++}
++inline uint32_t as_word(float v) {
++    uint32_t x;
++    std::memcpy(&x,&v,sizeof x);
++    return x;
++}
++inline uint32_t estimate(uint32_t x, bool root) {
++    double v=as_float(x);
++    return as_word(float(1.0/(root ? std::sqrt(v) : v)));
++}
++inline uint32_t times(uint32_t x, uint32_t y) {
++    return as_word(as_float(x)*as_float(y));
++}
+ template<class Ops> struct Normal {
+     using W = typename Ops::Word;
+     Ops op;
+@@ -55,15 +75,20 @@
+         const W r=c(31775)+(product24(product24(v,v)>>c(15),c(42367))>>c(16));
+         return ((product24(r,c(65536)-(product24(d,r)>>c(16))))>>c(15))+c(2);
+     }
++    // Reduce a low-word residual by a signed correction. The
++    // normalized reciprocal seed has 24 fractional bits.
++    W quotient_estimate(W initial,W error,W inverse) const {
++        return initial+floor_shift(signed24(floor_shift(error,15),inverse>>c(10)),22);
++    }
+     W reciprocal(W x, bool positive_bounded=false) const {
+         // Normalize once for both exact powers of two and the open
+         // interval. The carry at b = 2^23 adjusts the packed exponent.
+         const W sign=x & c(0x80000000), ax=x & c(0x7fffffff);
+         const W zero=c(0), unit=c(0x800000), inf=c(0x7f800000);
+         const W b=mantissa(x), r=seed(b);
+-        const W err=zero-r*b;
++        const W err=zero-product24(r,b);
+         W q=(r<<c(8))+floor_shift(floor_shift(err,11)*r,20);
+-        const W residual=zero-q*b;
++        const W residual=zero-product24(q,b);
+         q=q+(((b>>c(1))-residual)>>c(31));
+         W result=(c(252u<<23)-(ax & c(0x7f800000)))+q;
+         // A proven [2^-32,2^64] input has a finite normal reciprocal.
+@@ -157,11 +182,14 @@
+             const W fix=choose(ay<unit,inf,choose(inf<ay,nan,zero)) | sign;
+             return upper_clamp(result,cap) | fix;
+         }
+-        result=choose(ay<unit,inf,choose(ay<inf,result,zero));
+-        result=choose(ax<unit,zero,choose(ax<inf,result,inf));
+-        result=choose((ax|ay)<unit,nan,result);
+-        result=choose((ax&ay)<inf,result,nan);
+-        result=choose(inf<ax,nan,choose(inf<ay,nan,result));
++        // Hoist all three exceptional numerator results to the divisor.
++        // Finite normals use the same shared correction as bounded x.
++        const W z=choose((ay-unit)<(inf-unit+one),zero,nan);
++        const W hi=choose(ay<inf,inf,nan);
++        const W cap=choose((ay-unit)<(inf-unit),inf,zero);
++        const W fix=choose(ay<unit,inf,choose(inf<ay,nan,zero));
++        result=upper_clamp(result,cap)|fix;
++        result=choose(ax<unit,z,choose(ax<inf,result,choose(ax==inf,hi,nan)));
+         return result | sign;
+     }
+ 
+@@ -170,48 +198,26 @@
+         const W zero=c(0), one=c(1), inf=c(0x7f800000), nan=c(0x7fc00000);
+         const bool finite=domain!=RootDomain::general;
+         const W e=finite ? x>>c(23) : exponent(x);
+-        // Q13 input on [1,4). A quadratic seed and one fixed-point
+-        // Newton step estimate reciprocal sqrt at 14 fractional bits.
+-        // 125 is odd. Its parity gives the same shift, and the biased
+-        // half absorbs the implicit mantissa bit in both pack paths.
+         const W biased=vertex ? e+c(125) : e+one;
+         const W a=mantissa(x) << (biased&one);
+-        const W y=a>>c(10);
+-        // Both exponent parities use the same normalized Q14 mantissa.
+-        // Center our quadratic at 40700. Its square is < 2^30. Round
+-        // the reciprocal estimate once with a single Newton correction.
+-        const W odd=biased&one;
+-        const W d=c(40700)-(mantissa(x)>>c(9));
+-        const W k=choose(odd==one,c(6798),c(9614));
+-        const W l=choose(odd==one,c(7808),c(11042));
+-        W r=l+(product24(product24(d,d)>>c(14),k)>>c(16));
+-        {
+-            W rr=product24(r,r)>>c(14);
+-            W t=product24(rr,y)>>c(13);
+-            r=product24(r,c(49152)-t)>>c(15);
+-        }
+-        // Keep two more fractional bits before squaring. The residual
+-        // fits signed 32 bits after unsigned cancellation. Scale it back
+-        // by four bits before the product. Over all normalized inputs
+-        // the floor is the nearest root or its immediate predecessor.
+-        const W h=product24(y,r)>>c(12);
+-        const W delta=(a<<c(7))-product24(h,h);
+-        const W step=floor_shift(signed24(floor_shift(delta,4),r),18);
+-        W q=(h<<c(8))+step;
++        const W t=((x&c(0xffffff))^c(0x800000))+c(127u<<23);
++        const W s=estimate(t,true);
++        const W r=upper_clamp(s-c(125u<<23),c(0xffffff));
++        const W h=upper_clamp(times(t,s)-c(126u<<23),c(0xffffff));
++        const W delta=(a<<c(23))-product24(h,h);
++        W q=h+floor_shift(signed24(floor_shift(delta,15),r>>c(10)),23);
+         const W gap=(a<<c(23))-product24(q,q);
+         q=q+((q-gap)>>c(31));
++        // Shift before masking. The 22 low mantissa bits cannot carry
++        // past the 23-bit field after adding a half exponent.
++        const W field=((x+c(127u<<23))>>one)&c(0x7f800000);
+         const W power=vertex ? (biased>>one)<<c(23)
+-                             : (((e+c(127))>>one)-one)<<c(23);
++                             : field-c(1u<<23);
+         W result=power+q;
+         if (reciprocal) {
+-            // q is the rounded root significand. Reuse the Q14 estimate
+-            // to compute round(2^47/q), preserving the second rounding.
+-            // Both high powers of two vanish in unsigned word arithmetic.
+-            const W err=zero-product24(r,q);
+-            const W step=floor_shift(signed24(floor_shift(err,11),r),16);
+-            W g=(r<<c(10))+step;
+-            // The exhaustive normalized domain gives g equal to the
+-            // nearest quotient or one below. No exact half is possible.
++            // Compute the reciprocal of the rounded result, not a
++            // single rounded reciprocal square root.
++            W g=quotient_estimate(r,zero-product24(r,q),r);
+             const W residual=zero-product24(g,q);
+             g=g+(((q>>one)-residual)>>c(31));
+             // For a positive power of two numerator, adjust the exponent
+@@ -219,7 +225,7 @@
+             // quotient remains normal for every positive normal input.
+             const uint32_t bias=uint32_t(252+scale);
+             const W packed=vertex ? (c((bias-1u)<<23)-power)+g
+-                                  : ((c(bias)-((e+c(127))>>one))<<c(23))+g;
++                                  : (c(bias<<23)-field)+g;
+             if (finite)
+                 return domain==RootDomain::positive ? packed : choose(x==zero,inf,packed);
+             const W normal=choose(x==inf,zero,choose(inf<x,nan,packed));
+--- a/src/gallium/drivers/v3d/patches/binary32_nir.hpp
++++ b/src/gallium/drivers/v3d/patches/binary32_nir.hpp
+@@ -5,6 +5,17 @@
+ #include "fused_nir.hpp"
+ 
+ namespace shader5 {
++// Keep the hardware seed and the single rounded product separate.
++inline WordIR estimate(WordIR x, bool root) {
++    auto *v=root ? nir_frsq(x.b,x.v) : nir_frcp(x.b,x.v);
++    nir_instr_as_alu(nir_def_instr(v))->fp_math_ctrl=nir_fp_no_fast_math;
++    return {x.b,v};
++}
++inline WordIR times(WordIR x,WordIR y) {
++    auto *v=nir_fmul(x.b,x.v,y.v);
++    nir_instr_as_alu(nir_def_instr(v))->fp_math_ctrl=nir_fp_no_fast_math;
++    return {x.b,v};
++}
+ inline WordIR product24(WordIR x, WordIR y) {
+     return {x.b,nir_umul24(x.b,x.v,y.v)};
+ }

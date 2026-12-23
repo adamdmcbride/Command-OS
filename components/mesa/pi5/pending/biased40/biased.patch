@@ -1,0 +1,38 @@
+--- a/src/gallium/drivers/v3d/patches/binary32.hpp
++++ b/src/gallium/drivers/v3d/patches/binary32.hpp
+@@ -105,7 +105,11 @@
+         const W e=exponent(x);
+         // Q13 input on [1,4). A quadratic seed and two fixed-point
+         // Newton steps estimate reciprocal sqrt at 14 fractional bits.
+-        const W a=mantissa(x) << ((e+one)&one);
++        // Bias the exponent once. 125 is odd, so its low bit gives
++        // the same normalization shift as (e+1). Both pack paths
++        // consume floor((e+127)/2)-1, including the leading mantissa bit.
++        const W biased=e+c(125);
++        const W a=mantissa(x) << (biased&one);
+         const W y=a>>c(10);
+         const W d=c(31480)-y;
+         W r=c(8400)+((d*d)>>c(16));
+@@ -124,7 +128,7 @@
+         W q=(h<<c(8))+step;
+         const W gap=(a<<c(23))-q*q;
+         q=q+((q-gap)>>c(31));
+-        W result=((((e+c(127))>>one)-one)<<c(23))+q;
++        const W power=(biased>>one)<<c(23);
+         if (reciprocal) {
+             // q is the rounded root significand. Reuse the Q14 estimate
+             // to compute round(2^47/q), preserving the second rounding.
+@@ -136,11 +140,11 @@
+             // nearest quotient or one below. No exact half is possible.
+             const W residual=zero-g*q;
+             g=g+(((q>>one)-residual)>>c(31));
+-            const W packed=((c(252)-((e+c(127))>>one))<<c(23))+g;
++            const W packed=(c(251u<<23)-power)+g;
+             const W normal=choose(x==inf,zero,choose(inf<x,nan,packed));
+             return choose(e==zero,inf|(x & c(0x80000000)),normal);
+         }
+-        result=choose(x==inf, inf, choose(inf<x, nan, result));
++        const W result=choose(x==inf, inf, choose(inf<x, nan, power+q));
+         return choose(e==zero, x & c(0x80000000), result);
+     }
+     W rsqrt(W x) const { return root(x,true); }

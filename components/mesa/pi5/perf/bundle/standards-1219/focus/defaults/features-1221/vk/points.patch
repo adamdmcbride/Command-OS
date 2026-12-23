@@ -1,0 +1,191 @@
+diff -ru raw/src/broadcom/vulkan/v3dv_cmd_buffer.c changed/src/broadcom/vulkan/v3dv_cmd_buffer.c
+--- raw/src/broadcom/vulkan/v3dv_cmd_buffer.c	2026-12-21 15:14:26
++++ changed/src/broadcom/vulkan/v3dv_cmd_buffer.c	2026-12-21 15:16:51
+@@ -2439,8 +2439,11 @@
+       (dirty & V3DV_CMD_DIRTY_VERTEX_BUFFER) &&
+       (pipeline_draw_params(pipeline) & V3DV_DRAW_PARAMS_VATTR);
+ 
++   const bool patch_changed = pipeline->has_tess &&
++      BITSET_TEST(dyn->dirty, MESA_VK_DYNAMIC_TS_PATCH_CONTROL_POINTS);
++
+    const bool dirty_uniform_state =
+-      has_new_vertex_bounds || has_new_views ||
++      patch_changed || has_new_vertex_bounds || has_new_views ||
+       (dirty & (V3DV_CMD_DIRTY_PIPELINE |
+                 V3DV_CMD_DIRTY_PUSH_CONSTANTS |
+                 V3DV_CMD_DIRTY_DESCRIPTOR_SETS |
+@@ -2499,7 +2502,7 @@
+           (VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT |
+            VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT));
+ 
+-      const bool needs_tess_update = has_new_viewport ||
++      const bool needs_tess_update = patch_changed || has_new_viewport ||
+                                      has_new_view_index ||
+                                      has_new_pipeline ||
+                                      has_new_push_constants_tess ||
+@@ -3125,8 +3128,10 @@
+    if (dirty_uniform_state || (*dirty & V3DV_CMD_DIRTY_VERTEX_BUFFER) ||
+        (pipeline->has_tess && BITSET_TEST(dyn->dirty, MESA_VK_DYNAMIC_TS_DOMAIN_ORIGIN))) {
+       v3d_X((&device->devinfo), cmd_buffer_emit_gl_shader_state)(cmd_buffer);
+-      if (pipeline->has_tess)
++      if (pipeline->has_tess) {
+          BITSET_CLEAR(dyn->dirty, MESA_VK_DYNAMIC_TS_DOMAIN_ORIGIN);
++         BITSET_CLEAR(dyn->dirty, MESA_VK_DYNAMIC_TS_PATCH_CONTROL_POINTS);
++      }
+    }
+ 
+    if (*dirty & (V3DV_CMD_DIRTY_PIPELINE) ||
+diff -ru raw/src/broadcom/vulkan/v3dv_device.c changed/src/broadcom/vulkan/v3dv_device.c
+--- raw/src/broadcom/vulkan/v3dv_device.c	2026-12-21 15:14:26
++++ changed/src/broadcom/vulkan/v3dv_device.c	2026-12-21 15:16:51
+@@ -759,10 +759,7 @@
+        * compile shader variants after the pipeline creation.
+        */
+       .extendedDynamicState2LogicOp = false,
+-      /* We don't support extendedDynamicState2PatchControlPoints as we don't
+-       * support Tessellation Shaders
+-       */
+-      .extendedDynamicState2PatchControlPoints = false,
++      .extendedDynamicState2PatchControlPoints = physical_device->devinfo.ver >= 71,
+ 
+       /* VK_KHR_pipeline_executable_properties */
+       .pipelineExecutableInfo = true,
+diff -ru raw/src/broadcom/vulkan/v3dv_pipeline.c changed/src/broadcom/vulkan/v3dv_pipeline.c
+--- raw/src/broadcom/vulkan/v3dv_pipeline.c	2026-12-21 15:14:26
++++ changed/src/broadcom/vulkan/v3dv_pipeline.c	2026-12-21 15:16:51
+@@ -4408,8 +4408,18 @@
+  */
+ static VkResult
+ pipeline_set_tess_state(struct v3dv_pipeline *pipeline,
++                        const struct vk_graphics_pipeline_state *state,
+                         const VkPipelineTessellationStateCreateInfo *info)
+ {
++   /* Only the VPM allocation needs an upper bound at pipeline build time.
++    * Vc = max(2, ceil(vertices / 16)) is two for every size from 1 to 32.
++    * Do not read the ignored static count, or require a static structure.
++    */
++   if (BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_TS_PATCH_CONTROL_POINTS)) {
++      pipeline->patch_control_points = 32;
++      return VK_SUCCESS;
++   }
++
+    if (!info || !info->patchControlPoints || info->patchControlPoints > 32)
+       return vk_error(pipeline->device, VK_ERROR_INITIALIZATION_FAILED);
+ 
+@@ -4452,7 +4462,7 @@
+       pipeline->has_tess = tcs;
+       if (pipeline->has_tess) {
+          VkResult result =
+-            pipeline_set_tess_state(pipeline, pCreateInfo->pTessellationState);
++            pipeline_set_tess_state(pipeline, state, pCreateInfo->pTessellationState);
+          if (result != VK_SUCCESS)
+             return result;
+       }
+@@ -4556,7 +4566,7 @@
+ 
+    if (pipeline->has_tess) {
+       VkResult result =
+-         pipeline_set_tess_state(pipeline, pCreateInfo->pTessellationState);
++         pipeline_set_tess_state(pipeline, state, pCreateInfo->pTessellationState);
+       if (result != VK_SUCCESS)
+          return result;
+ 
+diff -ru raw/src/broadcom/vulkan/v3dv_query_stats.c changed/src/broadcom/vulkan/v3dv_query_stats.c
+--- raw/src/broadcom/vulkan/v3dv_query_stats.c	2026-12-21 00:24:32
++++ changed/src/broadcom/vulkan/v3dv_query_stats.c	2026-12-21 15:16:51
+@@ -90,7 +90,7 @@
+     * the binning TCS counts what the clipper gets after tessellation
+     */
+    if (pipeline && pipeline->has_tess)
+-      return MAX2(pipeline->patch_control_points, 1);
++      return MAX2(cmd_buffer->vk.dynamic_graphics_state.ts.patch_control_points, 1);
+    return topology_formula(t) |
+           ((pipeline && pipeline->has_gs) ? 0 : 1u << 24);
+ }
+diff -ru raw/src/broadcom/vulkan/v3dv_uniforms.c changed/src/broadcom/vulkan/v3dv_uniforms.c
+--- raw/src/broadcom/vulkan/v3dv_uniforms.c	2026-12-21 00:24:32
++++ changed/src/broadcom/vulkan/v3dv_uniforms.c	2026-12-21 15:16:51
+@@ -688,7 +688,7 @@
+       case QUNIFORM_PATCH_VERTICES_IN: {
+          assert(pipeline->has_tess);
+ 
+-         uint32_t n = pipeline->patch_control_points;
++         uint32_t n = job->cmd_buffer->vk.dynamic_graphics_state.ts.patch_control_points;
+          if (variant->stage == BROADCOM_SHADER_TESS_EVAL ||
+              variant->stage == BROADCOM_SHADER_TESS_EVAL_BIN) {
+             /* The evaluation shader reads the patch the control shader
+diff -ru raw/src/broadcom/vulkan/v3dvx_cmd_buffer.c changed/src/broadcom/vulkan/v3dvx_cmd_buffer.c
+--- raw/src/broadcom/vulkan/v3dvx_cmd_buffer.c	2026-12-21 15:14:26
++++ changed/src/broadcom/vulkan/v3dvx_cmd_buffer.c	2026-12-21 15:18:33
+@@ -3299,14 +3299,15 @@
+ 
+ static uint32_t
+ v3dv_pipeline_primitive(const struct v3dv_pipeline * pipeline,
+-                        VkPrimitiveTopology vk_prim)
++                        const struct vk_dynamic_graphics_state *dyn)
+ {
++   const VkPrimitiveTopology vk_prim = dyn->ia.primitive_topology;
+    if (pipeline->has_tess) {
+       /* If pipeline has tessellation stage, primitive type is evaluated
+        * on tes stage, so it must be patch-list.
+        */
+       assert(vk_prim == VK_PRIMITIVE_TOPOLOGY_PATCH_LIST);
+-      return v3d_hw_prim_type_patches(pipeline->patch_control_points);
++      return v3d_hw_prim_type_patches(dyn->ts.patch_control_points);
+    }
+ 
+    return v3d_hw_prim_type(vk_topology_to_mesa(vk_prim));
+@@ -3320,9 +3321,7 @@
+    assert(job);
+    const struct vk_dynamic_graphics_state *dyn =
+       &cmd_buffer->vk.dynamic_graphics_state;
+-   uint32_t hw_prim_type = v3dv_pipeline_primitive(
+-                                      cmd_buffer->state.gfx.pipeline,
+-                                      dyn->ia.primitive_topology);
++   uint32_t hw_prim_type = v3dv_pipeline_primitive(cmd_buffer->state.gfx.pipeline, dyn);
+ 
+    if (info->first_instance > 0) {
+       v3dv_cl_ensure_space_with_branch(
+@@ -3429,9 +3428,7 @@
+ 
+    const struct vk_dynamic_graphics_state *dyn =
+       &cmd_buffer->vk.dynamic_graphics_state;
+-   uint32_t hw_prim_type = v3dv_pipeline_primitive(
+-                                    cmd_buffer->state.gfx.pipeline,
+-                                    dyn->ia.primitive_topology);
++   uint32_t hw_prim_type = v3dv_pipeline_primitive(cmd_buffer->state.gfx.pipeline, dyn);
+ 
+    uint8_t index_type = ffs(cmd_buffer->state.index_buffer.index_size) - 1;
+    uint32_t index_offset = firstIndex * cmd_buffer->state.index_buffer.index_size;
+@@ -3524,9 +3521,7 @@
+ 
+    const struct vk_dynamic_graphics_state *dyn =
+       &cmd_buffer->vk.dynamic_graphics_state;
+-   uint32_t hw_prim_type = v3dv_pipeline_primitive(
+-                                       cmd_buffer->state.gfx.pipeline,
+-                                                   dyn->ia.primitive_topology);
++   uint32_t hw_prim_type = v3dv_pipeline_primitive(cmd_buffer->state.gfx.pipeline, dyn);
+ 
+    const struct v3dv_indirect_draw_split split =
+       get_indirect_draw_split(drawCount, stride,
+@@ -3560,9 +3555,7 @@
+ 
+    const struct vk_dynamic_graphics_state *dyn =
+       &cmd_buffer->vk.dynamic_graphics_state;
+-   uint32_t hw_prim_type = v3dv_pipeline_primitive(
+-                                      cmd_buffer->state.gfx.pipeline,
+-                                 dyn->ia.primitive_topology);
++   uint32_t hw_prim_type = v3dv_pipeline_primitive(cmd_buffer->state.gfx.pipeline, dyn);
+ 
+    uint8_t index_type = ffs(cmd_buffer->state.index_buffer.index_size) - 1;
+ 
+@@ -3832,8 +3825,7 @@
+    struct v3dv_job *job = cmd_buffer->state.job;
+    const struct vk_dynamic_graphics_state *dyn =
+       &cmd_buffer->vk.dynamic_graphics_state;
+-   uint32_t hw_prim_type = v3dv_pipeline_primitive(cmd_buffer->state.gfx.pipeline,
+-                                                   dyn->ia.primitive_topology);
++   uint32_t hw_prim_type = v3dv_pipeline_primitive(cmd_buffer->state.gfx.pipeline, dyn);
+    STATIC_ASSERT(cl_packet_length(INDIRECT_INDEXED_INSTANCED_PRIM_LIST) ==
+                  cl_packet_length(INDIRECT_VERTEX_ARRAY_INSTANCED_PRIMS));
+ 

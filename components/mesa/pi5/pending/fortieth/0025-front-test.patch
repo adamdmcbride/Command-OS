@@ -1,0 +1,123 @@
+diff --git a/src/gallium/drivers/v3d/meson.build b/src/gallium/drivers/v3d/meson.build
+index 36d09da..0aef781 100644
+--- a/src/gallium/drivers/v3d/meson.build
++++ b/src/gallium/drivers/v3d/meson.build
+@@ -4,6 +4,7 @@
+ files_libv3d = files(
+   'patches/patch_program.cpp',
+   'patches/dispatch.cpp',
++  'register.cpp',
+   'cube_nir.cpp',
+   'v3d_blit.c',
+   'v3d_bufmgr.c',
+diff --git a/src/gallium/drivers/v3d/patches/route.hpp b/src/gallium/drivers/v3d/patches/route.hpp
+index 52c085a..35a9765 100644
+--- a/src/gallium/drivers/v3d/patches/route.hpp
++++ b/src/gallium/drivers/v3d/patches/route.hpp
+@@ -47,7 +47,24 @@ struct Route {
+         if (args?!args->draw_count:range->count<state.width) {state.last=PATCH_EMPTY;return;}
+         patch_bindings input{};
+         lookup(c,&input);
++        const auto snapshot=input;
+         state.last=execute(c,state,input,*info,*range,args,id);
++        patch_bindings restored{};
++        lookup(c,&restored);
++        for(unsigned sh=0;sh<=MESA_SHADER_COMPUTE;++sh) {
++            for(unsigned slot=0;slot<PATCH_CONSTANT_SLOTS;++slot){
++                const auto &a=snapshot.cb[sh][slot];
++                const auto &b=restored.cb[sh][slot];
++                if(a.buffer!=b.buffer||a.user_buffer!=b.user_buffer||
++                   a.buffer_size!=b.buffer_size||a.buffer_offset!=b.buffer_offset){
++                    fprintf(stderr,"CONSTANT_MISMATCH stage=%u slot=%u\n",sh,slot);abort();
++                }
++            }
++        }
++        fprintf(stderr,"ROUTE status=%u width=%u index=%u start=%u count=%u bias=%d inst=%u batches=%llu grids=%llu indirect=%llu\n",
++            state.last,state.width,info->index_size,range->start,range->count,info->index_size?range->index_bias:0,
++            info->instance_count,(unsigned long long)state.batches,(unsigned long long)state.dispatched,(unsigned long long)state.indirect);
++        if(state.last!=PATCH_OK)abort();
+     }
+     static bool install(pipe_context *c) {
+         if (!ready(c) || c->create_tcs_state || c->create_tes_state || c->bind_tcs_state ||
+diff --git a/src/gallium/drivers/v3d/register.cpp b/src/gallium/drivers/v3d/register.cpp
+new file mode 100644
+index 0000000..039af2c
+--- /dev/null
++++ b/src/gallium/drivers/v3d/register.cpp
+@@ -0,0 +1,53 @@
++// SPDX-License-Identifier: MIT
++// Private integration fixture, never part of a shipped screen.
++#include "pipe/p_screen.h"
++#include "patches/route.hpp"
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <sys/stat.h>
++#include <unistd.h>
++#ifdef WITH_REFERENCE
++extern "C" patch_state *reference_patch_access(pipe_context *,patch_bindings *);
++extern "C" bool install_reference(pipe_context *ctx) {
++    return mesh::Route<reference_patch_access>::install(ctx);
++}
++#endif
++extern "C" bool register_trial_stages(pipe_screen *dev,bool noop,pipe_shader_caps *all,pipe_caps *base) {
++    // This object lives only in the isolated test build. Require the
++    // corresponding private fixture and reject a real kernel render node.
++    struct stat node{};
++    if(stat("/sys/class/drm/renderD128",&node)==0||getenv("MESA_EXTENSION_OVERRIDE")||
++       getenv("MESA_GL_VERSION_OVERRIDE")||getenv("MESA_GLES_VERSION_OVERRIDE")||
++       getenv("MESA_GLSL_VERSION_OVERRIDE"))return false;
++    const auto name=dev->get_name(dev);
++    auto shim=getenv("LD_PRELOAD");
++    if(noop){
++        if(!shim||!strstr(shim,"libv3d_noop_drm_shim.so")||strcmp(name,"V3D 7.1.10.2"))return false;
++    }else if(shim||strcmp(name,"softpipe"))return false;
++    const auto &cs=dev->shader_caps[MESA_SHADER_COMPUTE];
++    const auto &vs=dev->shader_caps[MESA_SHADER_VERTEX];
++    if(!cs.max_instructions||!vs.max_instructions||cs.max_const_buffers<13||
++       vs.max_const_buffers<13||!cs.indirect_const_addr||!vs.indirect_const_addr)return false;
++    for(auto stage:{MESA_SHADER_TESS_CTRL,MESA_SHADER_TESS_EVAL}){
++        auto &caps=all[stage];
++        const auto &lower=stage==MESA_SHADER_TESS_CTRL?cs:vs;
++        if(caps.max_instructions)return false;
++        caps.max_instructions=lower.max_instructions;
++        caps.max_alu_instructions=lower.max_alu_instructions;
++        caps.max_control_flow_depth=lower.max_control_flow_depth;
++        caps.max_temps=lower.max_temps;
++        caps.max_inputs=stage==MESA_SHADER_TESS_CTRL?1:2;
++        caps.max_outputs=stage==MESA_SHADER_TESS_CTRL?2:1;
++        caps.max_const_buffer0_size=lower.max_const_buffer0_size;
++        caps.max_const_buffers=MIN2(PATCH_CONSTANT_SLOTS,lower.max_const_buffers);
++        caps.indirect_const_addr=lower.indirect_const_addr;
++        caps.integers=lower.integers;
++        caps.supported_irs=1u<<PIPE_SHADER_IR_NIR;
++    }
++    base->max_shader_patch_varyings=2;
++    base->supported_prim_modes|=BITFIELD_BIT(MESA_PRIM_PATCHES);
++    base->supported_prim_modes_with_restart&=~BITFIELD_BIT(MESA_PRIM_PATCHES);
++    fprintf(stderr,"PRIVATE_STAGE_REGISTRATION %s\n",name);
++    return true;
++}
+diff --git a/src/gallium/drivers/v3d/v3d_screen.c b/src/gallium/drivers/v3d/v3d_screen.c
+index e6e1c51..0dbd5cf 100644
+--- a/src/gallium/drivers/v3d/v3d_screen.c
++++ b/src/gallium/drivers/v3d/v3d_screen.c
+@@ -114,6 +114,9 @@ v3d_has_feature(struct v3d_screen *screen, enum drm_v3d_param feature)
+         return p.value;
+ }
+ 
++#include "pipe/p_screen.h"
++bool register_trial_stages(struct pipe_screen *,bool,struct pipe_shader_caps *,struct pipe_caps *);
++
+ static void
+ v3d_init_shader_caps(struct v3d_screen *screen)
+ {
+@@ -920,6 +923,8 @@ v3d_screen_create(int fd, const struct pipe_screen_config *config,
+         v3d_init_shader_caps(screen);
+         v3d_init_compute_caps(screen);
+         v3d_init_screen_caps(screen);
++        if (!screen->has_cache_flush || !screen->has_csd || !register_trial_stages(pscreen, true, (struct pipe_shader_caps *)screen->base.shader_caps, (struct pipe_caps *)&screen->base.caps))
++                goto fail;
+ 
+         return pscreen;
+ 

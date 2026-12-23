@@ -1,0 +1,84 @@
+--- ../cleanup78-1216/device/legacy.cpp	2026-12-16 15:33:17
++++ input/device/legacy.cpp	2026-12-16 16:05:40
+@@ -11,6 +11,11 @@
+ #include <GL/glext.h>
+ #include <EGL/egl.h>
+ #include <EGL/eglext.h>
++#if defined(COMMAND_EGL_TRACE_ONLY) || !defined(FIRST_FOUR)
++#error This reset guard requires the physical four-draw client
++#endif
++#include "../linux_probe.hpp"
++static reset78::Guard witness;
+ #include "../device.hpp"
+ #include <iterator>
+ #include <algorithm>
+@@ -203,7 +208,12 @@
+ static bool verify(Shape s,const Indices &vertices,unsigned stamp){
+     std::array<Pixel,side*side> data{};
+     glReadPixels(0,0,side,side,GL_RGBA_INTEGER,GL_UNSIGNED_INT,data.data());
+-    CHECK(!glGetError());
++    bool stable=reset78::check(witness,stamp,reset78::Stage::readback);
++    if(auto e=glGetError()){
++        fprintf(stderr,"READ_FAIL stamp=%u gl=%04x\n",stamp,e);
++        return false;
++    }
++    if(!stable)return false;
+     unsigned pixels=0;
+     std::uint64_t hash=14695981039346656037ull;
+     for(unsigned row=0;row<side;row++)for(unsigned x=0;x<side;x++){
+@@ -254,6 +264,10 @@
+             const bool indexed=part!=1;
+             const Indices &vertices=indexed?kept:direct;
+             const unsigned stamp=1+3*step+part;
++            if(!reset78::check(witness,stamp,reset78::Stage::before)){
++                matched=false;
++                break;
++            }
+             if(indexed)glEnable(GL_PRIMITIVE_RESTART_FIXED_INDEX);
+             else glDisable(GL_PRIMITIVE_RESTART_FIXED_INDEX);
+             CHECK(bool(glIsEnabled(GL_PRIMITIVE_RESTART_FIXED_INDEX))==indexed);
+@@ -270,8 +284,12 @@
+             puts("SUBMIT physical=0 pixels_checked=0");
+ #else
+             glFinish();
+-            CHECK(!glGetError());
+-            if(!verify(s,vertices,stamp)){
++            bool stable=reset78::check(witness,stamp,reset78::Stage::finished);
++            if(auto e=glGetError()){
++                fprintf(stderr,"FINISH_FAIL stamp=%u gl=%04x\n",stamp,e);
++                stable=false;
++            }
++            if(!stable || !verify(s,vertices,stamp)){
+                 matched=false;
+                 break;
+             }
+@@ -379,9 +397,17 @@
+     auto ctx=eglCreateContext(d,EGL_NO_CONFIG_KHR,EGL_NO_CONTEXT,attrs);
+     CHECK(ctx&&eglMakeCurrent(d,EGL_NO_SURFACE,EGL_NO_SURFACE,ctx));
+     patch=reinterpret_cast<decltype(patch)>(eglGetProcAddress("glPatchParameteriEXT"));
+-    if(!test()){
+-        // Readback completed. Keep the original pixel failure even if one
+-        // teardown call fails, and still attempt the other cleanup steps.
++    bool success=test();
++    if(success){
++        glFinish();
++        success=reset78::check(witness,4,reset78::Stage::closed) && witness.complete();
++        if(auto e=glGetError()){
++            fprintf(stderr,"FINAL_FAIL gl=%04x\n",e);
++            success=false;
++        }
++    }
++    if(!success){
++        // Preserve the first failure and attempt all teardown calls.
+         auto cleanup=[](EGLBoolean ok,const char *where){
+             if(!ok)std::fprintf(stderr,"CLEANUP_FAIL %s egl=%04x\n",where,eglGetError());
+         };
+@@ -391,8 +417,6 @@
+         return 2;
+     }
+ #ifndef TRACE_ONLY
+-    glFinish();
+-    CHECK(!glGetError());
+     CHECK(sleep(2)==0);
+ #endif
+     CHECK(eglMakeCurrent(d,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT));

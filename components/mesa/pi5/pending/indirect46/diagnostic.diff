@@ -1,0 +1,397 @@
+diff --git a/src/gallium/drivers/v3d/v3d_program.c b/src/gallium/drivers/v3d/v3d_program.c
+index 7040ed1..c8087de 100644
+--- a/src/gallium/drivers/v3d/v3d_program.c
++++ b/src/gallium/drivers/v3d/v3d_program.c
+@@ -37,6 +37,11 @@
+ #include "nir/tgsi_to_nir.h"
+ #include "compiler/v3d_compiler.h"
+ #include "v3d_context.h"
++#include "cube_variant.hpp"
++#include "v3d_point.h"
++#include "fixed_compute.hpp"
++#include "images.h"
++#include "geometry.h"
+ /* packets here are the same across V3D versions. */
+ #include "broadcom/cle/v3d_packet_v42_pack.h"
+ 
+@@ -372,6 +377,20 @@ v3d_uncompiled_shader_create(struct pipe_context *pctx,
+                          type_size, (nir_lower_io_options)0);
+         }
+ 
++        /* Lower FMA and resolve sampler arrays before specialization and hashing. */
++        if (!v3d_prepare_shader5(s, V3D_MAX_TEXTURE_SAMPLERS)) {
++                ralloc_free(s);
++                free(so);
++                return NULL;
++        }
++
++        if (v3d->screen->devinfo.ver == 71)
++                command_cube_gradients(s);
++
++        /* Lower before optimization and before hashing the NIR. */
++        if (s->info.num_images || !BITSET_IS_EMPTY(s->info.images_used))
++                command_image_cube_count(s);
++
+         NIR_PASS(_, s, nir_normalize_cubemap_coords);
+ 
+         NIR_PASS(_, s, nir_lower_load_const_to_scalar);
+@@ -382,6 +401,7 @@ v3d_uncompiled_shader_create(struct pipe_context *pctx,
+ 
+         /* Get rid of base CS sys vals */
+         if (s->info.stage == MESA_SHADER_COMPUTE) {
++                command_lower_fixed_compute(&v3d->screen->devinfo, s);
+                 struct nir_lower_compute_system_values_options cs_options = {
+                         .has_base_global_invocation_id = false,
+                         .has_base_workgroup_id = false,
+@@ -407,6 +427,10 @@ v3d_uncompiled_shader_create(struct pipe_context *pctx,
+ 
+         so->base.type = PIPE_SHADER_IR_NIR;
+         so->base.ir.nir = s;
++        so->command_image_mask = v3d->screen->base.caps.image_store_formatted ?
++                                 command_image_mask(s) : 0;
++        if (so->command_image_mask && s->info.stage == MESA_SHADER_GEOMETRY)
++                so->command_geometry_stride = command_geometry_stride(s);
+ 
+         /* Generate blake3 from NIR for caching */
+         struct blob blob;
+@@ -441,6 +465,26 @@ static void *
+ v3d_shader_state_create(struct pipe_context *pctx,
+                         const struct pipe_shader_state *cso)
+ {
++        struct pipe_stream_output_info dense;
++        const struct pipe_stream_output_info *output = &cso->stream_output;
++        if (output->num_outputs && v3d_context(pctx)->patches.capture) {
++                enum capture_plan plan = v3d_pack_stream_output(output, &dense);
++                if (plan == CAPTURE_BAD) {
++                        if (cso->type == PIPE_SHADER_IR_NIR)
++                                ralloc_free(cso->ir.nir);
++                        return NULL;
++                }
++                if (plan == CAPTURE_PACK)
++                        output = &dense;
++        }
++        /* Keep a pre-lowering copy only for geometry programs needing
++         * private numbering or compact transform feedback. */
++        struct nir_shader *saved = NULL;
++        if (cso->type == PIPE_SHADER_IR_NIR && v3d_patch_keep_gs(cso->ir.nir)) {
++                saved = nir_shader_clone(NULL, cso->ir.nir);
++                if (!saved)
++                        return NULL;
++        }
+         struct v3d_uncompiled_shader *so =
+                 v3d_uncompiled_shader_create(pctx,
+                                              cso->type,
+@@ -448,13 +492,36 @@ v3d_shader_state_create(struct pipe_context *pctx,
+                                               (void *)cso->tokens :
+                                               cso->ir.nir));
+ 
+-        v3d_set_transform_feedback_outputs(so, &cso->stream_output);
++        if (!so) {
++                ralloc_free(saved);
++                return NULL;
++        }
++        if (saved) {
++                ralloc_steal(so->base.ir.nir, saved);
++                so->patch_gs = saved;
++        }
++        if (output == &dense) {
++                so->linked_capture = ralloc_memdup(so->base.ir.nir,
++                                                   &cso->stream_output, sizeof(dense));
++                if (!so->linked_capture) {
++                        ralloc_free(so->base.ir.nir);
++                        free(so);
++                        return NULL;
++                }
++        }
++        if (output->num_outputs &&
++            so->base.ir.nir->info.stage == MESA_SHADER_GEOMETRY)
++                so->base.stream_output = *output;
++        v3d_set_transform_feedback_outputs(so, output);
+ 
+         return so;
+ }
+ 
+ /* Key ued with the RAM cache */
+ struct v3d_cache_key {
++        /* Ownership is shared by equivalent NIR sources across variants.
++         * Only key and the specialized blake3 participate in lookup. */
++        unsigned char source[BLAKE3_KEY_LEN];
+         struct v3d_key *key;
+         unsigned char blake3[BLAKE3_KEY_LEN];
+ };
+@@ -487,6 +554,58 @@ v3d_get_compiled_shader(struct v3d_context *v3d,
+         struct v3d_cache_key cache_key;
+         cache_key.key = key;
+         memcpy(cache_key.blake3, uncompiled->blake3, sizeof(cache_key.blake3));
++        enum v3d_point_mode point = POINT_NORMAL;
++        uint32_t extent = 0;
++        if (s->info.stage == MESA_SHADER_COMPUTE || s->info.stage == MESA_SHADER_FRAGMENT) {
++                const struct v3d_texture_stateobj *textures = &v3d->tex[s->info.stage];
++                struct pipe_sampler_view *p = textures->num_textures == 1 ?
++                                              textures->textures[0] : NULL;
++                if (p) {
++                        unsigned mode = v3d_sampler_view(p)->point_mode;
++                        if (mode != POINT_NORMAL && mode != POINT_DENY) {
++                                enum v3d_point_mode candidate =
++                                        v3d_point_variant(s, mode,
++                                                textures->num_samplers ? textures->samplers[0] : NULL);
++                                if (candidate != POINT_DENY) {
++                                        point = candidate;
++                                        if (point & POINT_RECT)
++                                                extent = p->texture->width0 |
++                                                         ((uint32_t)p->texture->height0 << 16);
++                                        v3d_point_digest(cache_key.blake3, point, extent);
++                                }
++                        }
++                }
++        }
++        struct command_images views;
++        if (uncompiled->command_image_mask) {
++                uint64_t mask = uncompiled->command_image_mask;
++                const struct v3d_shaderimg_stateobj *state = &v3d->shaderimg[s->info.stage];
++                memset(&views, 0, sizeof(views));
++                while (mask) {
++                        const unsigned i = u_bit_scan64(&mask);
++                        const struct pipe_image_view *v = &state->si[i].base;
++                        if (!v->resource || !BITSET_TEST(state->enabled_mask, i))
++                                continue;
++                        views.format[i] = v->format;
++                        fprintf(stderr,"LOCAL_VIEW %u %u %u %u %u\n",(unsigned)i,v->resource->width0,(unsigned)v->resource->height0,(unsigned)v->resource->array_size,(unsigned)v->resource->nr_samples);
++                        if (v->resource->target == PIPE_BUFFER)
++                                views.buffers |= BITFIELD64_BIT(i);
++                        if (v->resource->nr_samples == 4)
++                                views.four_samples |= BITFIELD64_BIT(i);
++                        if (v->access & PIPE_IMAGE_ACCESS_READ)
++                                views.readable |= BITFIELD64_BIT(i);
++                        if (v->access & PIPE_IMAGE_ACCESS_WRITE)
++                                views.writable |= BITFIELD64_BIT(i);
++                }
++                command_image_digest(&views, cache_key.blake3);
++        }
++        /* Shader-db precompiles can run between draws. Only the pair
++         * bound for this draw participates in the private varying. */
++        bool participant = uncompiled == v3d->prog.bind_vs ||
++                           uncompiled == v3d->prog.bind_gs;
++        uint32_t instance_slot = participant ? v3d->command_instance_slot : 0;
++        if (instance_slot)
++                command_geometry_key(cache_key.blake3, instance_slot);
+         struct hash_entry *entry = _mesa_hash_table_search(ht, &cache_key);
+         if (entry)
+                 return entry->data;
+@@ -500,7 +619,7 @@ v3d_get_compiled_shader(struct v3d_context *v3d,
+         struct v3d_compiled_shader *shader = NULL;
+ 
+ #ifdef ENABLE_SHADER_CACHE
+-        shader = v3d_disk_cache_retrieve(v3d, key, uncompiled);
++        shader = v3d_disk_cache_retrieve(v3d, key, cache_key.blake3, uncompiled);
+ #endif
+         if (!shader) {
+                 shader = rzalloc(NULL, struct v3d_compiled_shader);
+@@ -508,12 +627,44 @@ v3d_get_compiled_shader(struct v3d_context *v3d,
+                 int program_id = uncompiled->program_id;
+                 uint64_t *qpu_insts;
+ 
++                nir_shader *variant = command_cube_variant(s,
++                        v3d_point_cube_mask(point, key->command_cube_mask));
++                if (uncompiled->command_image_mask) {
++                        if (!variant)
++                                variant = nir_shader_clone(NULL, s);
++                        command_image_lower(variant, &views);
++                        uint32_t stride = uncompiled->command_geometry_stride;
++                        if (stride && stride != UINT32_MAX) {
++                                const struct v3d_gs_key *gs = (const struct v3d_gs_key *)key;
++                                command_geometry_lower(variant, stride, gs->is_coord, instance_slot);
++                        }
++                }
++                if (instance_slot && s->info.stage == MESA_SHADER_VERTEX) {
++                        if (!variant)
++                                variant = nir_shader_clone(NULL, s);
++                        command_geometry_vertex(variant, instance_slot);
++                }
++                if (v3d->screen->base.caps.max_viewports == V3D_VIEW_COUNT &&
++                    s->info.stage == MESA_SHADER_FRAGMENT &&
++                    (((struct v3d_fs_key *)key)->command_views ||
++                     (s->info.inputs_read & VARYING_BIT_VIEWPORT))) {
++                        if (!variant)
++                                variant = nir_shader_clone(NULL, s);
++                        v3d_view_fragment(variant, ((struct v3d_fs_key *)key)->command_views);
++                }
++                if (point != POINT_NORMAL) {
++                        if (!variant)
++                                variant = nir_shader_clone(NULL, s);
++                        v3d_point_lower(variant, point, extent);
++                }
+                 qpu_insts = v3d_compile(v3d->screen->compiler, key,
+-                                        &shader->prog_data.base, s,
++                                        &shader->prog_data.base, variant ? variant : s,
+                                         v3d_shader_debug_output,
+                                         v3d,
+                                         program_id, variant_id,
+                                         &shader->qpu_size);
++                if (variant)
++                        ralloc_free(variant);
+ 
+                 /* qpu_insts being NULL can happen if the register allocation
+                  * failed. At this point we can't really trigger an OpenGL API
+@@ -530,13 +681,15 @@ v3d_get_compiled_shader(struct v3d_context *v3d,
+                 }
+ 
+ #ifdef ENABLE_SHADER_CACHE
+-                v3d_disk_cache_store(v3d, key, uncompiled,
++                v3d_disk_cache_store(v3d, key, cache_key.blake3, uncompiled,
+                                      shader, qpu_insts, shader->qpu_size);
+ #endif
+ 
+                 free(qpu_insts);
+         }
+ 
++        shader->point_mode = point;
++        shader->point_extent = extent;
+         v3d_set_shader_uniform_dirty_flags(shader);
+ 
+         if (ht) {
+@@ -544,6 +697,7 @@ v3d_get_compiled_shader(struct v3d_context *v3d,
+                         ralloc_size(shader, sizeof(struct v3d_cache_key));
+                 dup_cache_key->key = ralloc_memdup(shader, cache_key.key,
+                                                    key_size);
++                memcpy(dup_cache_key->source, uncompiled->blake3, BLAKE3_KEY_LEN);
+                 memcpy(dup_cache_key->blake3, cache_key.blake3 ,sizeof(dup_cache_key->blake3));
+                 _mesa_hash_table_insert(ht, dup_cache_key, shader);
+         }
+@@ -587,6 +741,9 @@ v3d_setup_shared_key(struct v3d_context *v3d, struct v3d_key *key,
+                 if (!sampler)
+                         continue;
+ 
++                if (devinfo->ver == 71 && i < texstate->num_samplers)
++                        key->command_cube_mask |= command_cube_mask(sampler, texstate->samplers[i], i);
++
+                 uint8_t return_size =
+                         v3d_get_tex_return_size(devinfo, sampler->format);
+                 assert(return_size == 16 || return_size == 32);
+@@ -660,6 +817,7 @@ v3d_update_compiled_fs(struct v3d_context *v3d, enum mesa_prim prim_mode)
+         memset(key, 0, sizeof(*key));
+         v3d_setup_shared_key(v3d, &key->base, &v3d->tex[MESA_SHADER_FRAGMENT]);
+         key->ucp_enables = v3d->rasterizer->base.clip_plane_enable;
++        key->command_views = v3d->views.active;
+         key->is_points = v3d_rasterizes_points(v3d, prim_mode);
+         key->is_lines = v3d_rasterizes_lines(v3d, prim_mode);
+         key->line_smoothing = (key->is_lines &&
+@@ -828,6 +986,8 @@ v3d_update_compiled_gs(struct v3d_context *v3d, enum mesa_prim prim_mode)
+         }
+ 
+         if (!v3d->prog.bind_gs) {
++                if (v3d->prog.gs || v3d->prog.gs_bin)
++                        v3d->dirty |= V3D_DIRTY_GS_INPUTS | V3D_DIRTY_FS_INPUTS;
+                 v3d->prog.gs = NULL;
+                 v3d->prog.gs_bin = NULL;
+                 return;
+@@ -836,6 +996,7 @@ v3d_update_compiled_gs(struct v3d_context *v3d, enum mesa_prim prim_mode)
+         memset(key, 0, sizeof(*key));
+         v3d_setup_shared_key(v3d, &key->base, &v3d->tex[MESA_SHADER_GEOMETRY]);
+         key->base.is_last_geometry_stage = true;
++        key->command_view_unit = v3d->views.active ? V3D_VIEW_UNIFORM : 0;
+         key->num_used_outputs = v3d->prog.fs->prog_data.fs->num_inputs;
+         STATIC_ASSERT(sizeof(key->used_outputs) ==
+                       sizeof(v3d->prog.fs->prog_data.fs->input_slots));
+@@ -847,6 +1008,8 @@ v3d_update_compiled_gs(struct v3d_context *v3d, enum mesa_prim prim_mode)
+                  v3d->rasterizer->base.point_size_per_vertex);
+ 
+         struct v3d_uncompiled_shader *uncompiled = v3d->prog.bind_gs;
++        struct v3d_compiled_shader *old_gs = v3d->prog.gs;
++        struct v3d_compiled_shader *old_bin = v3d->prog.gs_bin;
+         struct v3d_compiled_shader *gs =
+                 v3d_get_compiled_shader(v3d, &key->base, sizeof(*key),
+                                         uncompiled);
+@@ -873,18 +1036,16 @@ v3d_update_compiled_gs(struct v3d_context *v3d, enum mesa_prim prim_mode)
+         }
+         key->num_used_outputs = uncompiled->num_tf_outputs;
+ 
+-        struct v3d_compiled_shader *old_gs = v3d->prog.gs;
+         struct v3d_compiled_shader *gs_bin =
+                 v3d_get_compiled_shader(v3d, &key->base, sizeof(*key),
+                                         uncompiled);
+-        if (gs_bin != old_gs) {
++        if (gs_bin != old_bin) {
+                 v3d->prog.gs_bin = gs_bin;
+                 v3d->dirty |= V3D_DIRTY_COMPILED_GS_BIN;
+         }
+ 
+-        if (old_gs && memcmp(v3d->prog.gs->prog_data.gs->input_slots,
+-                             old_gs->prog_data.gs->input_slots,
+-                             sizeof(v3d->prog.gs->prog_data.gs->input_slots))) {
++        /* Rendering and binning can read different vertex outputs. */
++        if (old_gs != gs || old_bin != gs_bin) {
+                 v3d->dirty |= V3D_DIRTY_GS_INPUTS;
+         }
+ }
+@@ -938,6 +1099,10 @@ v3d_update_compiled_vs(struct v3d_context *v3d, enum mesa_prim prim_mode)
+                 assert (var != NULL);
+                 int driver_location = var->data.driver_location;
+                 switch (v3d->vtx->pipe[driver_location].src_format) {
++                case PIPE_FORMAT_R11G11B10_FLOAT:
++                        STATIC_ASSERT(V3D_MAX_VS_INPUTS / 4 <= 32);
++                        key->va_packed_mask |= BITFIELD_BIT(driver_location);
++                        break;
+                 case PIPE_FORMAT_B8G8R8A8_UNORM:
+                 case PIPE_FORMAT_B10G10R10A2_UNORM:
+                 case PIPE_FORMAT_B10G10R10A2_SNORM:
+@@ -1002,6 +1167,24 @@ v3d_update_compiled_vs(struct v3d_context *v3d, enum mesa_prim prim_mode)
+ void
+ v3d_update_compiled_shaders(struct v3d_context *v3d, enum mesa_prim prim_mode)
+ {
++        bool indexed = v3d->screen->base.caps.max_viewports == V3D_VIEW_COUNT &&
++                v3d->prog.bind_gs &&
++                (v3d->prog.bind_gs->base.ir.nir->info.outputs_written & VARYING_BIT_VIEWPORT);
++        if (indexed != v3d->views.active) {
++                v3d->views.active = indexed;
++                v3d->dirty |= V3D_DIRTY_UNCOMPILED_FS | V3D_DIRTY_VIEWPORT |
++                              V3D_DIRTY_SCISSOR;
++        }
++        if (v3d->dirty & (V3D_DIRTY_VIEWPORT | V3D_DIRTY_SCISSOR |
++                          V3D_DIRTY_RASTERIZER | V3D_DIRTY_FRAMEBUFFER)) {
++                v3d_view_prepare(&v3d->views, &v3d->viewport, &v3d->scissor,
++                                 v3d->framebuffer.width, v3d->framebuffer.height,
++                                 v3d->rasterizer->base.scissor,
++                                 v3d->rasterizer->base.clip_halfz);
++                if (indexed)
++                        v3d->dirty |= V3D_DIRTY_VIEWPORT | V3D_DIRTY_SCISSOR |
++                                      V3D_DIRTY_CONSTBUF;
++        }
+         v3d_update_compiled_fs(v3d, prim_mode);
+         v3d_update_compiled_gs(v3d, prim_mode);
+         v3d_update_compiled_vs(v3d, prim_mode);
+@@ -1109,11 +1292,22 @@ v3d_shader_state_delete(struct pipe_context *pctx, void *hwcso)
+         struct v3d_uncompiled_shader *so = hwcso;
+         nir_shader *s = so->base.ir.nir;
+ 
++        /* Deleting a duplicate must not invalidate the active program. */
++        const struct v3d_uncompiled_shader *bound = NULL;
++        switch (s->info.stage) {
++        case MESA_SHADER_FRAGMENT: bound = v3d->prog.bind_fs; break;
++        case MESA_SHADER_VERTEX: bound = v3d->prog.bind_vs; break;
++        case MESA_SHADER_GEOMETRY: bound = v3d->prog.bind_gs; break;
++        case MESA_SHADER_COMPUTE: bound = v3d->prog.bind_compute; break;
++        default: break;
++        }
++        const bool shared = bound && bound != so &&
++                            !memcmp(bound->blake3, so->blake3, BLAKE3_KEY_LEN);
+         hash_table_foreach(v3d->prog.cache[s->info.stage], entry) {
+                 const struct v3d_cache_key *cache_key = entry->key;
+                 struct v3d_compiled_shader *shader = entry->data;
+ 
+-                if (memcmp(cache_key->blake3, so->blake3, BLAKE3_KEY_LEN) != 0)
++                if (shared || memcmp(cache_key->source, so->blake3, BLAKE3_KEY_LEN) != 0)
+                         continue;
+ 
+                 if (v3d->prog.fs == shader)
+@@ -1122,6 +1316,10 @@ v3d_shader_state_delete(struct pipe_context *pctx, void *hwcso)
+                         v3d->prog.vs = NULL;
+                 if (v3d->prog.cs == shader)
+                         v3d->prog.cs = NULL;
++                if (v3d->prog.gs == shader)
++                        v3d->prog.gs = NULL;
++                if (v3d->prog.gs_bin == shader)
++                        v3d->prog.gs_bin = NULL;
+                 if (v3d->prog.compute == shader)
+                         v3d->prog.compute = NULL;
+ 

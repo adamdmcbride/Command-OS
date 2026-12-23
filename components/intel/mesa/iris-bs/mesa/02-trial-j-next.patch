@@ -1,0 +1,57 @@
+--- a/src/intel/vulkan_hasvk/anv_image.c
++++ b/src/intel/vulkan_hasvk/anv_image.c
+@@ -752,9 +752,19 @@
+        stride == 0 && anv_surf->isl.tiling == ISL_TILING_LINEAR &&
+        anv_surf->isl.row_pitch_B == 65536 &&
+        (primary.levels > 1 || primary.array_len > 1)) {
+-      primary.tiling_flags = ISL_TILING_LINEAR_BIT;
+-      primary.row_pitch_B = 65536 + 128;
+-      ok = isl_surf_init_s(&device->isl_dev, &anv_surf->isl, &primary);
++      /* Prefer Y tiling for internal mip chains. Retain the original
++       * surface when a restricted tiling or size is unavailable. */
++      if (image->vk.external_handle_types == 0) {
++         struct isl_surf alt;
++         if (primary.levels > 1 && (isl_tiling_flags & ISL_TILING_Y0_BIT)) {
++            primary.tiling_flags = ISL_TILING_Y0_BIT;
++         } else {
++            primary.tiling_flags = ISL_TILING_LINEAR_BIT;
++            primary.row_pitch_B = 65536 + 128;
++         }
++         if (isl_surf_init_s(&device->isl_dev, &alt, &primary))
++            anv_surf->isl = alt;
++      }
+    }
+ 
+    if (!ok) {
+--- a/src/mesa/state_tracker/st_cb_texture.c
++++ b/src/mesa/state_tracker/st_cb_texture.c
+@@ -56,6 +56,7 @@
+ #include "main/texstore.h"
+ 
+ #include "state_tracker/st_debug.h"
++#include "util/u_debug.h"
+ #include "state_tracker/st_context.h"
+ #include "state_tracker/st_cb_bitmap.h"
+ #include "state_tracker/st_cb_drawpixels.h"
+@@ -3523,8 +3524,19 @@
+       bool found = false;
+ 
+       if (ctx->Const.MaxSamples > 1 && num_samples == 1) {
+-         /* don't try num_samples = 1 with drivers that support real msaa */
+-         num_samples = 2;
++         /* Keep the single-sample fallback returned by the internal format
++          * query when the actual integer format supports no higher count.
++          * Gen7 restricts SINT render targets with masked channels. */
++         GLint advertised[MAX_SAMPLES] = {0};
++         if (screen->caps.vendor_id == 0x8086 && screen->caps.device_id == 0x0a2e &&
++             _mesa_is_enum_format_integer(texImage->InternalFormat) &&
++             debug_get_bool_option("CROCUS_HSW_MS_IMAGES", false))
++            st_QueryInternalFormat(ctx, texObj->Target, texImage->InternalFormat,
++                                   GL_SAMPLES, advertised);
++         if (advertised[0] != 1 ||
++             !screen->is_format_supported(screen, fmt, ptarget, 1, 1,
++                                           PIPE_BIND_SAMPLER_VIEW | PIPE_BIND_RENDER_TARGET))
++            num_samples = 2;
+       }
+ 
+       for (; num_samples <= MAX_SAMPLES; num_samples++) {

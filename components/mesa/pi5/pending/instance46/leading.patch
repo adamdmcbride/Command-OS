@@ -1,0 +1,13 @@
+--- a/src/gallium/drivers/llvmpipe/lp_draw_arrays.c
++++ b/src/gallium/drivers/llvmpipe/lp_draw_arrays.c
+@@ -57,7 +57,9 @@
+                   const struct pipe_draw_start_count_bias *draws,
+                   unsigned num_draws)
+ {
+-   if (!indirect && (!draws[0].count || !info->instance_count))
++   /* An empty first record still contributes to the draw IDs that follow. */
++   if (!indirect && (!info->instance_count || !num_draws ||
++                     (num_draws == 1 && !draws[0].count)))
+       return;
+ 
+    struct llvmpipe_context *lp = llvmpipe_context(pipe);

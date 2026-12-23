@@ -1,0 +1,13 @@
+diff --git a/src/gallium/drivers/v3d/register.cpp b/src/gallium/drivers/v3d/register.cpp
+index d7c0c3b..acdefb4 100644
+--- a/src/gallium/drivers/v3d/register.cpp
++++ b/src/gallium/drivers/v3d/register.cpp
+@@ -38,7 +38,7 @@ extern "C" bool register_trial_stages(pipe_screen *dev,bool noop,pipe_shader_cap
+         caps.max_control_flow_depth=lower.max_control_flow_depth;
+         caps.max_temps=lower.max_temps;
+         caps.max_inputs=stage==MESA_SHADER_TESS_CTRL?MIN2(vs.max_outputs,16):32;
+-        caps.max_outputs=stage==MESA_SHADER_TESS_CTRL?32:1;
++        caps.max_outputs=stage==MESA_SHADER_TESS_CTRL?32:MIN2(vs.max_outputs,16);
+         caps.max_const_buffer0_size=lower.max_const_buffer0_size;
+         caps.max_const_buffers=MIN2(PATCH_CONSTANT_SLOTS,lower.max_const_buffers);
+         caps.indirect_const_addr=lower.indirect_const_addr;

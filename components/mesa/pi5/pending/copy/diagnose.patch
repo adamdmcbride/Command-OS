@@ -1,0 +1,79 @@
+diff --git a/src/mesa/state_tracker/st_cb_texture.c b/src/mesa/state_tracker/st_cb_texture.c
+index 891a365..5e4a325 100644
+--- a/src/mesa/state_tracker/st_cb_texture.c
++++ b/src/mesa/state_tracker/st_cb_texture.c
+@@ -598,6 +598,14 @@ st_MapTextureImage(struct gl_context *ctx,
+       /* Enlarge the transfer array if it's not large enough. */
+       if (_mesa_is_format_bptc(texImage->TexFormat) && command_bc_active(st) &&
+           z >= texImage->num_transfers) {
++         static int reads;
++         const char *fail = getenv("TXN_SRC");
++         if (mode == GL_MAP_READ_BIT && fail && ++reads == atoi(fail)) {
++            printf("FAULT source %d\n", reads);
++            *mapOut = NULL;
++            *rowStrideOut = 0;
++            return;
++         }
+          struct st_texture_image_transfer *tmp =
+             realloc(texImage->transfer, (size_t)(z + 1) * sizeof(*tmp));
+          if (!tmp) {
+diff --git a/src/mesa/state_tracker/st_command_bc.cpp b/src/mesa/state_tracker/st_command_bc.cpp
+index d5d209d..fd927d4 100644
+--- a/src/mesa/state_tracker/st_command_bc.cpp
++++ b/src/mesa/state_tracker/st_command_bc.cpp
+@@ -15,6 +15,9 @@ extern "C" {
+ #include "util/u_inlines.h"
+ #include <algorithm>
+ #include <cstdlib>
++#include <atomic>
++#include <cstdio>
++static std::atomic<int> live, ordinal, hosts;
+ #include <cstring>
+ bool command_bc_supported(pipe_screen *screen) {
+   if (!screen || !screen->get_name || !screen->load_fp64_library ||
+@@ -62,8 +65,10 @@ struct Transfer {
+     pipe_resource *buffer = nullptr;
+     unsigned layer = 0, size = 0, groups = 0;
+     ~Packet() {
+-      if (buffer)
++      if (buffer) {
+         pipe_resource_reference(&buffer, nullptr);
++        printf("RELEASE live=%d\n", --live);
++      }
+     }
+     Packet() = default;
+     Packet(const Packet &) = delete;
+@@ -76,10 +81,22 @@ struct Transfer {
+     packet.groups = (rows * (row_bytes / 16) + 3) / 4;
+     packet.size = command_bc::header + row_bytes * rows;
+     auto *pipe = st->pipe;
++    int n = ++ordinal;
++    const char *setting = std::getenv("TXN_CASE");
++    int fail = setting ? std::atoi(setting) : 0;
++    if (fail == n) {
++      printf("FAULT allocate %d\n", n);
++      return false;
++    }
+     packet.buffer = pipe_buffer_create(st->screen, PIPE_BIND_SHADER_BUFFER,
+                                        PIPE_USAGE_STREAM, packet.size);
+     if (!packet.buffer)
+       return false;
++    ++live;
++    if (fail == -n) {
++      printf("FAULT map %d\n", n);
++      return false;
++    }
+     pipe_transfer *transfer = nullptr;
+     auto *ptr = static_cast<uint8_t *>(pipe_buffer_map(
+         pipe, packet.buffer, PIPE_MAP_WRITE | PIPE_MAP_DISCARD_WHOLE_RESOURCE,
+@@ -255,6 +272,10 @@ bool command_bc_copy(struct st_context *st, gl_texture_image *src,
+     return false;
+ 
+   const size_t bytes = slice * b->depth;
++  if (getenv("TXN_HOST") && ++hosts == 1) {
++    puts("FAULT host 1");
++    return false;
++  }
+   std::unique_ptr<uint8_t[]> blocks(new (std::nothrow) uint8_t[bytes]);
+   if (!blocks)
+     return false;

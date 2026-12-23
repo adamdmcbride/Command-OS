@@ -1,0 +1,114 @@
+--- a/src/mesa/main/samplerobj.c
++++ b/src/mesa/main/samplerobj.c
+@@ -872,7 +872,7 @@
+ 
+ static struct gl_sampler_object *
+ sampler_parameter_error_check(struct gl_context *ctx, GLuint sampler,
+-                              bool get, const char *name)
++                              GLenum pname, bool get, const char *name)
+ {
+    struct gl_sampler_object *sampObj;
+ 
+@@ -897,6 +897,12 @@
+        *  texture handles."
+        */
+       _mesa_error(ctx, GL_INVALID_OPERATION, "%s(immutable sampler)", name);
++      return NULL;
++   }
++
++   if (pname == GL_TEXTURE_LOD_BIAS_QCOM && !_mesa_has_QCOM_texture_lod_bias(ctx)) {
++      _mesa_error(ctx, GL_INVALID_ENUM, "%s(pname=%s)", name,
++                  _mesa_enum_to_string(pname));
+       return NULL;
+    }
+ 
+@@ -910,7 +916,7 @@
+    GLuint res;
+    GET_CURRENT_CONTEXT(ctx);
+ 
+-   sampObj = sampler_parameter_error_check(ctx, sampler, false,
++   sampObj = sampler_parameter_error_check(ctx, sampler, pname, false,
+                                            "glSamplerParameteri");
+    if (!sampObj)
+       return;
+@@ -997,7 +1003,7 @@
+    GLuint res;
+    GET_CURRENT_CONTEXT(ctx);
+ 
+-   sampObj = sampler_parameter_error_check(ctx, sampler, false,
++   sampObj = sampler_parameter_error_check(ctx, sampler, pname, false,
+                                            "glSamplerParameterf");
+    if (!sampObj)
+       return;
+@@ -1083,7 +1089,7 @@
+    GLuint res;
+    GET_CURRENT_CONTEXT(ctx);
+ 
+-   sampObj = sampler_parameter_error_check(ctx, sampler, false,
++   sampObj = sampler_parameter_error_check(ctx, sampler, pname, false,
+                                            "glSamplerParameteriv");
+    if (!sampObj)
+       return;
+@@ -1177,7 +1183,7 @@
+    GLuint res;
+    GET_CURRENT_CONTEXT(ctx);
+ 
+-   sampObj = sampler_parameter_error_check(ctx, sampler, false,
++   sampObj = sampler_parameter_error_check(ctx, sampler, pname, false,
+                                            "glSamplerParameterfv");
+    if (!sampObj)
+       return;
+@@ -1264,7 +1270,7 @@
+    GLuint res;
+    GET_CURRENT_CONTEXT(ctx);
+ 
+-   sampObj = sampler_parameter_error_check(ctx, sampler, false,
++   sampObj = sampler_parameter_error_check(ctx, sampler, pname, false,
+                                            "glSamplerParameterIiv");
+    if (!sampObj)
+       return;
+@@ -1352,7 +1358,7 @@
+    GLuint res;
+    GET_CURRENT_CONTEXT(ctx);
+ 
+-   sampObj = sampler_parameter_error_check(ctx, sampler, false,
++   sampObj = sampler_parameter_error_check(ctx, sampler, pname, false,
+                                            "glSamplerParameterIuiv");
+    if (!sampObj)
+       return;
+@@ -1439,7 +1445,7 @@
+    struct gl_sampler_object *sampObj;
+    GET_CURRENT_CONTEXT(ctx);
+ 
+-   sampObj = sampler_parameter_error_check(ctx, sampler, true,
++   sampObj = sampler_parameter_error_check(ctx, sampler, pname, true,
+                                            "glGetSamplerParameteriv");
+    if (!sampObj)
+       return;
+@@ -1536,7 +1542,7 @@
+    struct gl_sampler_object *sampObj;
+    GET_CURRENT_CONTEXT(ctx);
+ 
+-   sampObj = sampler_parameter_error_check(ctx, sampler, true,
++   sampObj = sampler_parameter_error_check(ctx, sampler, pname, true,
+                                            "glGetSamplerParameterfv");
+    if (!sampObj)
+       return;
+@@ -1615,7 +1621,7 @@
+    struct gl_sampler_object *sampObj;
+    GET_CURRENT_CONTEXT(ctx);
+ 
+-   sampObj = sampler_parameter_error_check(ctx, sampler, true,
++   sampObj = sampler_parameter_error_check(ctx, sampler, pname, true,
+                                            "glGetSamplerParameterIiv");
+    if (!sampObj)
+       return;
+@@ -1694,7 +1700,7 @@
+    struct gl_sampler_object *sampObj;
+    GET_CURRENT_CONTEXT(ctx);
+ 
+-   sampObj = sampler_parameter_error_check(ctx, sampler, true,
++   sampObj = sampler_parameter_error_check(ctx, sampler, pname, true,
+                                            "glGetSamplerParameterIuiv");
+    if (!sampObj)
+       return;

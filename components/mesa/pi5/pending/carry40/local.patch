@@ -1,0 +1,36 @@
+--- a/src/mesa/main/shader_query.cpp
++++ b/src/mesa/main/shader_query.cpp
+@@ -1979,11 +1979,18 @@
+ 
+    bool valid = true;
+ 
+-   gl_shader_variable const **outputs =
+-      (gl_shader_variable const **) calloc(producer->sh.data->NumProgramResourceList,
+-                                           sizeof(gl_shader_variable *));
+-   if (outputs == NULL)
+-      return false;
++   /* Most separable interfaces fit here. Only initialized entries below
++    * num_outputs are read. Keep the original size and failure checks for
++    * larger resource lists.
++    */
++   const gl_shader_variable *local[16];
++   const gl_shader_variable **outputs = local;
++   const unsigned capacity = producer->sh.data->NumProgramResourceList;
++   if (capacity > ARRAY_SIZE(local)) {
++      outputs = (const gl_shader_variable **)calloc(capacity, sizeof(*outputs));
++      if (!outputs)
++         return false;
++   }
+ 
+    /* Section 7.4.1 (Shader Interface Matching) of the OpenGL ES 3.1 spec
+     * says:
+@@ -2199,7 +2206,8 @@
+    }
+ 
+  out:
+-   free(outputs);
++   if (outputs != local)
++      free(outputs);
+    return valid && num_outputs == 0;
+ }
+ 

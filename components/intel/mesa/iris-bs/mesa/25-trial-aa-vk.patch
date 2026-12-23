@@ -1,0 +1,43 @@
+--- a/src/intel/vulkan_hasvk/anv_hsw_resident.cpp
++++ b/src/intel/vulkan_hasvk/anv_hsw_resident.cpp
+@@ -3,6 +3,8 @@
+ #include <cstdlib>
+ #include <cstring>
+ #include <new>
++#include "util/cache_ops.h"
++#include "util/u_debug.h"
+ 
+ // Offsets within the private Haswell command BO. Offset 0 is never
+ // allocated. Queue and allocation operations hold the device mutex.
+@@ -78,8 +80,25 @@
+    }
+ }
+ 
++// The Haswell sparse views are private, contiguous CPU-populated shadow
++// ranges. Only touch these ranges, never the whole arena or user mappings.
++// The queue waits on the actual submission fence before the return copy.
++static bool sparse_sync() {
++   static const bool enabled =
++      debug_get_bool_option("HASVK_HSW_SPARSE_SYNC", false);
++   return enabled && util_has_cache_ops();
++}
++static void sync_views(hsw_resident *list,unsigned char *buf){
++   util_pre_flush_fence();
++   for (auto p=list;p;p=p->next)
++      util_flush_inval_range_no_fence(buf+p->base,p->size);
++   util_post_flush_inval_fence();
++}
++
+ extern "C" void hsw_resident_copy(hsw_resident *list,void *host,bool load){
+    auto buf=static_cast<unsigned char*>(host);
++   const bool sync=list && sparse_sync();
++   if(sync && !load) sync_views(list,buf);
+    for(auto p=list;p;p=p->next){
+       for(size_t i=0,n=p->size/HSW_RPAGE;i<n;){
+          const auto offset=p->pages[i].binding;
+@@ -93,4 +112,5 @@
+          i=j;
+       }
+    }
++   if(sync && load) sync_views(list,buf);
+ }

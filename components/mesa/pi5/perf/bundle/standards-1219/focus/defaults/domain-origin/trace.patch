@@ -1,0 +1,10 @@
+--- a/src/broadcom/vulkan/v3dvx_cmd_buffer.c
++++ b/src/broadcom/vulkan/v3dvx_cmd_buffer.c
+@@ -2723,6 +2723,7 @@
+       shader.tessellation_point_mode = tess_point_mode;
+       shader.tessellation_edge_spacing = tess_spacing;
+       shader.tessellation_clockwise = tess_clockwise;
++      fprintf(stderr, "WIND %u\n", (unsigned) shader.tessellation_clockwise);
+ 
+       shader.tessellation_invocations = tess_invocations & 0x1F;
+ 

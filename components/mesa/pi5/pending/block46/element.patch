@@ -1,0 +1,18 @@
+--- a/src/compiler/glsl/gl_nir_link_varyings.c
++++ b/src/compiler/glsl/gl_nir_link_varyings.c
+@@ -1802,8 +1802,13 @@
+             strcmp(xfb_decl->matched_candidate->toplevel_var->name, "gl_TessLevelInner") == 0 ||
+             strcmp(xfb_decl->matched_candidate->toplevel_var->name, "gl_TessLevelOuter") == 0;
+ 
+-         unsigned array_elem_size = xfb_decl->lowered_builtin_array_variable ?
+-            1 : (array_will_be_lowered ? vector_elements : 4) * matrix_cols * dmul;
++         unsigned array_elem_size;
++         if (xfb_decl->lowered_builtin_array_variable)
++            array_elem_size = 1;
++         else if (varying_has_user_specified_location(xfb_decl->matched_candidate->toplevel_var))
++            array_elem_size = 4 * glsl_count_attribute_slots(element_type, false);
++         else
++            array_elem_size = (array_will_be_lowered ? vector_elements : 4) * matrix_cols * dmul;
+          fine_location += array_elem_size * xfb_decl->array_subscript;
+          xfb_decl->size = 1;
+       } else {

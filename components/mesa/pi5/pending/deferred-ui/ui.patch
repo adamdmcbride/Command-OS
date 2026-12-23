@@ -1,0 +1,20 @@
+--- a/pa-glx.cpp
++++ b/pa-glx.cpp
+@@ -30,12 +30,15 @@
+     // Only the private Planetary launch. Processes started later, including
+     // FEXServer, do not get a handler.
+     constexpr char target[]="/tool/usr/bin/FEX\0/game/PA";
+-    char args[sizeof target+1];
++    // The game supports offscreen software UI separately from the world.
++    constexpr char ui[]="/tool/usr/bin/FEX\0/game/PA\0--software-ui";
++    char args[sizeof ui+1];
+     int fd=open("/proc/self/cmdline",O_RDONLY|O_CLOEXEC);
+     if(fd<0) return;
+     ssize_t n=read(fd,args,sizeof args);
+     close(fd);
+-    if(n!=sizeof target || memcmp(args,target,sizeof target)) return;
++    if((n!=sizeof target || memcmp(args,target,sizeof target)) &&
++       (n!=sizeof ui || memcmp(args,ui,sizeof ui))) return;
+     const char* enabled=getenv("COMMAND_PA_GLX");
+     if(!enabled || strcmp(enabled,"1")) return;
+     unsetenv("LD_PRELOAD");

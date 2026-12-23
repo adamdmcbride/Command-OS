@@ -1,0 +1,94 @@
+--- a/src/mesa/main/shader_query.cpp
++++ b/src/mesa/main/shader_query.cpp
+@@ -1925,6 +1925,43 @@
+    /* All variables from SPIR-V do not have a name, and 7.4.2 guarantees that
+     * built-ins do not have Location decorations. */
+    return !var->name.string && !var->explicit_location;
++}
++
++/* add_shader_variable enumerates a per-vertex array of arrays as one
++ * resource per vertex.  Its name, before the public query's final [0],
++ * is identifier[vertex].  The resource type is ALREADY the user array.
++ * Keep public reflection intact.  For SSO, compare the whole declaration
++ * once using its first element, just as for an unexpanded input array.
++ * Leave patch data, blocks, structs, unnamed SPIR-V and deeper aggregates
++ * on their existing paths.
++ */
++static const char *
++expanded_vertex(const gl_shader_variable *var, bool array_stage)
++{
++   if (!array_stage || var->patch || var->interface_type ||
++       var->outermost_struct_type || !var->name.string ||
++       !glsl_type_is_array(var->type))
++      return NULL;
++
++   const char *p = strchr(var->name.string, '[');
++   if (!p || p == var->name.string)
++      return NULL;
++   const char *q = p + 1;
++   while (*q >= '0' && *q <= '9')
++      ++q;
++   return q > p + 1 && q[0] == ']' && !q[1] ? p : NULL;
++}
++
++static bool
++same_io_name(const gl_shader_variable *a, const char *a_end,
++             const gl_shader_variable *b, const char *b_end)
++{
++   const char *x = a->name.string, *y = b->name.string;
++   if (!a_end && !b_end)
++      return strcmp(x, y) == 0;
++   size_t nx = a_end ? size_t(a_end - x) : strlen(x);
++   size_t ny = b_end ? size_t(b_end - y) : strlen(y);
++   return nx == ny && memcmp(x, y, nx) == 0;
+ }
+ 
+ static bool
+@@ -1983,6 +2020,9 @@
+       if (is_gl_identifier(var->name.string) || is_gl_builtin_from_spirv(var))
+          continue;
+ 
++      const char *v = expanded_vertex(var, producer_is_array_stage);
++      if (v && strcmp(v, "[0]") != 0)
++         continue;
+       outputs[num_outputs++] = var;
+    }
+ 
+@@ -2001,6 +2041,10 @@
+           is_gl_builtin_from_spirv(consumer_var))
+          continue;
+ 
++      const char *cv = expanded_vertex(consumer_var, consumer_is_array_stage);
++      if (cv && strcmp(cv, "[0]") != 0)
++         continue;
++
+       /* Inputs with explicit locations match other outputs with explicit
+        * locations by location instead of by name.
+        */
+@@ -2020,7 +2064,7 @@
+             const gl_shader_variable *const var = outputs[j];
+ 
+             if (!var->explicit_location &&
+-                strcmp(consumer_var->name.string, var->name.string) == 0) {
++                same_io_name(consumer_var, cv, var, expanded_vertex(var, producer_is_array_stage))) {
+                producer_var = var;
+                match_index = j;
+                break;
+@@ -2070,7 +2114,7 @@
+       const glsl_type *producer_type = producer_var->type;
+       const glsl_type *producer_interface_type = producer_var->interface_type;
+ 
+-      if (consumer_is_array_stage) {
++      if (consumer_is_array_stage && !cv) {
+          if (consumer_interface_type) {
+             /* the interface is the array; the underlying types should match */
+             if (glsl_type_is_array(consumer_interface_type) && !consumer_var->patch)
+@@ -2081,7 +2125,7 @@
+          }
+       }
+ 
+-      if (producer_is_array_stage) {
++      if (producer_is_array_stage && !expanded_vertex(producer_var, true)) {
+          if (producer_interface_type) {
+             /* the interface is the array; the underlying types should match */
+             if (glsl_type_is_array(producer_interface_type) && !producer_var->patch)

@@ -1,0 +1,81 @@
+--- a/src/intel/blorp/blorp.h
++++ b/src/intel/blorp/blorp.h
+@@ -191,6 +191,9 @@
+     * hardware change (HSD 14022502615).
+     */
+    BLORP_BATCH_NO_HIZ_EMIT_DEPTH_CLEAR_VIEWPORT = BITFIELD_BIT(8),
++   /* Private Haswell linear fills. Never set for image operations. */
++   BLORP_BATCH_HSW_BUFFER_FILL = BITFIELD_BIT(9),
++   BLORP_BATCH_HSW_REUSE_FILL = BITFIELD_BIT(10),
+ };
+ 
+ struct blorp_batch {
+--- a/src/intel/blorp/blorp_genX_exec_elk.h
++++ b/src/intel/blorp/blorp_genX_exec_elk.h
+@@ -1839,9 +1839,13 @@
+ #endif
+ 
+    blorp_emit_vertex_buffers(batch, params);
+-   blorp_emit_vertex_elements(batch, params);
+-
+-   blorp_emit_pipeline(batch, params);
++#if GFX_VERx10 == 75
++   if (!(batch->flags & BLORP_BATCH_HSW_REUSE_FILL))
++#endif
++   {
++      blorp_emit_vertex_elements(batch, params);
++      blorp_emit_pipeline(batch, params);
++   }
+ 
+    blorp_emit_btp(batch, blorp_setup_binding_table(batch, params));
+ 
+--- a/src/intel/vulkan_hasvk/anv_blorp.c
++++ b/src/intel/vulkan_hasvk/anv_blorp.c
+@@ -907,7 +907,7 @@
+    ANV_FROM_HANDLE(anv_buffer, dst_buffer, dstBuffer);
+ 
+    struct blorp_batch batch;
+-   anv_blorp_batch_init(cmd_buffer, &batch, 0);
++   anv_blorp_batch_init(cmd_buffer, &batch, BLORP_BATCH_HSW_BUFFER_FILL);
+ 
+    fillSize = vk_buffer_range(&dst_buffer->vk, dstOffset, fillSize);
+ 
+--- a/src/intel/vulkan_hasvk/anv_private.h
++++ b/src/intel/vulkan_hasvk/anv_private.h
+@@ -2557,6 +2557,8 @@
+ struct anv_cmd_state {
+    /* Valid only at the next dword of the same recording. */
+    const void *                                 hsw_null_ds_end;
++   const void *hsw_fill_program;
++   uint64_t hsw_fill_kernel;
+ 
+    /* PIPELINE_SELECT.PipelineSelection */
+    uint32_t                                     current_pipeline;
+--- a/src/intel/vulkan_hasvk/genX_blorp_exec.c
++++ b/src/intel/vulkan_hasvk/genX_blorp_exec.c
+@@ -267,10 +267,25 @@
+    const bool reuse = linear_null && cmd_buffer->state.hsw_null_ds_end &&
+       cmd_buffer->state.hsw_null_ds_end == cmd_buffer->batch.next;
+    cmd_buffer->state.hsw_null_ds_end = NULL;
++   /* The fill value is vertex data. Keep all per-draw data, including
++    * vertex buffers, bindings and the draw itself, on every invocation. */
++   const bool fill = linear_null && batch->flags == BLORP_BATCH_HSW_BUFFER_FILL &&
++      !params->src.enabled && !params->color_write_disable &&
++      !params->vs_prog_data && params->fs_prog_data && params->num_layers == 1 &&
++      params->num_samples == 1 && params->num_draw_buffers == 1 &&
++      params->dst.view.format == ISL_FORMAT_R32G32B32A32_UINT &&
++      debug_get_bool_option("HASVK_HSW_REUSE_FILL", false);
++   const bool keep = reuse && fill &&
++      cmd_buffer->state.hsw_fill_program == params->fs_prog_data &&
++      cmd_buffer->state.hsw_fill_kernel == params->wm_prog_kernel;
++   cmd_buffer->state.hsw_fill_program = fill ? params->fs_prog_data : NULL;
++   cmd_buffer->state.hsw_fill_kernel = params->wm_prog_kernel;
+    struct blorp_batch local;
+    if (reuse) {
+       local = *batch;
+       local.flags |= BLORP_BATCH_NO_EMIT_DEPTH_STENCIL;
++      if (keep)
++         local.flags |= BLORP_BATCH_HSW_REUSE_FILL;
+       batch = &local;
+    } else
+ #endif

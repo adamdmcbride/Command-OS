@@ -1,0 +1,1370 @@
+diff --git a/src/gallium/drivers/v3d/patches/blocks.hpp b/src/gallium/drivers/v3d/patches/blocks.hpp
+deleted file mode 100644
+index 6ec144f..0000000
+--- a/src/gallium/drivers/v3d/patches/blocks.hpp
++++ /dev/null
+@@ -1,94 +0,0 @@
+-// SPDX-License-Identifier: MIT
+-#pragma once
+-// Distinct data at the SAME local slot in each stage. The application
+-// binds a single object at different offsets and supplies default uniforms.
+-struct Blocks {
+-    unsigned n;
+-    static constexpr const char *index[]={"gl_VertexID","gl_InvocationID","gl_PrimitiveID","int(gl_FragCoord.x)"};
+-    static std::string block(unsigned stage,unsigned i){
+-        return "B"+std::to_string(stage)+"_"+std::to_string(i);
+-    }
+-    static unsigned value(unsigned stage,unsigned i,unsigned j){
+-        return (stage+1)*10000u+100*i+17*j;
+-    }
+-    std::string header(unsigned stage)const {
+-        if(!n)return "";
+-        std::string tag=std::to_string(stage);
+-        std::string decl="uniform highp uvec4 signature"+tag+"[2];\n";
+-        std::string test="bool accept_data(){int k=("+std::string(index[stage])+")&3;\n"
+-            "bool ok=signature"+tag+"[0].y=="+std::to_string(value(stage,15,0))+"u"
+-            "&&signature"+tag+"[1].w=="+std::to_string(value(stage,15,1))+"u;\n";
+-        for(unsigned i=0;i<n;i++){
+-            auto name=block(stage,i);
+-            decl+="layout(std140) uniform "+name+" { highp uvec4 data"+name+"[4]; };\n";
+-            test+="ok=ok&&(data"+name+"[k].z=="+std::to_string(value(stage,i,0))+"u+17u*uint(k));\n";
+-        }
+-        return decl+test+"return ok;}\n";
+-    }
+-    std::string source(unsigned stage,std::string text)const {
+-        if(!n)return text;
+-        auto replace=[&](std::string key,std::string item){
+-            auto pos=text.find(key);CHECK(pos!=std::string::npos);
+-            text.replace(pos,key.size(),item);
+-        };
+-        replace("void main",header(stage)+"void main");
+-        if(text.find("sample_ok()?")!=std::string::npos && (stage==1||stage==3)){
+-            replace("sample_ok()?","(sample_ok()&&accept_data())?");
+-            return text;
+-        }
+-        switch(stage){
+-        case 0:replace("2.0*source.x","(accept_data()?2.0*source.x:32.0)");break;
+-        case 1:replace("gl_TessLevelOuter[0]=a;","gl_TessLevelOuter[0]=accept_data()?a:0.;");break;
+-        case 2:replace("bool valid=","bool valid=accept_data()&&");break;
+-        case 3:replace("color=vec4","color=accept_data()?vec4");replace("1.);}","1.):vec4(1.,0.,1.,1.);}");break;
+-        }
+-        return text;
+-    }
+-    GLuint buffer=0;
+-    unsigned stride=0;
+-    void bind(GLuint program){
+-        if(!n)return;
+-        GLint align=0,max=0;
+-        glGetIntegerv(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT,&align);
+-        glGetIntegerv(GL_MAX_UNIFORM_BUFFER_BINDINGS,&max);
+-        CHECK(align>0&&max>=int(4*n));
+-        stride=(64+align-1)/align*align;
+-        CHECK(stride%4==0);
+-        std::vector<GLuint> bytes((1+4*n)*stride/4,0xa55aa55a);
+-        for(unsigned stage=0;stage<4;stage++){
+-            GLuint sig[8]={0,value(stage,15,0),0,0,0,0,0,value(stage,15,1)};
+-            GLint loc=glGetUniformLocation(program,("signature"+std::to_string(stage)+"[0]").c_str());
+-            CHECK(loc>=0);glUniform4uiv(loc,2,sig);
+-            for(unsigned i=0;i<n;i++){
+-                auto idx=glGetUniformBlockIndex(program,block(stage,i).c_str());
+-                CHECK(idx!=GL_INVALID_INDEX);
+-                auto slot=stage*n+i;
+-                glUniformBlockBinding(program,idx,slot);
+-                for(unsigned j=0;j<4;j++) bytes[(slot+1)*stride/4+4*j+2]=value(stage,i,j);
+-            }
+-        }
+-        glGenBuffers(1,&buffer);glBindBuffer(GL_UNIFORM_BUFFER,buffer);
+-        glBufferData(GL_UNIFORM_BUFFER,bytes.size()*4,bytes.data(),GL_DYNAMIC_DRAW);
+-        for(unsigned slot=0;slot<4*n;slot++)
+-            glBindBufferRange(GL_UNIFORM_BUFFER,slot,buffer,(slot+1)*stride,64);
+-        CHECK(!glGetError());
+-    }
+-    void change(GLuint program,unsigned stage,bool uniform,bool damage){
+-        if(uniform){
+-            GLint loc=glGetUniformLocation(program,("signature"+std::to_string(stage)+"[1]").c_str());
+-            CHECK(loc>=0);
+-            glUniform4ui(loc,0,0,0,damage?0u:value(stage,15,1));
+-        }else{
+-            GLuint words[16]{};
+-            for(unsigned j=0;j<4;j++)words[4*j+2]=damage?0u:value(stage,n-1,j);
+-            glBindBuffer(GL_UNIFORM_BUFFER,buffer);
+-            glBufferSubData(GL_UNIFORM_BUFFER,(stage+1)*n*stride,sizeof words,words);
+-        }
+-        CHECK(!glGetError());
+-    }
+-    void clear(){
+-        if(!n)return;
+-        for(unsigned slot=0;slot<4*n;slot++)glBindBufferBase(GL_UNIFORM_BUFFER,slot,0);
+-        glDeleteBuffers(1,&buffer);
+-    }
+-};
+diff --git a/src/gallium/drivers/v3d/patches/defaults.hpp b/src/gallium/drivers/v3d/patches/defaults.hpp
+deleted file mode 100644
+index 775d4fc..0000000
+--- a/src/gallium/drivers/v3d/patches/defaults.hpp
++++ /dev/null
+@@ -1,166 +0,0 @@
+-// SPDX-License-Identifier: MIT
+-#pragma once
+-namespace defaults {
+-using Level=std::array<float,6>;
+-static constexpr Level ones={1,1,1,1,1,1};
+-static GLuint create(unsigned domain,bool desktop){
+-    std::string header=desktop?
+-      "#version 330 core\n#extension GL_ARB_tessellation_shader : require\n#extension GL_ARB_separate_shader_objects : require\n":
+-      "#version 310 es\n#extension GL_EXT_tessellation_shader : require\n#extension GL_EXT_shader_io_blocks : require\n";
+-    header+="#define DOMAIN "+std::to_string(domain)+"\nprecision highp float;precision highp int;\n";
+-    auto p=glCreateProgram();
+-    shader(p,GL_VERTEX_SHADER,header+R"(
+-layout(location=0) in vec4 source;
+-layout(location=0) out vec4 mark;
+-layout(location=14) out uvec4 tag;
+-void main(){
+-    gl_Position=vec4(2.*source.x-float(gl_VertexID)/128.,source.y+float(gl_InstanceID),source.zw);
+-    mark=vec4(source.w,source.z,gl_Position.y,gl_Position.x);
+-    tag=uvec4(uint(gl_VertexID),uint(gl_InstanceID),0x81234567u,0xfedcba98u);
+-})");
+-    shader(p,GL_TESS_EVALUATION_SHADER,header+R"(
+-#if DOMAIN==0
+-layout(quads,equal_spacing,ccw) in;
+-#elif DOMAIN==1
+-layout(triangles,fractional_even_spacing,cw) in;
+-#else
+-layout(isolines,fractional_odd_spacing) in;
+-#endif
+-layout(location=0) in vec4 mark[];
+-layout(location=14) in uvec4 tag[];
+-uniform vec4 wantOuter;
+-uniform vec2 wantInner;
+-uniform ivec4 drawInfo;
+-void main(){
+-    vec2 start=gl_in[0].gl_Position.xy;
+-    vec2 xy=start+gl_TessCoord.xy*vec2(2./float(drawInfo.x),1.);
+-#if DOMAIN==2
+-    xy.y=start.y+(0.421875+31.*gl_TessCoord.y)/32.;
+-#endif
+-    bool good=gl_PatchVerticesIn==drawInfo.y &&
+-       gl_PrimitiveID==int(round((1.+start.x)*float(drawInfo.x)*.5));
+-    good=good&&gl_TessLevelOuter[0]==wantOuter.x&&gl_TessLevelOuter[1]==wantOuter.y;
+-#if DOMAIN!=2
+-    good=good&&gl_TessLevelOuter[2]==wantOuter.z&&gl_TessLevelInner[0]==wantInner.x;
+-#endif
+-#if DOMAIN==0
+-    good=good&&gl_TessLevelOuter[3]==wantOuter.w&&gl_TessLevelInner[1]==wantInner.y;
+-#endif
+-    for(int j=0;j<gl_PatchVerticesIn;++j){
+-        int k=gl_PrimitiveID*gl_PatchVerticesIn+j;
+-        int id=drawInfo.z+(drawInfo.w!=0?drawInfo.x*gl_PatchVerticesIn-1-k:k);
+-        good=good&&all(equal(tag[j],uvec4(uint(id),uint(start.y+1.),0x81234567u,0xfedcba98u)));
+-        good=good&&all(equal(mark[j],gl_in[j].gl_Position.wzyx))&&
+-              mark[j].x==(j==gl_PatchVerticesIn-1?12.5:3.25);
+-    }
+-    gl_Position=good?vec4(xy,0.,1.):vec4(2.,2.,0.,1.);
+-})");
+-    shader(p,GL_FRAGMENT_SHADER,header+frag);
+-    glLinkProgram(p);
+-    GLint ok=0;glGetProgramiv(p,GL_LINK_STATUS,&ok);
+-    if(!ok){
+-        char msg[2048]={};glGetProgramInfoLog(p,sizeof msg,nullptr,msg);
+-        if(!desktop){
+-            CHECK(strstr(msg,"be linked with a tessellation control shader"));
+-            glDeleteProgram(p);puts("ES_REFUSED_UNPAIRED");return 0;
+-        }
+-        fprintf(stderr,"%s\n",msg);
+-    }
+-    CHECK(desktop&&ok);
+-    return p;
+-}
+-
+-static void state(const Level &level,bool set){
+-    if(set){
+-        glPatchParameterfv(GL_PATCH_DEFAULT_OUTER_LEVEL,level.data());
+-        glPatchParameterfv(GL_PATCH_DEFAULT_INNER_LEVEL,level.data()+4);
+-    }
+-    Level actual{};
+-    glGetFloatv(GL_PATCH_DEFAULT_OUTER_LEVEL,actual.data());
+-    glGetFloatv(GL_PATCH_DEFAULT_INNER_LEVEL,actual.data()+4);
+-    CHECK(!glGetError()&&actual==level);
+-}
+-static unsigned submit(GLuint p,const trial::Case &t,Level level,unsigned step,bool bad=false){
+-    state(level,step!=0);
+-    glUseProgram(p);
+-    GLuint v[2];glGenBuffers(2,v);
+-    glBindBuffer(GL_ARRAY_BUFFER,v[0]);
+-    glBufferData(GL_ARRAY_BUFFER,t.data.size()*4,t.data.data(),GL_STATIC_DRAW);
+-    glVertexAttribPointer(0,4,GL_FLOAT,GL_FALSE,t.stride,reinterpret_cast<const void *>(uintptr_t(t.offset)));
+-    glEnableVertexAttribArray(0);
+-    glRenderbufferStorage(GL_RENDERBUFFER,GL_RGBA8,t.W(),t.H);
+-    CHECK(glCheckFramebufferStatus(GL_FRAMEBUFFER)==GL_FRAMEBUFFER_COMPLETE);
+-    glViewport(0,0,t.W(),t.H);
+-    patch(GL_PATCH_VERTICES,t.width);
+-    glClearColor(1,0,0,1);glClear(GL_COLOR_BUFFER_BIT);
+-    auto outer=glGetUniformLocation(p,"wantOuter"),inner=glGetUniformLocation(p,"wantInner");
+-    auto info=glGetUniformLocation(p,"drawInfo");
+-    CHECK(outer>=0&&(t.domain==2||inner>=0)&&info>=0);
+-    glUniform4i(info,t.columns,t.width,t.front,t.index_size);
+-    auto expect=level;
+-    if(bad)expect[1]+=0.25f;
+-    glUniform4fv(outer,1,expect.data());glUniform2fv(inner,1,expect.data()+4);
+-    CHECK(!glGetError());
+-    auto count=t.size()+(t.width!=1);
+-    if(t.index_size){
+-        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,v[1]);
+-        glBufferData(GL_ELEMENT_ARRAY_BUFFER,t.indices.size(),t.indices.data(),GL_STATIC_DRAW);
+-        auto type=t.index_size==1?GL_UNSIGNED_BYTE:t.index_size==2?GL_UNSIGNED_SHORT:GL_UNSIGNED_INT;
+-        indexed(GL_PATCHES,count,type,reinterpret_cast<const void*>(uintptr_t(t.first*t.index_size)),2,t.bias);
+-    }else glDrawArraysInstanced(GL_PATCHES,t.front,count,2);
+-    CHECK(!glGetError());glFinish();CHECK(!glGetError());
+-    unsigned errors=0,green=0,total=0;
+-    bool discard=bad;
+-    for(unsigned i=0;i<4-t.domain;i++)discard|=level[i]<=0;
+-    if(!fixture){
+-        total=t.W()*t.H;
+-        std::vector<uint8_t> pixels(total*4);
+-        glReadPixels(0,0,t.W(),t.H,GL_RGBA,GL_UNSIGNED_BYTE,pixels.data());CHECK(!glGetError());
+-        for(unsigned i=0;i<total;i++){
+-            auto x=i%32,y=(i/t.W())%32;
+-            bool hit=t.domain==0|| (t.domain==1?x+y<31:y==0||(level[0]>1&&(y==10||y==21)));
+-            if(discard)hit=false;
+-            auto c=&pixels[4*i];
+-            if(c[0]!=(hit?0:255)||c[1]!=(hit?255:0)||c[2]||c[3]!=255){
+-                if(errors++<1)fprintf(stderr,"bad step=%u x=%u y=%u expected=%u got=%u/%u\n",step,i%t.W(),i/t.W(),hit,c[0],c[1]);
+-            }
+-            green+=c[1]==255;
+-        }
+-    }
+-    printf("DEFAULT step=%u d=%u cols=%u width=%u index=%u bias=%d factors8=",step,t.domain,t.columns,t.width,t.index_size,t.bias);
+-    for(float x:level)printf("%d,",int(x*8));
+-    printf(" corrupt=%u pixels=%u green=%u errors=%u\n",bad,total,green,errors);
+-    glDisableVertexAttribArray(0);glDeleteBuffers(2,v);glUseProgram(0);
+-    return errors;
+-}
+-static unsigned suite(bool desktop){
+-    if(!desktop){CHECK(!create(0,false));return 0;}
+-    state(ones,false);
+-    GLint width;glGetIntegerv(GL_PATCH_VERTICES,&width);CHECK(width==3);
+-    unsigned errors=0,step=0;
+-    for(unsigned d=0;d<3;d++){
+-        auto p=create(d,true);
+-        trial::Case a(3,3,d,0,0,0,0,0,0),b(3,17,d,0,0,2,4);
+-        Level l={2.125f,5.75f,4.5f,7.375f,8.125f,3.25f};
+-        errors+=submit(p,a,ones,step++);
+-        errors+=submit(p,b,l,step++);
+-        errors+=submit(p,b,l,step++,true);
+-        errors+=submit(p,b,l,step++);
+-        for(unsigned i=0;i<4;i++){
+-            auto cut=l;cut[i]=i%2?-1.f:0.f;
+-            errors+=submit(p,b,cut,step++);
+-        }
+-        errors+=submit(p,trial::Case(3,1,d,0,0,0,0,0,0),ones,step++);
+-        errors+=submit(p,trial::Case(3,16,d,0,0,1,-3),l,step++);
+-        errors+=submit(p,trial::Case(17,32,d,0,0,4,-4),l,step++);
+-        // Zero outer levels must not suppress a program with an explicit control shader.
+-        state({},true);
+-        errors+=run(trial::Case(3,17,0,2,0,2,4),true);
+-        state({},false);
+-        errors+=submit(p,a,ones,step++);
+-        glDeleteProgram(p);
+-    }
+-    state(ones,false);
+-    CHECK(step==36);return errors;
+-}
+-}
+diff --git a/src/gallium/drivers/v3d/patches/dispatch.cpp b/src/gallium/drivers/v3d/patches/dispatch.cpp
+index a080a89..d8d47c3 100644
+--- a/src/gallium/drivers/v3d/patches/dispatch.cpp
++++ b/src/gallium/drivers/v3d/patches/dispatch.cpp
+@@ -88,6 +88,44 @@ nir_shader *normalize(nir_shader *s) {
+     return s;
+ }
+ 
++// Desktop GL allows evaluation without user control. Mesa's passthrough
++// builder takes locations, since state tracking can already have lowered VS
++// outputs to intrinsics. The original NIR writes both levels on every lane.
++// Use one writer per patch before lowering shared outputs to SSBO stores.
++static Program passthrough(const patch_state &state,const nir_shader &source) {
++    auto mask=source.info.outputs_written;
++    if(!(mask&VARYING_BIT_POS)||(mask&~(VARYING_BIT_POS|control::Grid::generic)))
++        return {};
++    unsigned slots[MAX_VARYING+1],n=0;
++    while(mask)slots[n++]=u_bit_scan64(&mask);
++    Program s(nir_create_passthrough_tcs_impl(v3d_patch_control_options(source.options),
++                                               slots,n,state.width));
++    if(!s)return {};
++    auto impl=nir_shader_get_entrypoint(s.get());
++    nir_variable *outer=nullptr,*inner=nullptr;
++    nir_foreach_block(block,impl) nir_foreach_instr_safe(ins,block) {
++        if(ins->type!=nir_instr_type_intrinsic)continue;
++        auto op=nir_instr_as_intrinsic(ins);
++        if(op->intrinsic!=nir_intrinsic_store_deref)continue;
++        auto var=nir_intrinsic_get_var(op,0);
++        if(!var)return {};
++        if(var->data.location==VARYING_SLOT_TESS_LEVEL_OUTER)outer=var;
++        else if(var->data.location==VARYING_SLOT_TESS_LEVEL_INNER)inner=var;
++        else continue;
++        nir_instr_remove(ins);
++    }
++    if(!outer||!inner)return {};
++    auto b=nir_builder_at(nir_after_impl(impl));
++    auto first=nir_push_if(&b,nir_ieq_imm(&b,nir_load_invocation_id(&b),0));
++    const auto &v=state.outer;
++    nir_store_var(&b,outer,nir_imm_vec4(&b,v[0],v[1],v[2],v[3]),0xf);
++    nir_store_var(&b,inner,nir_imm_vec2(&b,state.inner[0],state.inner[1]),3);
++    nir_pop_if(&b,first);
++    nir_progress(true,impl,nir_metadata_none);
++    nir_opt_dce(s.get());
++    return Program(normalize(s.release()));
++}
++
+ // Draw state is borrowed. Hold references before replacing any bindings and
+ // restore them through the owning driver's callbacks, including empty slots.
+ struct Restore {
+@@ -156,7 +194,7 @@ struct Batch {
+         if(sampler) ctx->delete_sampler_state(ctx,sampler);
+         for(auto &v:private_data)pipe_resource_reference(&v.buffer,nullptr);
+     }
+-    patch_result setup(pipe_context *c,patch_state &st,control::Grid grid,
++    patch_result setup(pipe_context *c,const patch_state &st,control::Grid grid,
+                        const patch_bindings &saved,Constants &used,nir_shader *orig,const Fetch &fetch,pipe_resource *attr,pipe_resource *index) {
+         ctx=c;g=grid;indexed=bool(index);
+         auto dev=c->screen;
+@@ -297,17 +335,26 @@ patch_result execute(pipe_context *ctx,patch_state &state,patch_bindings &b,
+     // Bound scratch and allocate all batches before recording the first command.
+     constexpr uint32_t limit=256;
+     if (!per_batch || uint64_t(patches)*info.instance_count>limit) return PATCH_CAPACITY;
+-    auto width=state.control->info.tess.tcs_vertices_out;
++    Program source(normalize(nir_shader_clone(nullptr,b.source)));
++    if(!source) return PATCH_BAD_STAGE;
++    // Specialize the implicit stage once per draw. Never install it on the
++    // context, so a change to widths, levels or explicit stages takes effect.
++    patch_state draw=state;
++    Program implicit;
++    if(!draw.control) {
++        implicit=passthrough(state,*source);
++        if(!implicit)return PATCH_BAD_STAGE;
++        draw.control=implicit.get();
++    }
++    auto width=draw.control->info.tess.tcs_vertices_out;
+     if(!width||width>32) return PATCH_BAD_STAGE;
+     auto count=patches>per_batch ? ((patches+per_batch-1)/per_batch)*info.instance_count :
+                                  (info.instance_count+per_batch/patches-1)/(per_batch/patches);
+     std::unique_ptr<Batch[]> batches(new(std::nothrow) Batch[count]);
+     if (!batches) return PATCH_ALLOC;
+-    Program source(normalize(nir_shader_clone(nullptr,b.source)));
+-    if(!source) return PATCH_BAD_STAGE;
+     // Size through the last occupied location, including any explicit
+     // holes. The generator, control and evaluation stages share this grid.
+-    const unsigned slots=std::max(1u,unsigned(util_last_bit(state.control->info.patch_outputs_written)));
++    const unsigned slots=std::max(1u,unsigned(util_last_bit(draw.control->info.patch_outputs_written)));
+     if(slots>MAX_VARYING)return PATCH_BAD_STAGE;
+     Constants used;
+     unsigned pos=0;
+@@ -316,9 +363,9 @@ patch_result execute(pipe_context *ctx,patch_state &state,patch_bindings &b,
+         for(unsigned patch=0;patch<patches;patch+=per_batch) {
+             control::Grid grid{state.width,unsigned(width),std::min(per_batch,patches-patch),instances,slots,patch,instance};
+             grid.inputs=source->info.outputs_written;
+-            grid.mask=VARYING_BIT_POS|(state.control->info.outputs_written&control::Grid::generic);
++            grid.mask=VARYING_BIT_POS|(draw.control->info.outputs_written&control::Grid::generic);
+             if(pos>=count) return PATCH_CAPACITY;
+-            auto status=batches[pos++].setup(ctx,state,grid,b,used,source.get(),f,attr,idx);
++            auto status=batches[pos++].setup(ctx,draw,grid,b,used,source.get(),f,attr,idx);
+             if(status!=PATCH_OK) return status;
+         }
+         instance+=instances;
+diff --git a/src/gallium/drivers/v3d/patches/dispatch.h b/src/gallium/drivers/v3d/patches/dispatch.h
+index ccdce2b..aaab017 100644
+--- a/src/gallium/drivers/v3d/patches/dispatch.h
++++ b/src/gallium/drivers/v3d/patches/dispatch.h
+@@ -29,6 +29,7 @@ enum patch_result {
+ struct patch_state {
+     pipe_draw_func forward;
+     struct nir_shader *control, *evaluation;
++    float outer[4], inner[2];
+     unsigned width;
+     enum patch_result last;
+     uint64_t calls, batches, patches, dispatched, indirect;
+diff --git a/src/gallium/drivers/v3d/patches/evaluation/evaluation.hpp b/src/gallium/drivers/v3d/patches/evaluation/evaluation.hpp
+index 5ae7440..cd9749c 100644
+--- a/src/gallium/drivers/v3d/patches/evaluation/evaluation.hpp
++++ b/src/gallium/drivers/v3d/patches/evaluation/evaluation.hpp
+@@ -85,6 +85,14 @@ static nir_shader *lower(nir_shader *tes,const Grid &g,uint64_t patch_bytes,uint
+     if(mode!=TESS_PRIMITIVE_TRIANGLES&&mode!=TESS_PRIMITIVE_QUADS&&mode!=TESS_PRIMITIVE_ISOLINES)return nullptr;
+     auto s=nir_shader_clone(nullptr,tes);
+     auto reject=[&]()->nir_shader*{ralloc_free(s);return nullptr;};
++    // Without a linked control stage a loop over gl_PatchVerticesIn
++    // can be unrolled to the maximum width. Specialize the private clone
++    // and remove unreachable reads before checking every surviving index.
++    if(nir_lower_patch_vertices(s,g.out,nullptr)) {
++        nir_opt_constant_folding(s);
++        nir_opt_dead_cf(s);
++        nir_opt_dce(s);
++    }
+     // Fold repeated system values and patch inputs before converting them to texture reads.
+     nir_opt_cse(s);
+     nir_lower_tess_coord_z(s,mode==TESS_PRIMITIVE_TRIANGLES);
+diff --git a/src/gallium/drivers/v3d/patches/front.cpp b/src/gallium/drivers/v3d/patches/front.cpp
+deleted file mode 100644
+index 2084c8d..0000000
+--- a/src/gallium/drivers/v3d/patches/front.cpp
++++ /dev/null
+@@ -1,418 +0,0 @@
+-// SPDX-License-Identifier: MIT
+-#define GL_GLEXT_PROTOTYPES 1
+-#include <GL/gl.h>
+-#include <GL/glext.h>
+-#include <EGL/egl.h>
+-#include <EGL/eglext.h>
+-#include <vector>
+-#include <string>
+-#include <array>
+-#include <fstream>
+-#include <cstdio>
+-#include <cstring>
+-#include <cstdlib>
+-#include <iterator>
+-#include <cstdint>
+-#include <cmath>
+-#include <algorithm>
+-#define CHECK(x) do{if(!(x)){fprintf(stderr,"case error line=%d check=%s gl=%x\n",__LINE__,#x,glGetError());std::exit(2);}}while(false)
+-#include "bridge/cases.hpp"
+-static const char *frag=R"(layout(location=0) out vec4 color;
+-void main(){color=vec4(0.,1.,0.,1.);}
+-)";
+-static std::string file(const char *path){
+-    std::ifstream in(path);CHECK(in.good());
+-    std::string text((std::istreambuf_iterator<char>(in)),{});
+-    CHECK(text.find("#version 320 es\n")==0);return text.substr(text.find('\n')+1);
+-}
+-static void shader(unsigned p,GLenum type,const std::string &source){
+-    unsigned s=glCreateShader(type);const char* text=source.c_str();
+-    glShaderSource(s,1,&text,nullptr);glCompileShader(s);
+-    int ok=0;glGetShaderiv(s,GL_COMPILE_STATUS,&ok);
+-    if(!ok){char msg[2048];glGetShaderInfoLog(s,sizeof msg,nullptr,msg);fprintf(stderr,"%s\n",msg);}
+-    CHECK(ok);glAttachShader(p,s);glDeleteShader(s);
+-}
+-#include "blocks.hpp"
+-#include "payload.hpp"
+-#include "sample.hpp"
+-#include "sentinel.hpp"
+-#include "values.hpp"
+-#include "outputs.hpp"
+-static bool excessOutput;
+-static unsigned sampled;
+-static bool excessInput,integer,cycle,overflow,challenge,packing;
+-static bool wide,damage,smoke,excess,lineTest;
+-static unsigned slots,rows;
+-static bool vertexTest,explicitLocation;
+-static unsigned blocks;
+-static bool fixture,mutate;
+-static void (*patch)(GLenum,GLint);
+-static void (*indexed)(GLenum,GLsizei,GLenum,const void*,GLsizei,GLint);
+-static unsigned run(const trial::Case &t,bool desktop){
+-    const char* spacing[]={"equal_spacing","fractional_even_spacing","fractional_odd_spacing"};
+-    std::string prefix="#version 320 es\n#define WIDTH "+std::to_string(t.width)+"\n#define COLUMNS "+std::to_string(t.columns)+"\n#define DOMAIN "+std::to_string(t.domain)+"\n#define PARTITION "+
+-        spacing[t.mode]+"\n#define WIND "+(t.cw?"cw":"ccw")+"\nprecision highp float;precision highp int;\n";
+-    prefix.replace(0,15,desktop?
+-        "#version 330 core\n#extension GL_ARB_tessellation_shader : require\n#extension GL_ARB_separate_shader_objects : require":
+-        "#version 310 es\n#extension GL_EXT_tessellation_shader : require\n#extension GL_EXT_shader_io_blocks : require");
+-    if(t.points) prefix+="#define POINTS "+std::to_string(t.points)+"\n";
+-    Blocks data{blocks};
+-    TestTextures textures{sampled,integer};
+-    Payload patchData{slots,rows,explicitLocation};
+-    GLuint p=glCreateProgram();
+-    shader(p,GL_VERTEX_SHADER,prefix+values.source(true,t,data.source(0,textures.source(0,file("bridge/patch.vert")))));
+-    shader(p,GL_TESS_CONTROL_SHADER,prefix+values.source(false,t,data.source(1,textures.source(1,patchData.source(true,file("bridge/patch.tesc"))))));
+-    shader(p,GL_TESS_EVALUATION_SHADER,prefix+outputs.source(true,data.source(2,textures.source(2,patchData.source(false,file("bridge/patch.tese"))))));
+-    shader(p,GL_FRAGMENT_SHADER,prefix+outputs.source(false,data.source(3,textures.source(3,frag))));glLinkProgram(p);
+-    GLint linked=0;glGetProgramiv(p,GL_LINK_STATUS,&linked);
+-    if(!linked){char msg[1024];glGetProgramInfoLog(p,sizeof msg,nullptr,msg);fprintf(stderr,"%s\n",msg);}
+-    if(excess||overflow||excessInput||excessOutput){CHECK(!linked);glDeleteProgram(p);puts("REFUSED_LIMIT");return 0;}
+-    CHECK(linked);glUseProgram(p);data.bind(p);textures.bind(p);
+-    int change=values.bind(p);
+-    if(slots){
+-        int active=glGetUniformLocation(p,"activeSlots");
+-        change=glGetUniformLocation(p,"damage");
+-        CHECK(active>=0&&change>=0);
+-        glUniform1i(active,slots);glUniform1i(change,-1);
+-        if(rows){
+-            int loc=glGetUniformLocation(p,"rowCount");CHECK(loc>=0);
+-            glUniform1i(loc,rows);
+-        }
+-        printf("SLOTS n=%u rows=%u explicit=%u\n",slots,rows,explicitLocation);
+-    }
+-    if(outputs.n)change=outputs.bind(p);
+-    GLuint v[2];glGenBuffers(2,v);
+-    glBindBuffer(GL_ARRAY_BUFFER,v[0]);
+-    glBufferData(GL_ARRAY_BUFFER,t.data.size()*4,t.data.data(),GL_STATIC_DRAW);
+-    glVertexAttribPointer(0,4,GL_FLOAT,GL_FALSE,t.stride,reinterpret_cast<const void *>(uintptr_t(t.offset)));
+-    glEnableVertexAttribArray(0);
+-    glRenderbufferStorage(GL_RENDERBUFFER,GL_RGBA8,t.W(),t.H);
+-    CHECK(glCheckFramebufferStatus(GL_FRAMEBUFFER)==GL_FRAMEBUFFER_COMPLETE);
+-    glViewport(0,0,t.W(),t.H);
+-    patch(GL_PATCH_VERTICES,t.width);glClearColor(1,0,0,1);glClear(GL_COLOR_BUFFER_BIT);
+-    CHECK(!glGetError());
+-    auto draw=[&]{
+-    if(t.index_size) {
+-        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,v[1]);
+-        glBufferData(GL_ELEMENT_ARRAY_BUFFER,t.indices.size(),t.indices.data(),GL_STATIC_DRAW);
+-        auto type=t.index_size==1?GL_UNSIGNED_BYTE:t.index_size==2?GL_UNSIGNED_SHORT:GL_UNSIGNED_INT;
+-        indexed(GL_PATCHES,t.size()+1,type,reinterpret_cast<const void*>(uintptr_t(t.first*t.index_size)),2,t.bias);
+-    } else glDrawArraysInstanced(GL_PATCHES,t.front,t.size()+1,2);
+-    CHECK(!glGetError());
+-    glFinish();CHECK(!glGetError());
+-    };
+-    if(sampled){
+-        unsigned wrong=0;
+-        auto compare=[&](int stage,int local,int kind,bool bad){
+-            glClear(GL_COLOR_BUFFER_BIT);draw();
+-            unsigned samples=0,errors=0,green=0,magenta=0;
+-            if(!fixture){
+-                samples=t.W()*t.H;
+-                std::vector<uint8_t> image(samples*4);
+-                glReadPixels(0,0,t.W(),t.H,GL_RGBA,GL_UNSIGNED_BYTE,image.data());CHECK(!glGetError());
+-                for(unsigned i=0;i<samples;i++){
+-                    const bool hit=t.hit(i%t.W(),i/t.W()),g=hit&&!bad,m=hit&&bad&&stage==3;
+-                    const auto q=image.data()+4*i;
+-                    green+=q[1]==255;magenta+=q[2]==255;
+-                    if(q[0]!=(g?0:255)||q[1]!=(g?255:0)||q[2]!=(m?255:0)||q[3]!=255)errors++;
+-                }
+-            }
+-            printf("TEXTURES count=%u uint=%u stage=%d slot=%d kind=%d change=%u pixels=%u green=%u magenta=%u errors=%u\n",
+-                sampled,unsigned(integer),stage,local,kind,bad,samples,green,magenta,errors);
+-            wrong+=errors;
+-        };
+-        compare(-1,-1,-1,false);
+-        if(packing){
+-            for(unsigned stage=0;stage<4;stage++)for(unsigned local:{0u,15u})
+-            for(unsigned step=0;step<4;step++){
+-                textures.precision(stage,local,step);
+-                compare(stage,local,4+step,step==1);
+-            }
+-        }
+-        if(challenge){
+-            for(unsigned stage=0;stage<4;stage++)for(unsigned kind=0;kind<4;kind++)
+-                for(unsigned i=0;i<sampled;i++){
+-                    if(kind==1&&i%2)continue;
+-                    if(kind>=2&&i!=0&&i+1<sampled)continue;
+-                    for(bool bad:{true,false}){
+-                        textures.alter(stage,i,kind,bad);
+-                        compare(stage,i,kind,bad);
+-                    }
+-                }
+-        }
+-        textures.clear();data.clear();glDisableVertexAttribArray(0);glDeleteBuffers(2,v);glUseProgram(0);glDeleteProgram(p);
+-        return wrong;
+-    }
+-    if(damage||values.mutate||outputs.mutate){
+-        unsigned channels=outputs.mutate?outputs.lanes():values.mutate?values.components():4*slots;
+-        unsigned wrong=0;
+-        for(int c=-1;c<=int(channels);c++){
+-            const int damaged=c==int(channels)?-1:c;
+-            glUniform1i(change,damaged);
+-            glClear(GL_COLOR_BUFFER_BIT);
+-            draw();
+-            unsigned pixels=0,errors=0,covered=0;
+-            if(!fixture){
+-                pixels=t.W()*t.H;
+-                std::vector<uint8_t> image(pixels*4);
+-                glReadPixels(0,0,t.W(),t.H,GL_RGBA,GL_UNSIGNED_BYTE,image.data());CHECK(!glGetError());
+-                for(unsigned i=0;i<pixels;i++){
+-                    bool hit=t.hit(i%t.W(),i/t.W());
+-                    bool green=damaged<0&&hit,magenta=outputs.mutate&&damaged>=0&&hit;
+-                    auto q=image.data()+4*i;
+-                    covered+=q[1]==255;
+-                    if(q[0]!=(green?0:255)||q[1]!=(green?255:0)||q[2]!=(magenta?255:0)||q[3]!=255)errors++;
+-                }
+-            }
+-            printf("DAMAGE step=%d lane=%d pixels=%u covered=%u errors=%u\n",c+1,damaged,pixels,covered,errors);
+-            wrong+=errors;
+-        }
+-        data.clear();glDisableVertexAttribArray(0);glDeleteBuffers(2,v);glUseProgram(0);glDeleteProgram(p);
+-        return wrong;
+-    }
+-    if(mutate){
+-        unsigned wrong=0;
+-        for(unsigned k=0;k<4;k++)for(auto uniform:{false,true})for(auto damage:{true,false}){
+-            data.change(p,k,uniform,damage);
+-            glClear(GL_COLOR_BUFFER_BIT);
+-            draw();
+-            unsigned pixels=0,errors=0;
+-            if(!fixture){
+-                pixels=t.W()*t.H;
+-                std::vector<uint8_t> image(pixels*4);
+-                glReadPixels(0,0,t.W(),t.H,GL_RGBA,GL_UNSIGNED_BYTE,image.data());CHECK(!glGetError());
+-                for(unsigned i=0;i<pixels;i++){
+-                    bool hit=t.hit(i%t.W(),i/t.W());
+-                    bool magenta=damage&&k==3&&hit,green=!damage&&hit;
+-                    auto q=image.data()+4*i;
+-                    if(q[0]!=(green?0:255)||q[1]!=(green?255:0)||q[2]!=(magenta?255:0)||q[3]!=255)errors++;
+-                }
+-            }
+-            printf("MUTATE stage=%u uniform=%u corrupt=%u pixels=%u errors=%u\n",k,uniform,damage,pixels,errors);
+-            wrong+=errors;
+-        }
+-        data.clear();glDisableVertexAttribArray(0);glDeleteBuffers(2,v);glUseProgram(0);glDeleteProgram(p);
+-        return wrong;
+-    }
+-    draw();
+-    unsigned bad=0;
+-    if(!fixture){
+-        std::vector<uint8_t> pixels(t.W()*t.H*4);
+-        glReadPixels(0,0,t.W(),t.H,GL_RGBA,GL_UNSIGNED_BYTE,pixels.data());CHECK(!glGetError());
+-        bad=t.compare(pixels.data(),t.W()*4);
+-    }
+-    printf("API cols=%u width=%u domain=%u mode=%u cw=%u index=%u bias=%d front=%u points=%u pixels=%u wrong=%u\n",
+-        t.columns,t.width,t.domain,t.mode,t.cw,t.index_size,t.bias,t.front,t.points,fixture?0:t.W()*t.H,bad);
+-    data.clear();glDisableVertexAttribArray(0);glDeleteBuffers(2,v);glUseProgram(0);glDeleteProgram(p);
+-    return bad;
+-}
+-#include "defaults.hpp"
+-static bool extension(const char *name){
+-    GLint n=0;glGetIntegerv(GL_NUM_EXTENSIONS,&n);
+-    for(int i=0;i<n;i++)if(!strcmp(name,(const char*)glGetStringi(GL_EXTENSIONS,i)))return true;
+-    return false;
+-}
+-int main(int argc, char **argv){
+-    CHECK(argc==4);setvbuf(stdout,nullptr,_IOLBF,0);
+-    bool desktop=!strcmp(argv[1],"gl");CHECK(desktop||!strcmp(argv[1],"es"));
+-    bool external=!strcmp(argv[2],"external");
+-    fixture=!strcmp(argv[2],"fixture");CHECK(fixture||external||!strcmp(argv[2],"reference"));
+-    auto mod=getenv("LD_PRELOAD");
+-    CHECK(fixture?(mod&&strstr(mod,"libv3d_noop_drm_shim.so")):!mod);
+-    for(auto key:{"MESA_GL_VERSION_OVERRIDE","MESA_GLES_VERSION_OVERRIDE","MESA_GLSL_VERSION_OVERRIDE","MESA_EXTENSION_OVERRIDE"})CHECK(!getenv(key));
+-    cycle=!strcmp(argv[3],"cycle");
+-    integer=!strcmp(argv[3],"uint");
+-    challenge=integer||!strcmp(argv[3],"switch");
+-    bool isolate=!strcmp(argv[3],"isolate");
+-    overflow=!strcmp(argv[3],"overflow");
+-    sampled=challenge||cycle||!strcmp(argv[3],"full")?16:!strcmp(argv[3],"sample")?1:0;
+-    bool shapes=!strcmp(argv[3],"shapes"),sentinel=!strcmp(argv[3],"sentinel");
+-    if(isolate||shapes)sampled=1;
+-    packing=!strcmp(argv[3],"packing");
+-    if(packing){sampled=16;integer=true;}
+-    if(overflow)sampled=17;
+-    if(sentinel){CHECK(!desktop);sampled=16;}
+-    mutate=!strcmp(argv[3],"mutate");
+-    blocks=!strcmp(argv[3],"blocks")?1:(mutate||!strcmp(argv[3],"twelve"))?12:0;
+-    vertexTest=!strcmp(argv[3],"vertex");explicitLocation=!strcmp(argv[3],"location");
+-    lineTest=!strcmp(argv[3],"line");wide=!strcmp(argv[3],"wide");smoke=!strcmp(argv[3],"smoke");
+-    bool located=!strcmp(argv[3],"located");
+-    damage=!strcmp(argv[3],"damage")||located;excess=!strcmp(argv[3],"excess");
+-    bool mixed=!strcmp(argv[3],"mixed");
+-    if(mixed){sampled=16;blocks=12;slots=rows=30;}
+-    bool inputs=!strcmp(argv[3],"inputs"), nearby=!strcmp(argv[3],"nearby");
+-    bool gaps=!strcmp(argv[3],"gaps"), named=!strcmp(argv[3],"named");
+-    bool array=!strcmp(argv[3],"array"), many=!strcmp(argv[3],"many");
+-    bool combine=!strcmp(argv[3],"combine");
+-    bool packed=!strcmp(argv[3],"packed");
+-    excessInput=!strcmp(argv[3],"overin");
+-    if(packed||excessInput||inputs||nearby||gaps||named||array||many||combine){
+-        values.n=packed?6:excessInput?16:gaps?3:nearby?1:15;
+-        values.kind=packed?Values::Packed:gaps?Values::Sparse:named?Values::Named:array?Values::Array:Values::Dense;
+-        values.mutate=!(nearby||combine||many);
+-        if(combine){sampled=16;blocks=12;slots=rows=30;}
+-    }
+-    std::string group=argv[3];
+-    bool raster=group=="raster",stack=group=="stack";
+-    excessOutput=group=="overout";
+-    if(group=="uv"||group=="vary"||group=="separated"||group=="weight"||
+-       group=="partial"||group=="centroid"||group=="linear"||raster||stack||excessOutput){
+-        outputs.kind=group=="separated"?Outputs::Holes:group=="weight"?Outputs::Projective:
+-          group=="partial"?Outputs::Packed:group=="centroid"?Outputs::Center:
+-          group=="linear"?Outputs::Linear:group=="uv"?Outputs::Smooth:Outputs::Mixed;
+-        outputs.n=excessOutput?17:group=="uv"?1:group=="separated"?3:
+-                  group=="partial"?6:(group=="weight"||group=="centroid"||group=="linear")?2:16;
+-        outputs.mutate=!(raster||stack||excessOutput);
+-        if(stack){sampled=16;blocks=12;slots=rows=30;values.n=15;}
+-    }
+-    bool control=!strcmp(argv[3],"control");
+-    CHECK(group=="defaults"||control||outputs.n||values.n||sampled||blocks||!strcmp(argv[3],"draw")||wide||lineTest||vertexTest||explicitLocation||damage||smoke||excess);
+-    auto d=eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA,EGL_DEFAULT_DISPLAY,nullptr);
+-    CHECK(eglInitialize(d,nullptr,nullptr)&&eglBindAPI(desktop?EGL_OPENGL_API:EGL_OPENGL_ES_API));
+-    EGLint att[]={EGL_CONTEXT_MAJOR_VERSION,3,EGL_CONTEXT_MINOR_VERSION,desktop?3:1,desktop?EGL_CONTEXT_OPENGL_PROFILE_MASK:EGL_NONE,EGL_CONTEXT_OPENGL_CORE_PROFILE_BIT,EGL_NONE};
+-    auto ctx=eglCreateContext(d,EGL_NO_CONFIG_KHR,EGL_NO_CONTEXT,att);
+-    CHECK(ctx&&eglMakeCurrent(d,EGL_NO_SURFACE,EGL_NO_SURFACE,ctx));
+-    auto r=(const char*)glGetString(GL_RENDERER);
+-    printf("PRIVATE api=%s renderer=%s version=%s physical=0\n",argv[1],r,glGetString(GL_VERSION));
+-    if(external){
+-        CHECK(!strncmp(r,"llvmpipe (",10));
+-        CHECK(strstr((const char*)glGetString(GL_VERSION),"Mesa 25.0.7"));
+-    }else{
+-        CHECK(!strcmp(r,fixture?"V3D 7.1.10.2":"softpipe"));
+-        const char *version=(const char*)glGetString(GL_VERSION);
+-        CHECK(strstr(version,"5040b58efe"));
+-        CHECK(desktop?!strncmp(version,"3.3 (Core Profile) ",19):!strncmp(version,"OpenGL ES 3.1 ",14));
+-    }
+-    std::ifstream maps("/proc/self/maps");std::string line;
+-    for(auto name:{external?"libgallium-25.0.7-2+deb13u1.so":"libgallium-27.0.0-devel.so","libEGL_mesa.so.0"}){
+-        bool found=false;maps.clear();maps.seekg(0);
+-        while(std::getline(maps,line))if(line.find(name)!=std::string::npos){
+-            printf("MAP %s\n",line.substr(line.find('/')).c_str());found=true;break;
+-        }
+-        CHECK(found);
+-    }
+-    bool stages=extension(desktop?"GL_ARB_tessellation_shader":"GL_EXT_tessellation_shader");
+-    printf("TESS exposed=%u control=%u io_blocks=%u geometry=%u gpu5=%u\n",stages,control,
+-        extension("GL_EXT_shader_io_blocks"),extension("GL_EXT_geometry_shader"),extension("GL_EXT_gpu_shader5"));
+-    CHECK(stages!=control);
+-    if(control){
+-        for(GLenum type:{GL_TESS_CONTROL_SHADER,GL_TESS_EVALUATION_SHADER}){
+-            CHECK(!glCreateShader(type));CHECK(glGetError()==GL_INVALID_ENUM);
+-        }
+-        CHECK(eglMakeCurrent(d,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT));
+-        CHECK(eglDestroyContext(d,ctx)&&eglTerminate(d));puts("CONTROL_REJECT_PASS");return 0;
+-    }
+-    for(auto p:{GL_MAX_TESS_CONTROL_UNIFORM_BLOCKS,GL_MAX_TESS_EVALUATION_UNIFORM_BLOCKS,
+-                GL_MAX_TESS_CONTROL_TEXTURE_IMAGE_UNITS,GL_MAX_TESS_EVALUATION_TEXTURE_IMAGE_UNITS,
+-                GL_MAX_TESS_PATCH_COMPONENTS,GL_MAX_PATCH_VERTICES,GL_MAX_TESS_GEN_LEVEL}){
+-        GLint v=0;glGetIntegerv(p,&v);CHECK(!glGetError());
+-        printf("LIMIT enum=%x value=%d\n",p,v);
+-    }
+-    patch=reinterpret_cast<decltype(patch)>(eglGetProcAddress(desktop?"glPatchParameteri":"glPatchParameteriEXT"));
+-    indexed=reinterpret_cast<decltype(indexed)>(eglGetProcAddress(desktop?"glDrawElementsInstancedBaseVertex":"glDrawElementsInstancedBaseVertexEXT"));
+-    CHECK(patch&&indexed);
+-    GLuint fb=0,rb=0,vao=0;
+-    glGenFramebuffers(1,&fb);glBindFramebuffer(GL_FRAMEBUFFER,fb);
+-    glGenRenderbuffers(1,&rb);glBindRenderbuffer(GL_RENDERBUFFER,rb);glRenderbufferStorage(GL_RENDERBUFFER,GL_RGBA8,96,64);
+-    glFramebufferRenderbuffer(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_RENDERBUFFER,rb);
+-    glGenVertexArrays(1,&vao);glBindVertexArray(vao);glViewport(0,0,96,64);glDisable(GL_DITHER);
+-    CHECK(glCheckFramebufferStatus(GL_FRAMEBUFFER)==GL_FRAMEBUFFER_COMPLETE);
+-    unsigned failures=0;
+-    unsigned case_number=0;
+-    if(group=="defaults")failures+=defaults::suite(desktop);
+-    else if(raster){
+-        for(unsigned n:{1u,3u,8u,16u}){
+-            outputs.n=n;
+-            for(unsigned d=0;d<3;d++){
+-                failures+=run(trial::Case(3,4,d,0,0,0,0,0,0),desktop);
+-                failures+=run(trial::Case(3,16,d,1,0,1,-3),desktop);
+-                failures+=run(trial::Case(3,17,d,2,0,2,4),desktop);
+-                failures+=run(trial::Case(17,32,d,2,0,4,-4),desktop);
+-            }
+-        }
+-    }else if(outputs.n)failures+=run(trial::Case(3,17,0,2,0,2,4),desktop);
+-    else if(many){
+-        for(unsigned n:{1u,2u,7u,14u,15u}){
+-            values.n=n;
+-            for(unsigned d=0;d<3;d++){
+-                failures+=run(trial::Case(3,4,d,0,0,0,0),desktop);
+-                failures+=run(trial::Case(3,16,d,1,0,1,-3),desktop);
+-                failures+=run(trial::Case(3,17,d,2,0,2,4),desktop);
+-                failures+=run(trial::Case(17,32,d,2,0,4,-4),desktop);
+-            }
+-        }
+-    }else if(values.n&&!sampled)failures+=run(trial::Case(3,17,0,2,0,2,4),desktop);
+-    else if(sampled){
+-        if(overflow){
+-            for(int stage:{1,2}){
+-                TestTextures::filter=stage;
+-                printf("LIMIT_TEST stage=%d n=17\n",stage);
+-                failures+=run(trial::Case(3,17,0,2,0,2,4),desktop);
+-            }
+-        }else if(sentinel){
+-            Sentinel cs;cs.start();cs.check(0,fixture);
+-            for(unsigned step=1;step<=3;step++){
+-                sampled=step==2?1:16;
+-                failures+=run(trial::Case(3,17,0,2,0,2,4),desktop);
+-                cs.check(step,fixture);
+-            }
+-            cs.finish();
+-        }else if(shapes){
+-            for(auto kind:{TestTextures::Array,TestTextures::Volume,TestTextures::Cube,TestTextures::Shadow,TestTextures::Linear}){
+-                TestTextures::kind=kind;
+-                printf("SHAPE kind=%u\n",unsigned(kind));
+-                failures+=run(trial::Case(3,17,0,2,0,2,4),desktop);
+-            }
+-        }else if(isolate){
+-            for(int stage=0;stage<4;stage++)for(int op=0;op<3;op++){
+-                printf("ISOLATE stage=%d op=%d\n",stage,op);
+-                TestTextures::filter=stage;TestTextures::operation=op;
+-                failures+=run(trial::Case(3,17,0,2,0,2,4),desktop);
+-            }
+-        }else if(cycle){
+-            for(unsigned n:{16u,1u,8u,3u,16u,2u})for(unsigned d=0;d<3;d++){
+-                sampled=n;integer=d==1;
+-                failures+=run(trial::Case(17,17,d,2,0,2,4),desktop);
+-            }
+-        }else failures+=run(trial::Case(3,17,0,2,0,2,4),desktop);
+-    }else if(vertexTest){
+-        slots=30;
+-        for(unsigned k:{1u,2u,7u,15u,29u,30u}){
+-            rows=k;
+-            for(unsigned d=0;d<3;d++){
+-                failures+=run(trial::Case(3,4,d,0,0,0,0),desktop);
+-                failures+=run(trial::Case(3,17,d,2,0,2,4),desktop);
+-                if(k<=29)failures+=run(trial::Case(17,32,d,1,0,4,-4),desktop);
+-            }
+-        }
+-    }else if(located||explicitLocation){
+-        explicitLocation=true;
+-        slots=30;
+-        failures+=run(trial::Case(3,17,0,2,0,2,4),desktop);
+-    }else if(lineTest)failures+=run(trial::Case(17,32,2,2,0,4,-4),desktop);
+-    else if(smoke||damage||excess){
+-        slots=excess?31:30;
+-        failures+=run(trial::Case(3,4,0,0,0,0,0),desktop);
+-    } else if(wide){
+-        for(unsigned n:{1u,2u,3u,7u,16u,29u,30u}){
+-            slots=n;
+-            for(unsigned d=0;d<3;d++){
+-                failures+=run(trial::Case(3,4,d,0,0,0,0),desktop);
+-                failures+=run(trial::Case(3,16,d,1,0,1,-3),desktop);
+-                failures+=run(trial::Case(3,17,d,2,0,2,4),desktop);
+-                failures+=run(trial::Case(17,32,d,2,0,4,-4),desktop);
+-            }
+-        }
+-    }else if(mutate)failures+=run(trial::Case(3,4,0,0,0,0,0),desktop);
+-    else {
+-        trial::suite([&](const auto &t){
+-            failures+=run(t,desktop);case_number++;
+-        });
+-        CHECK(case_number==192);
+-    }
+-    printf("BLOCKS per_stage=%u\n",blocks);
+-    printf("API_RESULT errors=%u\n",failures);
+-    glDeleteFramebuffers(1,&fb);glDeleteRenderbuffers(1,&rb);glDeleteVertexArrays(1,&vao);
+-    CHECK(!glGetError());CHECK(eglMakeCurrent(d,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT));
+-    CHECK(eglDestroyContext(d,ctx)&&eglTerminate(d));return failures?1:0;
+-}
+diff --git a/src/gallium/drivers/v3d/patches/outputs.hpp b/src/gallium/drivers/v3d/patches/outputs.hpp
+deleted file mode 100644
+index 940f435..0000000
+--- a/src/gallium/drivers/v3d/patches/outputs.hpp
++++ /dev/null
+@@ -1,73 +0,0 @@
+-// SPDX-License-Identifier: MIT
+-#pragma once
+-// Input samples are in window coordinates, independently known to the FS.
+-// A changed component must turn every covered sample magenta.
+-struct Outputs {
+-    enum Kind { Smooth, Mixed, Holes, Projective, Packed, Center, Linear } kind=Smooth;
+-    unsigned n=0;
+-    bool mutate=false;
+-    unsigned lanes()const{return kind==Packed?10:4*n;}
+-    std::string source(bool tes,std::string s) const{
+-        if(!n)return s;
+-        using std::to_string;
+-        std::string decl=tes?"uniform int fault;\n":"";
+-        std::string body=tes?
+-        R"(
+-        vec2 pos=(xy+vec2(1.))*vec2(float(COLUMNS*16),32.);
+-        uint primitive=uint(gl_PrimitiveID), instance=uint(start.y>=0.);
+-        )":
+-        R"(
+-        vec2 pos=gl_FragCoord.xy;
+-        uint primitive=uint(pos.x)/32u, instance=uint(pos.y>=32.);
+-        bool intact=true;
+-        )";
+-        if(tes&&(kind==Projective||kind==Linear)){
+-            body+="float weight=1.+gl_TessCoord.x+gl_TessCoord.y;gl_Position*=weight;\n";
+-        }
+-        unsigned first=0;
+-        for(unsigned i=0;i<n;i++){
+-            auto id=to_string(i), name="output"+id;
+-            auto location=to_string(kind==Holes?i*7:i);
+-            unsigned width=kind==Packed?std::array<unsigned,6>{1,3,2,1,2,1}[i]:4;
+-            bool integer=(kind==Mixed||kind==Holes)&&i%3!=0;
+-            std::string fmt=integer?(i%3==1?"uvec4":"ivec4"):(width==1?"float":"vec"+to_string(width));
+-            std::string flag=integer?"flat ":kind==Center?"centroid ":kind==Linear?"noperspective ":"smooth ";
+-            if(kind!=Packed)decl+="layout(location="+location+") ";
+-            decl+=flag+(tes?"out ":"in ")+fmt+" "+name+";\n";
+-            std::string delta="uvec4(equal(ivec4(fault),ivec4("+to_string(first)+")+ivec4(0,1,2,3)))";
+-            std::string value;
+-            if(integer){
+-                value="(uvec4(4000000001u,1u,900000003u,4u)+uvec4(primitive,instance,primitive,instance)+uvec4("+id+"u*137u))";
+-                if(tes)value+="+"+delta;
+-                value=fmt+"("+value+")";
+-            }else{
+-                value="(vec4(pos.x,pos.y,float(primitive),float(instance))+vec4("+id+"*7))";
+-                if(tes)value="("+value+"+4.0*vec4("+delta+"))";
+-                if(tes&&kind==Projective)value="("+value+"*weight)";
+-                value+="."+std::string("xyzw",width);
+-            }
+-            if(tes)body+=name+"="+value+";\n";
+-            else if(integer)body+="intact=intact&&all(equal("+name+","+value+"));\n";
+-            else{
+-                auto term=kind==Projective?"("+name+"*gl_FragCoord.w)":name;
+-                auto diff="abs("+term+"-"+value+")";
+-                auto eps="vec4(0.1, DOMAIN==2?0.51:0.1,0.01,0.01)."+std::string("xyzw",width);
+-                body+="intact=intact&&"+(width==1?diff+"<"+eps:"all(lessThan("+diff+","+eps+"))")+";\n";
+-            }
+-            first+=width;
+-        }
+-        CHECK(first==lanes());
+-        if(!tes)body+="if(!intact) color=vec4(1.,0.,1.,1.);\n";
+-        Payload::replace(s,"void main()",decl+"void main()");
+-        auto end=s.rfind('}');CHECK(end!=std::string::npos);
+-        s.insert(end,body);
+-        return s;
+-    }
+-    int bind(GLuint p)const{
+-        int loc=glGetUniformLocation(p,"fault");CHECK(loc>=0);
+-        glUniform1i(loc,-1);
+-        printf("OUTPUTS n=%u kind=%u mutate=%u\n",n,unsigned(kind),unsigned(mutate));
+-        return loc;
+-    }
+-};
+-static Outputs outputs;
+diff --git a/src/gallium/drivers/v3d/patches/payload.hpp b/src/gallium/drivers/v3d/patches/payload.hpp
+deleted file mode 100644
+index f844aa0..0000000
+--- a/src/gallium/drivers/v3d/patches/payload.hpp
++++ /dev/null
+@@ -1,90 +0,0 @@
+-// SPDX-License-Identifier: MIT
+-#pragma once
+-// Preserve the coordinates, bias and coverage oracle of the original draw
+-// suite. Vary every channel independently across both patch and slot IDs.
+-struct Payload {
+-    unsigned slots,rows;
+-    bool explicitLocation;
+-    static void replace(std::string &text,std::string key,std::string value) {
+-        auto pos=text.find(key);CHECK(pos!=std::string::npos);
+-        text.replace(pos,key.size(),value);
+-    }
+-    std::string source(bool control,std::string s)const {
+-        if(!slots)return s;
+-        std::string kind=control?"out":"in";
+-        replace(s,"layout(location=1) patch "+kind+" uvec4 record;",
+-            "#define SLOTS "+std::to_string(slots)+(explicitLocation?"\nlayout(location=1) patch ":"\npatch ")+kind+R"( highp uvec4 data[SLOTS];
+-uniform highp int damage;
+-uniform highp int activeSlots;
+-highp uvec4 expected(int slot) {
+-    uint base=uint(gl_PrimitiveID)*16384u+uint(slot)*128u+uint(WIDTH);
+-    return base+uvec4(1u,19u,65u,127u);
+-}
+-)");
+-        if(control){
+-            replace(s,"    barrier();",R"(
+-    for(int k=gl_InvocationID;k<activeSlots;k+=WIDTH){
+-        uvec4 delta=uvec4(equal(ivec4(damage),ivec4(k*4)+ivec4(0,1,2,3)));
+-        data[k]=expected(k)^delta;
+-    }
+-    barrier();
+-    // Read an element from the next invocation after the barrier.
+-    int next=(gl_InvocationID+1)%activeSlots;
+-    bool intact=all(equal(data[next],expected(next)));
+-)");
+-            replace(s,"opposite[gl_InvocationID]=gl_out[WIDTH-1-gl_InvocationID].gl_Position;",
+-                      "opposite[gl_InvocationID]=intact?gl_out[WIDTH-1-gl_InvocationID].gl_Position:vec4(3.);");
+-            replace(s,"record=uvec4(uint(gl_PrimitiveID), 0u, uint(gl_PatchVerticesIn), uint(WIDTH));","");
+-        }else{
+-            replace(s,"bool valid=record.x==cell&&record.x==uint(gl_PrimitiveID)&&record.w==uint(gl_PatchVerticesIn);",R"(
+-    bool valid=cell==uint(gl_PrimitiveID)&&gl_PatchVerticesIn==WIDTH;
+-    int vertex=gl_PrimitiveID%WIDTH;
+-    valid=valid&&opposite[vertex].y==gl_in[vertex].gl_Position.y;
+-    for(int k=activeSlots-1;k>=0;--k){
+-        valid=valid&&all(equal(data[k],expected(k)));
+-    }
+-    // Factors reaching evaluation must be the original floats before
+-    // segment rounding. Only read the factors used by the chosen domain.
+-    valid=valid&&gl_TessLevelOuter[0]==gl_in[0].gl_Position.z
+-               &&gl_TessLevelOuter[1]==gl_in[1].gl_Position.z;
+-#if DOMAIN != 2
+-    valid=valid&&gl_TessLevelOuter[2]==gl_in[2].gl_Position.z
+-               &&gl_TessLevelInner[0]==gl_in[0].gl_Position.w;
+-#endif
+-#if DOMAIN == 0
+-    valid=valid&&gl_TessLevelOuter[3]==gl_in[3].gl_Position.z
+-               &&gl_TessLevelInner[1]==gl_in[WIDTH-1].gl_Position.w;
+-#endif
+-)");
+-        }
+-        if(rows){
+-            replace(s,"void main()", "#define ROWS "+std::to_string(rows)+"\n"+kind+R"( VertexFields {
+-    highp uvec4 val[ROWS];
+-} perVertex[];
+-uniform highp int rowCount;
+-highp uvec4 tag(int i,int k){
+-    return expected(k)+uvec4(73u*uint(i),11u,0u,239u);
+-}
+-void main())");
+-            if(control){
+-                replace(s,"    barrier();",R"(
+-    for(int k=0;k<rowCount;k++)
+-        perVertex[gl_InvocationID].val[k]=tag(gl_InvocationID,k);
+-    barrier();)");
+-                replace(s,"    opposite[gl_InvocationID]=",R"(
+-    int i=(gl_InvocationID+1)%WIDTH;
+-    int r=i%rowCount;
+-    intact=intact&&all(equal(perVertex[i].val[r],tag(i,r)));
+-    opposite[gl_InvocationID]=)");
+-            }else{
+-                replace(s,"    // Factors",R"(
+-    for(int k=rowCount-1;k>=0;k--){
+-        int sourceVertex=(vertex+k)%WIDTH;
+-        valid=valid&&all(equal(perVertex[sourceVertex].val[k],tag(sourceVertex,k)));
+-    }
+-    // Factors)");
+-            }
+-        }
+-        return s;
+-    }
+-};
+diff --git a/src/gallium/drivers/v3d/patches/route.hpp b/src/gallium/drivers/v3d/patches/route.hpp
+index 52c085a..4468884 100644
+--- a/src/gallium/drivers/v3d/patches/route.hpp
++++ b/src/gallium/drivers/v3d/patches/route.hpp
+@@ -22,6 +22,11 @@ struct Route {
+     }
+     static void drop(pipe_context *,void *program) { if(program) ralloc_free(program); }
+     static void vertices(pipe_context *c,uint8_t n) {lookup(c,nullptr)->width=n;}
++    static void levels(pipe_context *c,const float outer[4],const float inner[2]) {
++        auto s=lookup(c,nullptr);
++        for(unsigned i=0;i<4;++i)s->outer[i]=outer[i];
++        for(unsigned i=0;i<2;++i)s->inner[i]=inner[i];
++    }
+     static void control(pipe_context *c,void *shader) {
+         lookup(c,nullptr)->control=static_cast<nir_shader *>(shader);
+     }
+@@ -41,7 +46,7 @@ struct Route {
+             (info->index_size && info->index_size!=1 && info->index_size!=2 && info->index_size!=4)) {
+             state.last=PATCH_BAD_DRAW; return;
+         }
+-        if (!state.control || !state.evaluation || !state.width || state.width>32) {
++        if (!state.evaluation || !state.width || state.width>32) {
+             state.last=PATCH_BAD_STAGE; return;
+         }
+         if (range->count<state.width) {state.last=PATCH_EMPTY;return;}
+@@ -51,12 +56,16 @@ struct Route {
+     }
+     static bool install(pipe_context *c) {
+         if (!ready(c) || c->create_tcs_state || c->create_tes_state || c->bind_tcs_state ||
+-            c->bind_tes_state || c->delete_tcs_state || c->delete_tes_state || c->set_patch_vertices)
++            c->bind_tes_state || c->delete_tcs_state || c->delete_tes_state || c->set_patch_vertices ||
++            c->set_tess_state)
+             return false;
+         auto state=lookup(c,nullptr);
+         if (!state || state->forward) return false;
+         state->forward=c->draw_vbo;
+         state->width=3;
++        for(float &x:state->outer)x=1.f;
++        for(float &x:state->inner)x=1.f;
++        c->set_tess_state=levels;
+         c->draw_vbo=draw;
+         c->create_tcs_state=create<MESA_SHADER_TESS_CTRL>;
+         c->create_tes_state=create<MESA_SHADER_TESS_EVAL>;
+diff --git a/src/gallium/drivers/v3d/patches/sample.hpp b/src/gallium/drivers/v3d/patches/sample.hpp
+deleted file mode 100644
+index bb76e18..0000000
+--- a/src/gallium/drivers/v3d/patches/sample.hpp
++++ /dev/null
+@@ -1,165 +0,0 @@
+-// SPDX-License-Identifier: MIT
+-#pragma once
+-// Each stage uses its own textures and sampler objects. Distinct colors
+-// force the correct texture, unit, mip level and wrap mode to be used.
+-struct TestTextures {
+-    unsigned n;
+-    enum Kind { Plain, Array, Volume, Cube, Shadow, Linear };
+-    static inline Kind kind=Plain;
+-    static inline int filter=-1;
+-    static inline int operation=-1;
+-    bool integer;
+-    GLuint texture[65]{}, sampler[2]{};
+-    GLint slot[64]{};
+-    static std::string label(unsigned s,unsigned i) {
+-        return "source"+std::to_string(s)+"_"+std::to_string(i);
+-    }
+-    std::string source(unsigned stage,std::string code)const{
+-        if(!n||(filter>=0&&stage!=unsigned(filter)))return code;
+-        std::string decl,body="bool sample_ok(){uint diff=0u;\n";
+-        for(unsigned i=0;i<n;++i){
+-            auto tag=label(stage,i);
+-            if(kind!=Plain){
+-                static constexpr const char *types[]={"","sampler2DArray","sampler3D","samplerCube","sampler2DShadow","sampler2D"};
+-                static constexpr const char *coord[]={"","vec3(0.25,0.25,1.0)","vec3(0.25,0.25,0.75)","vec3(1.,0.,0.)","","vec2(0.5,0.25)"};
+-                decl+="uniform highp "+std::string(types[kind])+" "+tag+";\n";
+-                if(kind==Shadow){
+-                    std::string ref=std::to_string(2*stage+1)+".0/8.0";
+-                    body+="diff|=uint(textureLod("+tag+",vec3(0.25,0.25,"+ref+"-0.0625),0.0)!=1.0);\n"
+-                          "diff|=uint(textureLod("+tag+",vec3(0.25,0.25,"+ref+"+0.0625),0.0)!=0.0);\n";
+-                }else{
+-                    auto read="textureLod("+tag+","+coord[kind]+",0.0).r";
+-                    body+="diff|=uint(round("+read+"*255.0))^"+std::to_string(55+16*stage)+"u;\n";
+-                }
+-                continue;
+-            }
+-            decl+="uniform highp "+std::string(integer?"usampler2D ":"sampler2D ")+tag+";\n";
+-            unsigned id=stage*n+i;
+-            auto read=(i%2==0?"textureLod("+tag+",vec2(1.25,0.25),0.0)":"texelFetch("+tag+",ivec2(0),0)")+".r";
+-            if(!integer) read="uint(round("+read+"*255.0))";
+-            if(operation<0||operation==0)body+="diff|="+read+"^"+std::to_string(17+id)+"u;\n";
+-            if(i==0&&(operation<0||operation==1))body+="diff|=uint(textureSize("+tag+",0).x)^2u;\n";
+-            if(i+1==n&&(operation<0||operation==2)){
+-                auto mip="texelFetch("+tag+",ivec2(0),1).g";
+-                if(!integer)mip="uint(round("+mip+"*255.0))";
+-                body+="diff|="+mip+"^"+std::to_string(89+id)+"u;\n";
+-            }
+-        }
+-        Payload::replace(code,"void main",decl+body+"return diff==0u;}\nvoid main");
+-        switch(stage){
+-        case 0: Payload::replace(code,"source.y+float(gl_InstanceID)","sample_ok()?source.y+float(gl_InstanceID):4.0");break;
+-        case 1: Payload::replace(code,"gl_TessLevelOuter[0]=a;","gl_TessLevelOuter[0]=sample_ok()?a:0.;");break;
+-        case 2: Payload::replace(code,"bool valid=","bool valid=sample_ok()&&");break;
+-        case 3: Payload::replace(code,"color=vec4","color=sample_ok()?vec4");Payload::replace(code,"1.);}","1.):vec4(1.,0.,1.,1.);}");break;
+-        }
+-        return code;
+-    }
+-    void upload(unsigned id,bool replace) const {
+-        std::array<uint8_t,16> a{};
+-        a[0]=17+id;a[4]=233;a[8]=134;a[12]=201;
+-        std::array<uint8_t,4> b{0,uint8_t(89+id),0,255};
+-        auto fmt=integer?GL_RGBA_INTEGER:GL_RGBA;
+-        auto storage=integer?GL_RGBA8UI:GL_RGBA8;
+-        if(!replace){
+-            glTexImage2D(GL_TEXTURE_2D,0,storage,2,2,0,fmt,GL_UNSIGNED_BYTE,a.data());
+-            glTexImage2D(GL_TEXTURE_2D,1,storage,1,1,0,fmt,GL_UNSIGNED_BYTE,b.data());
+-        }else{
+-            glTexSubImage2D(GL_TEXTURE_2D,0,0,0,2,2,fmt,GL_UNSIGNED_BYTE,a.data());
+-        }
+-    }
+-    void shaped(GLuint p){
+-        const GLenum target=kind==Array?GL_TEXTURE_2D_ARRAY:kind==Volume?GL_TEXTURE_3D:
+-                            kind==Cube?GL_TEXTURE_CUBE_MAP:GL_TEXTURE_2D;
+-        glGenTextures(4,texture);glGenSamplers(1,sampler);
+-        for(auto k:{GL_TEXTURE_MIN_FILTER,GL_TEXTURE_MAG_FILTER})
+-            glSamplerParameteri(sampler[0],k,kind==Linear?GL_LINEAR:GL_NEAREST);
+-        for(unsigned i=0;i<4;++i){
+-            glActiveTexture(GL_TEXTURE0+i);glBindTexture(target,texture[i]);glBindSampler(i,sampler[0]);
+-            uint8_t expected=55+16*i;
+-            std::array<uint8_t,32> bytes{};
+-            if(kind==Shadow){
+-                glSamplerParameteri(sampler[0],GL_TEXTURE_COMPARE_MODE,GL_COMPARE_REF_TO_TEXTURE);
+-                glSamplerParameteri(sampler[0],GL_TEXTURE_COMPARE_FUNC,GL_LESS);
+-                std::array<GLushort,4> values{};
+-                values.fill((2*i+1)*8192u);
+-                glTexImage2D(target,0,GL_DEPTH_COMPONENT16,2,2,0,GL_DEPTH_COMPONENT,GL_UNSIGNED_SHORT,values.data());
+-            }else if(kind==Array||kind==Volume){
+-                bytes[16]=expected;
+-                glTexImage3D(target,0,GL_RGBA8,2,2,2,0,GL_RGBA,GL_UNSIGNED_BYTE,bytes.data());
+-            }else if(kind==Cube){
+-                for(unsigned face=0;face<6;++face){
+-                    bytes.fill(face?201:expected);
+-                    glTexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X+face,0,GL_RGBA8,2,2,0,GL_RGBA,GL_UNSIGNED_BYTE,bytes.data());
+-                }
+-            }else{
+-                bytes[0]=expected-22;bytes[4]=expected+22;
+-                glTexImage2D(target,0,GL_RGBA8,2,2,0,GL_RGBA,GL_UNSIGNED_BYTE,bytes.data());
+-            }
+-            auto loc=glGetUniformLocation(p,label(i,0).c_str());CHECK(loc>=0);
+-            glUniform1i(loc,i);CHECK(!glGetError());
+-        }
+-        glActiveTexture(GL_TEXTURE0);
+-    }
+-    void bind(GLuint p){
+-        if(kind!=Plain){shaped(p);return;}
+-        if(!n)return;
+-        GLint limit=0;
+-        glGetIntegerv(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS,&limit);
+-        CHECK(n<=16&&limit>=int(4*n));
+-        glGenSamplers(2,sampler);
+-        for(unsigned i=0;i<2;++i){
+-            glSamplerParameteri(sampler[i],GL_TEXTURE_WRAP_S,i?GL_CLAMP_TO_EDGE:GL_REPEAT);
+-            glSamplerParameteri(sampler[i],GL_TEXTURE_WRAP_T,GL_REPEAT);
+-            glSamplerParameteri(sampler[i],GL_TEXTURE_MIN_FILTER,GL_NEAREST_MIPMAP_NEAREST);
+-            glSamplerParameteri(sampler[i],GL_TEXTURE_MAG_FILTER,GL_NEAREST);
+-        }
+-        glGenTextures(4*n+1,texture);
+-        for(int j=int(4*n);j>=0;--j) {
+-            unsigned id=unsigned(j);
+-            glActiveTexture(GL_TEXTURE0+(id%(4*n)));
+-            glBindTexture(GL_TEXTURE_2D,texture[id]);
+-            upload(id,false);
+-            if(id==4*n)continue;
+-            glBindSampler(id,sampler[0]);
+-            slot[id]=glGetUniformLocation(p,label(id/n,id%n).c_str());
+-            if(filter>=0&&id/n!=unsigned(filter)){CHECK(slot[id]<0);continue;}
+-            CHECK(slot[id]>=0);glUniform1i(slot[id],id);
+-        }
+-        glActiveTexture(GL_TEXTURE0);CHECK(glGetError()==GL_NO_ERROR);
+-    }
+-    void alter(unsigned stage,unsigned i,unsigned which,bool bad){
+-        const unsigned unit=stage*n+i;
+-        glActiveTexture(GL_TEXTURE0+unit);
+-        switch(which){
+-        case 0:glBindTexture(GL_TEXTURE_2D,texture[bad?4*n:unit]);break;
+-        case 1:glBindSampler(unit,sampler[bad]);break;
+-        case 2:glUniform1i(slot[unit],bad?(unit+1)%(4*n):unit);break;
+-        case 3:upload(bad?4*n:unit,true);break;
+-        }
+-        CHECK(!glGetError());
+-    }
+-    void precision(unsigned stage,unsigned local,unsigned step) const {
+-        CHECK(integer&&n==16&&stage<4&&local<n);
+-        unsigned unit=stage*n+local;
+-        glActiveTexture(GL_TEXTURE0+unit);
+-        if(step==3){
+-            upload(unit,false);
+-        }else{
+-            std::array<uint32_t,16> base{};
+-            base[0]=(17+unit)|(step==1?0x80000000u:0);
+-            base[4]=233;base[8]=134;base[12]=201;
+-            std::array<uint32_t,4> mip{0,89+unit,0,255};
+-            if(!step){
+-                glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA32UI,2,2,0,GL_RGBA_INTEGER,GL_UNSIGNED_INT,base.data());
+-                glTexImage2D(GL_TEXTURE_2D,1,GL_RGBA32UI,1,1,0,GL_RGBA_INTEGER,GL_UNSIGNED_INT,mip.data());
+-            }else glTexSubImage2D(GL_TEXTURE_2D,0,0,0,2,2,GL_RGBA_INTEGER,GL_UNSIGNED_INT,base.data());
+-        }
+-        CHECK(!glGetError());
+-    }
+-    void clear(){
+-        if(!n)return;
+-        for(unsigned i=0;i<4*n;i++)glBindSampler(i,0);
+-        glDeleteTextures(4*n+1,texture);
+-        glDeleteSamplers(2,sampler);glActiveTexture(GL_TEXTURE0);
+-    }
+-};
+diff --git a/src/gallium/drivers/v3d/patches/sentinel.hpp b/src/gallium/drivers/v3d/patches/sentinel.hpp
+deleted file mode 100644
+index 5e79155..0000000
+--- a/src/gallium/drivers/v3d/patches/sentinel.hpp
++++ /dev/null
+@@ -1,52 +0,0 @@
+-// SPDX-License-Identifier: MIT
+-#pragma once
+-// Keep an independent sampler view and SSBO active in compute while
+-// patches reuse compute resources for pre-raster work.
+-struct Sentinel {
+-    GLuint texture=0,program=0,buffer=0;
+-    void start(){
+-        GLint limit=0;glGetIntegerv(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS,&limit);
+-        CHECK(limit>64);
+-        program=glCreateProgram();
+-        shader(program,GL_COMPUTE_SHADER,R"(#version 310 es
+-layout(local_size_x=1) in;
+-uniform highp usampler2D marker;
+-layout(binding=2,std430) buffer Output { highp uint result; };
+-void main(){result=texelFetch(marker,ivec2(0),0).r;}
+-)");
+-        GLint ok=0;glLinkProgram(program);glGetProgramiv(program,GL_LINK_STATUS,&ok);CHECK(ok);
+-        glUseProgram(program);
+-        glGenTextures(1,&texture);glActiveTexture(GL_TEXTURE0+64);
+-        glBindTexture(GL_TEXTURE_2D,texture);
+-        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
+-        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
+-        GLuint word=0x1a41270c;
+-        glTexImage2D(GL_TEXTURE_2D,0,GL_R32UI,1,1,0,GL_RED_INTEGER,GL_UNSIGNED_INT,&word);
+-        glActiveTexture(GL_TEXTURE0);
+-        auto loc=glGetUniformLocation(program,"marker");CHECK(loc>=0);
+-        glUniform1i(loc,64);
+-        glGenBuffers(1,&buffer);
+-        glBindBuffer(GL_SHADER_STORAGE_BUFFER,buffer);
+-        glBufferData(GL_SHADER_STORAGE_BUFFER,16,nullptr,GL_DYNAMIC_COPY);
+-        glBindBufferBase(GL_SHADER_STORAGE_BUFFER,2,buffer);
+-        CHECK(!glGetError());
+-    }
+-    void check(unsigned step,bool fixture){
+-        glUseProgram(program);
+-        GLuint zero=0;
+-        glBindBuffer(GL_SHADER_STORAGE_BUFFER,buffer);
+-        glBufferSubData(GL_SHADER_STORAGE_BUFFER,0,sizeof zero,&zero);
+-        glDispatchCompute(1,1,1);
+-        glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);CHECK(!glGetError());
+-        if(!fixture){
+-            auto data=static_cast<const GLuint *>(glMapBufferRange(GL_SHADER_STORAGE_BUFFER,0,4,GL_MAP_READ_BIT));
+-            CHECK(data&&*data==0x1a41270c);
+-            CHECK(glUnmapBuffer(GL_SHADER_STORAGE_BUFFER));
+-        }
+-        printf("COMPUTE step=%u values=%u\n",step,fixture?0:1);
+-    }
+-    void finish(){
+-        glUseProgram(0);
+-        glDeleteProgram(program);glDeleteBuffers(1,&buffer);glDeleteTextures(1,&texture);
+-    }
+-};
+diff --git a/src/gallium/drivers/v3d/patches/values.hpp b/src/gallium/drivers/v3d/patches/values.hpp
+deleted file mode 100644
+index 29a7e77..0000000
+--- a/src/gallium/drivers/v3d/patches/values.hpp
++++ /dev/null
+@@ -1,89 +0,0 @@
+-// SPDX-License-Identifier: MIT
+-#pragma once
+-// Cross the VS to TCS boundary with independently reconstructed vertex IDs.
+-// Each invocation checks the opposite input, including both ends of a patch.
+-struct Values {
+-    unsigned n=0;
+-    enum Kind { Dense, Sparse, Array, Named, Packed } kind=Dense;
+-    bool mutate=false;
+-    unsigned components()const{return kind==Packed?10u:n*4;}
+-    std::string source(bool vs,const trial::Case &t,std::string s) const {
+-        if(!n)return s;
+-        using std::to_string;
+-        std::string dir=vs?"out ":"in ", suffix=vs?"":"[]", decl;
+-        std::string body;
+-        if(vs){
+-            decl="uniform int broken;\n";
+-            body="int id=gl_VertexID, batch=gl_InstanceID;\n";
+-        }else {
+-            body="int row=WIDTH-1-gl_InvocationID, k=gl_PrimitiveID*WIDTH+row;\nint id="+to_string(t.front)+"+"+
+-                (t.index_size?"(WIDTH*COLUMNS-1-k)":"k")+";\nint batch=int(gl_in[row].gl_Position.y)+1;\nbool ok=true;\n";
+-        }
+-        body+="uint base=uint(128*id+131072*batch);\n";
+-        auto first=[&](std::string i){return "uvec4(base+4u*uint("+i+"))+uvec4(4000000001u,2u,900000003u,4u)";};
+-        if(kind==Array){
+-            decl+="uniform int span;\n"+dir+" Fields { uvec4 fields["+to_string(n)+"]; } recordIn"+suffix+";\n";
+-            body+="for(int i=0;i<span;i++){\n";
+-            if(vs)body+="recordIn.fields[i]="+first("i")+"+damage(i);\n";
+-            else body+="ok=ok&&all(equal(recordIn[row].fields[span-i-1],"+first("span-i-1")+"));\n";
+-            body+="}\n";
+-        }else if(kind==Packed){
+-            unsigned lane=0;
+-            for(unsigned width:{1u,3u,2u,1u,2u,1u}){
+-                auto name="packed"+to_string(lane);
+-                std::string fmt=width==1?"float":"vec"+to_string(width);
+-                decl+=dir+fmt+" "+name+suffix+";\n";
+-                std::string val=fmt+"(";
+-                for(unsigned c=0;c<width;++c,++lane){
+-                    auto i=to_string(lane);
+-                    if(c)val+=",";
+-                    val+="float(base+"+i+"u)";
+-                    if(vs)val+="+float(broken=="+i+"&&gl_VertexID%WIDTH==("+i+"*7)%WIDTH)";
+-                }
+-                val+=")";
+-                if(vs)body+=name+"="+val+";\n";
+-                else body+="ok=ok&&("+name+"[row]=="+val+");\n";
+-            }
+-            CHECK(lane==components());
+-        }else for(unsigned i=0;i<n;i++){
+-            auto index=to_string(i),name="value"+index;
+-            unsigned loc=kind==Sparse?i*7:i;
+-            auto qualifier=kind==Named?"":"layout(location="+to_string(loc)+") ";
+-            std::string fmt=i%3==0?"uvec4":i%3==1?"vec4":"ivec4";
+-            decl+=qualifier+dir+fmt+" "+name+suffix+";\n";
+-            auto val=first(index);
+-            if(vs)val="("+val+"+damage("+index+"))";
+-            if(i%3==1)val="(vec4(("+val+") & uvec4(1048575u))/32.0)";
+-            if(i%3==2)val="ivec4("+val+")";
+-            if(vs)body+=name+"="+val+";\n";
+-            else body+="ok=ok&&all(equal("+name+"[row],"+val+"));\n";
+-        }
+-        if(vs&&kind!=Packed)decl+=R"(
+-uvec4 damage(int i){
+-    if(broken<0||gl_VertexID%WIDTH!=(broken*7)%WIDTH)return uvec4(0u);
+-    return uvec4(equal(ivec4(broken),ivec4(i*4)+ivec4(0,1,2,3)));
+-}
+-)";
+-        Payload::replace(s,"void main()",decl+"void main()");
+-        auto p=s.find('{',s.find("void main()"));CHECK(p!=std::string::npos);
+-        s.insert(p+1,"\n"+body);
+-        if(!vs){
+-            Payload::replace(s,"gl_out[gl_InvocationID].gl_Position=gl_in[gl_InvocationID].gl_Position;",
+-                 "gl_out[gl_InvocationID].gl_Position=ok?gl_in[gl_InvocationID].gl_Position:vec4(0.0,0.0,0.0,-1.0);");
+-            Payload::replace(s,"float a=gl_out[0].gl_Position.z;",
+-                 "float a=gl_out[0].gl_Position.z;for(int v=0;v<WIDTH;v++)if(gl_out[v].gl_Position.w<0.)a=0.;");
+-        }
+-        return s;
+-    }
+-    int bind(GLuint p)const{
+-        if(!n)return -1;
+-        int b=glGetUniformLocation(p,"broken");CHECK(b>=0);glUniform1i(b,-1);
+-        if(kind==Array){
+-            int count=glGetUniformLocation(p,"span");CHECK(count>=0);
+-            glUniform1i(count,n);
+-        }
+-        printf("FIELDS n=%u kind=%u mutate=%u\n",n,unsigned(kind),mutate);
+-        return b;
+-    }
+-};
+-static Values values;

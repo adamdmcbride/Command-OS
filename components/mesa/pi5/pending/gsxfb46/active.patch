@@ -1,0 +1,14 @@
+--- a/src/mesa/main/transformfeedback.c
++++ b/src/mesa/main/transformfeedback.c
+@@ -501,8 +501,9 @@
+       unsigned stream = obj->program->sh.LinkedTransformFeedback->
+          Buffers[i].Stream;
+ 
+-      /* Is it not bound or already set for this stream? */
+-      if (!obj->targets[i] || obj->draw_count[stream])
++      /* Padding and spare bindings have no emitted vertex count. */
++      if (!(obj->program->sh.LinkedTransformFeedback->ActiveBuffers & (1u << i)) ||
++          !obj->targets[i] || obj->draw_count[stream])
+          continue;
+ 
+       pipe_so_target_reference(&obj->draw_count[stream], obj->targets[i]);

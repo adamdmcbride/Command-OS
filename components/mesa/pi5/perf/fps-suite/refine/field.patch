@@ -1,0 +1,36 @@
+--- a/src/gallium/drivers/v3d/patches/binary32.hpp
++++ b/src/gallium/drivers/v3d/patches/binary32.hpp
+@@ -61,9 +61,9 @@
+         const W sign=x & c(0x80000000), ax=x & c(0x7fffffff);
+         const W zero=c(0), unit=c(0x800000), inf=c(0x7f800000);
+         const W b=mantissa(x), r=seed(b);
+-        const W err=zero-r*b;
++        const W err=zero-product24(r,b);
+         W q=(r<<c(8))+floor_shift(floor_shift(err,11)*r,20);
+-        const W residual=zero-q*b;
++        const W residual=zero-product24(q,b);
+         q=q+(((b>>c(1))-residual)>>c(31));
+         W result=(c(252u<<23)-(ax & c(0x7f800000)))+q;
+         // A proven [2^-32,2^64] input has a finite normal reciprocal.
+@@ -200,8 +200,11 @@
+         W q=(h<<c(8))+step;
+         const W gap=(a<<c(23))-product24(q,q);
+         q=q+((q-gap)>>c(31));
++        // Shift before masking. The 22 low mantissa bits cannot carry
++        // past the 23-bit field after adding a half exponent.
++        const W field=((x+c(127u<<23))>>one)&c(0x7f800000);
+         const W power=vertex ? (biased>>one)<<c(23)
+-                             : (((e+c(127))>>one)-one)<<c(23);
++                             : field-c(1u<<23);
+         W result=power+q;
+         if (reciprocal) {
+             // q is the rounded root significand. Reuse the Q14 estimate
+@@ -219,7 +222,7 @@
+             // quotient remains normal for every positive normal input.
+             const uint32_t bias=uint32_t(252+scale);
+             const W packed=vertex ? (c((bias-1u)<<23)-power)+g
+-                                  : ((c(bias)-((e+c(127))>>one))<<c(23))+g;
++                                  : (c(bias<<23)-field)+g;
+             if (finite)
+                 return domain==RootDomain::positive ? packed : choose(x==zero,inf,packed);
+             const W normal=choose(x==inf,zero,choose(inf<x,nan,packed));

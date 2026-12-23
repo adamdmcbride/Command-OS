@@ -1,0 +1,25 @@
+--- a/src/gallium/drivers/v3d/patches/binary32_nir.hpp
++++ b/src/gallium/drivers/v3d/patches/binary32_nir.hpp
+@@ -294,11 +294,11 @@
+     auto *m=nir_iand_imm(b,x,0x7fffff);
+     auto *less=nir_ushr_imm(b,nir_iadd_imm(b,m,-int(d.bits&0x7fffffu)),31);
+     auto *scaled=nir_ishl(b,x,nir_iadd_imm(b,less,d.shift));
+-    auto *diff=nir_isub(b,scaled,nir_imul_imm(b,q,d.odd));
++    auto *diff=nir_isub(b,scaled,nir_umul24(b,q,nir_imm_int(b,d.odd)));
+     auto *rem=nir_ishr_imm(b,nir_ishl_imm(b,diff,20),20);
+     // The exact fraction misses a half by >=1/(2*d.odd).
+     const unsigned mul=((1u<<20)+d.odd/2)/d.odd;
+-    auto *delta=nir_ishr_imm(b,nir_iadd_imm(b,nir_imul_imm(b,rem,mul),1<<19),20);
++    auto *delta=nir_ishr_imm(b,nir_iadd_imm(b,nir_imul24(b,rem,nir_imm_int(b,mul)),1<<19),20);
+     return nir_iadd(b,q,delta);
+ }
+ 
+@@ -309,7 +309,7 @@
+ inline nir_def *weight_rcp(nir_builder *b,nir_def *x)
+ {
+     auto *q=nir_frcp(b,x);
+-    auto *prod=nir_imul(b,nir_f2i32(b,x),q);
++    auto *prod=nir_umul24(b,nir_f2i32(b,x),q);
+     auto *rem=nir_ishr_imm(b,nir_ishl_imm(b,prod,20),20);
+     auto *corr=nir_fround_even(b,nir_fmul(b,nir_i2f32(b,rem),q));
+     return nir_isub(b,q,nir_f2i32(b,corr));

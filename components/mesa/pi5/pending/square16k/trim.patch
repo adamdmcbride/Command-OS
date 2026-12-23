@@ -1,0 +1,57 @@
+--- a/src/opengl/eglswapchain.h
++++ b/src/opengl/eglswapchain.h
+@@ -64,6 +64,7 @@
+     std::shared_ptr<EglSwapchainSlot> acquire();
+     void release(std::shared_ptr<EglSwapchainSlot> slot, FileDescriptor &&releaseFence);
+ 
++    void trimStaleSlots();
+     void resetBufferAge();
+ 
+     static std::shared_ptr<EglSwapchain> create(GraphicsBufferAllocator *allocator, EglContext *context, const QSize &size, uint32_t format, const QList<uint64_t> &modifiers);
+--- a/src/opengl/eglswapchain.cpp
++++ b/src/opengl/eglswapchain.cpp
+@@ -146,6 +146,29 @@
+     }
+ }
+ 
++void EglSwapchain::trimStaleSlots()
++{
++    // Keep the next slot chosen by acquire(), all in-flight slots and at
++    // least two total. A short burst of triple buffering is normal.
++    if (m_slots.size() <= 2) {
++        return;
++    }
++    bool ready = false;
++    for (qsizetype i = 0; i < m_slots.size() && m_slots.size() > 2; ++i) {
++        const auto &candidate = m_slots.at(i);
++        if (!ready) {
++            ready = !candidate->isBusy();
++            continue;
++        }
++        // Age counts releases of other frames, not elapsed wall time.
++        // Trim at most one slot with no outstanding user per frame.
++        if (candidate->age() > 120 && candidate.use_count() == 1 && !candidate->isBusy()) {
++            m_slots.removeAt(i);
++            return;
++        }
++    }
++}
++
+ void EglSwapchain::resetBufferAge()
+ {
+     for (const auto &slot : std::as_const(m_slots)) {
+--- a/src/backends/drm/drm_egl_layer_surface.cpp
++++ b/src/backends/drm/drm_egl_layer_surface.cpp
+@@ -93,6 +93,12 @@
+         return std::nullopt;
+     }
+ 
++    static const bool trim = environmentVariableBoolValue("KWIN_PI5_TRIM_STALE_SLOTS").value_or(false);
++    if (trim && bufferSize == QSize(1920, 1080) && m_gpu == m_eglBackend->gpu()
++        && m_surface->importMode == MultiGpuImportMode::None
++        && m_surface->bufferTarget == BufferTarget::Normal) {
++        m_surface->gbmSwapchain->trimStaleSlots();
++    }
+     auto slot = m_surface->gbmSwapchain->acquire();
+     if (!slot) {
+         return std::nullopt;

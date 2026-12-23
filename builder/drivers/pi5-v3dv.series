@@ -1,0 +1,12 @@
+pick 3f9aa949f83a101bc31ae4f40fbc8a561c0e8b72db783faa5d18700707981e0c components/mesa/pi5/perf/bundle/standards-1219/focus/defaults/vk/static-discard/discard.patch
+pick a22af3d53a071b399f4e207f03f02ef42eed35c8d58a58312be2ea0bce910dd9 components/mesa/pi5/perf/lanes/active-lanes.patch
+pick 1d96f92ac4d3ba82d6631202e84513f1736067d0b5f266a31be2b7460cc19e47 components/mesa/pi5/perf/lanes/grouping/schedule.patch
+pick ecab7b9b13d87b02c72af2b7dd6595c10a78fa11d68c3390da60b11b462c5735 components/mesa/pi5/perf/lanes/grouping/counter.patch
+tree 713487346d4a0af42380f7df7c2a7e7ea0ccba15
+pick 524f084a1ac17d83e15ce0bb46a12e1dfb9ce0fb841bea9a1b484e9e23d323c5 components/mesa/pi5/perf/bundle/standards-1219/focus/defaults/synchronization/vk/errors.patch
+pick 5d5751ca9ad1697ab7f92163bdec3a2da5adf6448736238ee72164ee1cd9b449 components/mesa/pi5/perf/bundle/standards-1219/focus/defaults/synchronization/vk/carry.patch
+pick c12e843d686d60ed075f75b518622c05b15d9d6c4902563f0fffd1cd5ed24f6f components/mesa/pi5/perf/bundle/standards-1219/focus/defaults/synchronization/vk/mixed.patch
+pick 03bf8f94dde0a32b2bbd29233822a5af82344101cbd0deb5b07a4bf5bb78cf0d components/mesa/pi5/perf/bundle/standards-1219/focus/defaults/domain-origin/origin.patch
+pick 4d0cd9577c0139d0dd0c180de6fdb86b0d38a5527af5518072dcba6fcfe35a55 components/mesa/pi5/perf/bundle/standards-1219/focus/defaults/features-1221/vk/points.patch
+pick 01ade6508d330b00119e0fe0e7da5a05e9078eb4acbd0f0692711421a3d37e3b components/mesa/pi5/perf/bundle/standards-1219/focus/defaults/defaultpack22/tests/raster.patch
+pick 462c01123d8eb356746c24195a453594fd1d8a0f1f61469bba52cd9961358dc5 components/mesa/pi5/perf/bundle/standards-1219/focus/defaults/defaultpack22/tests/cfg.patch

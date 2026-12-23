@@ -1,0 +1,72 @@
+--- a/src/gallium/drivers/v3d/patches/dispatch.h
++++ b/src/gallium/drivers/v3d/patches/dispatch.h
+@@ -59,6 +59,7 @@
+     uint32_t discarded_primitives;
+     const bool *capture_enabled;
+     const unsigned *capture_targets;
++    bool (*replay_count)(struct pipe_context *, struct pipe_stream_output_target *, uint32_t *);
+     /* Only meaningful during the synchronous guarded control launch. */
+     const struct pipe_grid_info *guarded_control;
+     const struct pipe_stream_output_info *(*capture)(struct pipe_context *,struct patch_bindings *);
+--- a/src/gallium/drivers/v3d/patches/route.hpp
++++ b/src/gallium/drivers/v3d/patches/route.hpp
+@@ -77,6 +77,22 @@
+         if (!state.evaluation || !state.width || state.width>32) {
+             state.last=PATCH_BAD_STAGE; return;
+         }
++        // A feedback replay supplies a vertex count, not a command buffer.
++        // Keep the instance count and start at vertex zero as in DrawArrays.
++        pipe_draw_start_count_bias replay{};
++        if (args && args->count_from_stream_output) {
++            if (args->buffer || args->indirect_draw_count || info->index_size ||
++                info->primitive_restart || info->start_instance) {
++                state.last=PATCH_BAD_DRAW;return;
++            }
++            if (!info->instance_count) {state.last=PATCH_EMPTY;return;}
++            if (!state.replay_count ||
++                !state.replay_count(c,args->count_from_stream_output,&replay.count)) {
++                state.last=PATCH_BAD_BINDING;return;
++            }
++            range=&replay;
++            args=nullptr;
++        }
+         if (args?!args->draw_count:range->count<state.width) {state.last=PATCH_EMPTY;return;}
+         patch_bindings input{};
+         lookup(c,&input);
+--- a/src/gallium/drivers/v3d/v3d_context.c
++++ b/src/gallium/drivers/v3d/v3d_context.c
+@@ -154,6 +154,26 @@
+                 v3d_job_submit(v3d, v3d->pending_tf);
+ }
+ 
++static bool
++v3d_patch_replay_count(struct pipe_context *ctx,
++                       struct pipe_stream_output_target *target,
++                       uint32_t *count)
++{
++        if (!target || target->context != ctx || !target->buffer ||
++            target->buffer->screen != ctx->screen ||
++            target->buffer->target != PIPE_BUFFER)
++                return false;
++
++        struct v3d_context *v3d = v3d_context(ctx);
++        uint64_t errors = v3d->feedback_totals.errors;
++        v3d_flush_pending_feedback(v3d);
++        if (v3d->feedback_totals.errors != errors)
++                return false;
++
++        *count = v3d_stream_output_target_get_vertex_count(target);
++        return true;
++}
++
+ /* Submission owns the counter update, whatever triggered the flush. */
+ void
+ v3d_update_primitive_counters(struct v3d_context *v3d)
+@@ -494,6 +514,7 @@
+                 v3d->patches.capture = v3d_linked_capture;
+                 v3d->patches.capture_errors = &v3d->feedback_totals.errors;
+                 v3d->patches.capture_targets = &v3d->streamout.num_targets;
++                v3d->patches.replay_count = v3d_patch_replay_count;
+                 v3d->patches.capture_enabled = &v3d->active_queries;
+         }
+         return &v3d->base;

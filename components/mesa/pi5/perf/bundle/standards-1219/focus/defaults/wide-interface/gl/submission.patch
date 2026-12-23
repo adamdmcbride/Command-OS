@@ -1,0 +1,34 @@
+--- a/bound.cpp
++++ b/check.cpp
+@@ -42,11 +42,11 @@
+     if(!ok){glGetProgramInfoLog(p,sizeof msg,nullptr,msg);fprintf(stderr,"LINK n=%d %s\n",n,msg);glDeleteProgram(p);return 0;}
+     return p;
+ }
+-#include "stages.inc"
++#include "checked.inc"
+ int main(int argc,char**argv){
+     if(argc!=2)return 1;
+     bool old=!strcmp(argv[1],"old"), ref=!strcmp(argv[1],"pixels");
+-    if(!old&&!ref&&strcmp(argv[1],"new"))return 1;
++    if(!old&&!ref&&strcmp(argv[1],"failure")&&strcmp(argv[1],"new"))return 1;
+     setbuf(stdout,nullptr);
+     EGLDisplay d=eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA,EGL_DEFAULT_DISPLAY,nullptr);
+     if(!eglInitialize(d,nullptr,nullptr)||!eglBindAPI(EGL_OPENGL_API))fail("EGL");
+@@ -57,7 +57,7 @@
+     const char *renderer=(const char*)glGetString(GL_RENDERER);
+     if(!renderer||!strstr(renderer,ref?"llvmpipe":"V3D 7.1"))fail("identity");
+     printf("WIDTH %s %s\n",renderer,glGetString(GL_VERSION));
+-    int errors=interfaces(old);
++    int errors=interfaces();
+     for(auto e:{GL_MAX_TESS_CONTROL_INPUT_COMPONENTS,GL_MAX_TESS_CONTROL_OUTPUT_COMPONENTS,
+                 GL_MAX_TESS_EVALUATION_INPUT_COMPONENTS,GL_MAX_TESS_EVALUATION_OUTPUT_COMPONENTS}) {
+         int x=0;glGetIntegerv(e,&x);printf("LIMIT %x %d\n",e,x);
+@@ -81,7 +81,7 @@
+         GLint loc=glGetUniformLocation(p,"seed");if(loc<0)fail("seed");
+         for(int seed:{3,29}){
+             GLuint clear[4]={};glClearBufferuiv(GL_COLOR,0,clear);glUniform1i(loc,seed);
+-            glDrawArrays(GL_PATCHES,0,3);glFinish();
++            glDrawArrays(GL_PATCHES,0,3);if(ref || !strcmp(argv[1],"failure")) glFinish(); else glFlush();
+             if(glGetError())fail("draw");
+             ++draws;
+             if(ref){

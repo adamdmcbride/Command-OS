@@ -1,0 +1,61 @@
+--- a/src/gallium/drivers/v3d/v3dx_draw.c
++++ b/src/gallium/drivers/v3d/v3dx_draw.c
+@@ -1479,9 +1479,11 @@
+         }
+ #if V3D_VERSION == 71
+         /* Uniform and shader records are emitted separately below. The
+-         * fixed-function emitter consumes none of these five bits. Keep
++         * fixed-function emitter consumes none of these bits. Keep
+          * the V3D 4.2 FIFO workaround and all unknown dirty bits intact. */
+         if (v3d->dirty & ~(V3D_DIRTY_UNCOMPILED_COMPUTE | V3D_DIRTY_COMPTEX |
++                           V3D_DIRTY_VERTTEX | V3D_DIRTY_GEOMTEX |
++                           V3D_DIRTY_FRAGTEX |
+                            V3D_DIRTY_CONSTBUF | V3D_DIRTY_UNCOMPILED_FS |
+                            V3D_DIRTY_COMPILED_FS))
+ #endif
+@@ -1554,9 +1556,20 @@
+                 }
+                 struct v3d_resource *rsc = v3d_resource(prsc);
+ 
+-                cl_emit(&job->bcl, INDEX_BUFFER_SETUP, ib) {
+-                        ib.address = cl_address(rsc->bo, 0);
+-                        ib.size = rsc->bo->size;
++#if V3D_VERSION == 71
++                /* An adjacent direct indexed draw can reuse the complete
++                 * setup. Its first relocation retains the BO in job->bos.
++                 * An intervening packet or a branch breaks adjacency.
++                 */
++                const bool direct_index = !indirect && !info->has_user_indices;
++                if (!direct_index || job->index_end != job->bcl.next ||
++                    job->index_bo != rsc->bo)
++#endif
++                {
++                        cl_emit(&job->bcl, INDEX_BUFFER_SETUP, ib) {
++                                ib.address = cl_address(rsc->bo, 0);
++                                ib.size = rsc->bo->size;
++                        }
+                 }
+ 
+                 if (indirect && indirect->buffer) {
+@@ -1591,6 +1604,10 @@
+                         }
+                 }
+ 
++#if V3D_VERSION == 71
++                job->index_bo = direct_index ? rsc->bo : NULL;
++                job->index_end = direct_index ? job->bcl.next : NULL;
++#endif
+                 if (info->has_user_indices)
+                         pipe_resource_reference(&prsc, NULL);
+         } else {
+--- a/src/gallium/drivers/v3d/v3d_context.h
++++ b/src/gallium/drivers/v3d/v3d_context.h
+@@ -415,6 +415,8 @@
+          * execute our job.
+          */
+         struct set *bos;
++        struct v3d_bo *index_bo; /* borrowed from bos */
++        struct v3d_cl_out *index_end;
+         struct v3d_bo *recent_bo[16]; /* borrowed from bos */
+ 
+         /** Sum of the sizes of the BOs referenced by the job. */

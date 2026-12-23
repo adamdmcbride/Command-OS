@@ -1,0 +1,15 @@
+--- a/src/gallium/drivers/v3d/v3dx_draw.c
++++ b/src/gallium/drivers/v3d/v3dx_draw.c
+@@ -1479,9 +1479,11 @@
+         }
+ #if V3D_VERSION == 71
+         /* Uniform and shader records are emitted separately below. The
+-         * fixed-function emitter consumes none of these five bits. Keep
++         * fixed-function emitter consumes none of these bits. Keep
+          * the V3D 4.2 FIFO workaround and all unknown dirty bits intact. */
+         if (v3d->dirty & ~(V3D_DIRTY_UNCOMPILED_COMPUTE | V3D_DIRTY_COMPTEX |
++                           V3D_DIRTY_VERTTEX | V3D_DIRTY_GEOMTEX |
++                           V3D_DIRTY_FRAGTEX |
+                            V3D_DIRTY_CONSTBUF | V3D_DIRTY_UNCOMPILED_FS |
+                            V3D_DIRTY_COMPILED_FS))
+ #endif

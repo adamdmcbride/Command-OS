@@ -1,0 +1,55 @@
+--- a/src/gallium/drivers/softpipe/sp_context.c
++++ b/src/gallium/drivers/softpipe/sp_context.c
+@@ -338,6 +338,10 @@
+ }
+ 
+ #include "../v3d/patches/dispatch.h"
++static uint32_t trial_written(struct pipe_context *ctx)
++{
++   return (uint32_t)softpipe_context(ctx)->so_stats[0].num_primitives_written;
++}
+ struct patch_state *reference_patch_access(struct pipe_context *ctx, struct patch_bindings *b);
+ struct patch_state *
+ reference_patch_access(struct pipe_context *ctx, struct patch_bindings *b)
+@@ -360,6 +364,17 @@
+       b->source = v->vs ? v->vs->patch_source : NULL;
+       b->generated = v->trial.generated;
+       b->target_count = v->num_so_targets;
++      if (b->target_count) {
++         b->capture_count = trial_written;
++         for (unsigned i = 0; i < b->target_count; i++) {
++            struct draw_so_target *t = v->so_targets[i];
++            if (!t) { b->unsupported = true; return &v->trial; }
++            b->stream[i] = &t->target;
++            b->targets[i].offset = &t->trial_offset;
++            b->targets[i].recorded = &t->trial_recorded;
++            b->targets[i].bytes = t->target.buffer_size;
++         }
++      }
+       b->unsupported = v->gs || v->render_cond_query || !v->fs;
+       b->elements = v->velems ? v->velems->count : 0;
+       if (b->elements && b->elements <= PATCH_ATTRIBUTES && b->elements <= ARRAY_SIZE(v->velems->velem))
+--- a/src/gallium/drivers/softpipe/sp_state_so.c
++++ b/src/gallium/drivers/softpipe/sp_state_so.c
+@@ -75,6 +75,11 @@
+       if (targets[i]) {
+          void *buf = softpipe_resource(targets[i]->buffer)->data;
+          softpipe->so_targets[i]->mapping = buf;
++         if (offsets[i] == 0) {
++            softpipe->so_targets[i]->internal_offset = 0;
++            softpipe->so_targets[i]->trial_offset = 0;
++            softpipe->so_targets[i]->trial_recorded = 0;
++         }
+       }
+    }
+ 
+--- a/src/gallium/auxiliary/draw/draw_context.h
++++ b/src/gallium/auxiliary/draw/draw_context.h
+@@ -69,6 +69,7 @@
+    struct pipe_stream_output_target target;
+    void *mapping;
+    int internal_offset;
++   unsigned trial_offset, trial_recorded;
+ };
+ 
+ 

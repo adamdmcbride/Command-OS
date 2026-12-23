@@ -1,0 +1,14 @@
+diff --git a/src/gallium/drivers/v3d/patches/dispatch.cpp b/src/gallium/drivers/v3d/patches/dispatch.cpp
+index ceac7da..f5fbc42 100644
+--- a/src/gallium/drivers/v3d/patches/dispatch.cpp
++++ b/src/gallium/drivers/v3d/patches/dispatch.cpp
+@@ -457,7 +457,8 @@ patch_result execute(pipe_context *ctx,patch_state &state,patch_bindings &b,
+         pipe_transfer *transfer=nullptr;
+         auto words=static_cast<uint32_t*>(pipe_buffer_map_range(ctx,buffer,0,8,PIPE_MAP_WRITE,&transfer));
+         if(!words){pipe_resource_reference(&buffer,nullptr);return PATCH_ALLOC;}
+-        words[0]=words[1]=0;
++        // Isolated reference stress input. Force the low counter to wrap.
++        words[0]=0xfffffff0u;words[1]=11;
+         pipe_buffer_unmap(ctx,transfer);
+         b.generated->buffer=buffer;
+     }

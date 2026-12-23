@@ -1,0 +1,111 @@
+--- a/src/gallium/drivers/v3d/patches/binary32_nir.hpp
++++ b/src/gallium/drivers/v3d/patches/binary32_nir.hpp
+@@ -119,16 +119,16 @@
+ 
+ // Restrict hardware refinement to the complete, enumerable input domain
+ // of the private readback client. Recognize an optional exact +1 or +2.
+-inline bool integer_denominator(const nir_alu_src &arg, unsigned lane, unsigned stage)
++inline bool integer_denominator(const nir_alu_src &arg, unsigned lane, unsigned stage, unsigned limit=4096)
+ {
+     if (stage!=MESA_SHADER_VERTEX && stage!=MESA_SHADER_FRAGMENT) return false;
+-    auto converted=[](const nir_alu_src &a, unsigned i, unsigned offset) {
++    auto converted=[limit](const nir_alu_src &a, unsigned i, unsigned offset) {
+         auto *ins=nir_def_instr(a.src.ssa);
+         if (ins->type!=nir_instr_type_alu) return false;
+         const auto *cv=nir_instr_as_alu(ins);
+         if (cv->op!=nir_op_u2f32) return false;
+         auto range=uint_bounds(cv->src[0],a.swizzle[i]);
+-        return range.hi<=4096-offset && (offset || range.lo);
++        return limit>=offset && range.hi<=limit-offset && (offset || range.lo);
+     };
+     if (converted(arg,lane,0)) return true;
+     auto *ins=nir_def_instr(arg.src.ssa);
+@@ -266,6 +266,55 @@
+         return x;
+     }
+ };
++// The coordinate is a converted integer offset by half a pixel. Its
++// magnitude is in [1/2,2^32] even when addition loses the half.
++inline bool half_integer(Component x)
++{
++    auto *a=x.op();
++    if (!a || a->op!=nir_op_fadd) return false;
++    auto l=Component::read(a->src[0],x.lane);
++    auto r=Component::read(a->src[1],x.lane);
++    if (l.bits()==0x3f000000u) x=r;
++    else if (r.bits()==0x3f000000u) x=l;
++    else return false;
++    a=x.op();
++    return a && (a->op==nir_op_i2f32 || a->op==nir_op_u2f32) &&
++           a->src[0].src.ssa->bit_size<=32;
++}
++
++// The true quotient stays normal. The low 23 bits of the packed
++// answer are the rounded significand modulo 2^23, including carries.
++// Correct the multiply estimate in packed units. Only the signed
++// low 12 bits matter since the residual is bounded by 4*63.
++inline nir_def *pixel_div(nir_builder *b,nir_def *x,ShortDivisor d)
++{
++    float denom;
++    __builtin_memcpy(&denom,&d.bits,sizeof denom);
++    auto *q=nir_fmul(b,x,nir_imm_float(b,1.0f/denom));
++    auto *m=nir_iand_imm(b,x,0x7fffff);
++    auto *less=nir_ushr_imm(b,nir_iadd_imm(b,m,-int(d.bits&0x7fffffu)),31);
++    auto *scaled=nir_ishl(b,x,nir_iadd_imm(b,less,d.shift));
++    auto *diff=nir_isub(b,scaled,nir_imul_imm(b,q,d.odd));
++    auto *rem=nir_ishr_imm(b,nir_ishl_imm(b,diff,20),20);
++    // The exact fraction misses a half by >=1/(2*d.odd).
++    const unsigned mul=((1u<<20)+d.odd/2)/d.odd;
++    auto *delta=nir_ishr_imm(b,nir_iadd_imm(b,nir_imul_imm(b,rem,mul),1<<19),20);
++    return nir_iadd(b,q,delta);
++}
++
++// For 1..17 the reciprocal numerator is a power of two divisible
++// by 4096. With an estimate within 96 steps, |remainder| < 1641.
++// Multiplying this remainder by the same estimate differs from the
++// exact correction by <0.003. Half-integers are >=1/34 away.
++inline nir_def *weight_rcp(nir_builder *b,nir_def *x)
++{
++    auto *q=nir_frcp(b,x);
++    auto *prod=nir_imul(b,nir_f2i32(b,x),q);
++    auto *rem=nir_ishr_imm(b,nir_ishl_imm(b,prod,20),20);
++    auto *corr=nir_fround_even(b,nir_fmul(b,nir_i2f32(b,rem),q));
++    return nir_isub(b,q,nir_f2i32(b,corr));
++}
++
+ struct Rounded {
+     Component value;
+     uint32_t scale;
+@@ -373,7 +422,10 @@
+                 const auto fixed=ShortDivisor::parse(bits);
+                 if (fixed.odd && (b->shader->info.stage==MESA_SHADER_VERTEX ||
+                                   b->shader->info.stage==MESA_SHADER_FRAGMENT)) {
+-                    out[i]=math.short_div(x,fixed).v;
++                    if (fixed.bits<=0x4f800000u && fixed.odd<=63 &&
++                        half_integer(Component::read(alu->src[0],i)))
++                        out[i]=pixel_div(b,x.v,fixed);
++                    else out[i]=math.short_div(x,fixed).v;
+                     break;
+                 }
+                 const uint32_t exp=(bits>>23)&255u;
+@@ -387,7 +439,9 @@
+                 const auto *k=nir_src_as_const_value(alu->src[0].src);
+                 if (k[alu->src[0].swizzle[i]].u32==0x3f800000u) {
+                     if (integer_denominator(alu->src[1],i,b->shader->info.stage)) {
+-                        out[i]=refined(b,nir_channel(b,den,i));
++                        auto *d=nir_channel(b,den,i);
++                        out[i]=integer_denominator(alu->src[1],i,b->shader->info.stage,17) ?
++                            weight_rcp(b,d) : refined(b,d);
+                         break;
+                     }
+                     const Range d=dividend_range(alu->src[1],i);
+@@ -410,7 +464,8 @@
+         }
+         case nir_op_frcp: {
+             if (integer_denominator(alu->src[0],i,b->shader->info.stage)) {
+-                out[i]=refined(b,x.v);
++                out[i]=integer_denominator(alu->src[0],i,b->shader->info.stage,17) ?
++                    weight_rcp(b,x.v) : refined(b,x.v);
+                 break;
+             }
+             const Range d=dividend_range(alu->src[0],i);

@@ -1,0 +1,227 @@
+--- a/src/gallium/drivers/crocus/crocus_context.h
++++ b/src/gallium/drivers/crocus/crocus_context.h
+@@ -308,6 +308,7 @@
+  * See crocus_compiled_shader, which represents a compiled shader variant.
+  */
+ struct crocus_uncompiled_shader {
++   bool hsw_uses_pls;
+    struct nir_shader *nir;
+ 
+    struct pipe_stream_output_info stream_output;
+@@ -594,6 +595,7 @@
+       PIPE_FB_SURFACES; //STOP USING THIS
+       struct pipe_framebuffer_state framebuffer;
+       uint8_t hsw_view;
++      unsigned hsw_pls_pitch;
+       struct pipe_clip_state clip_planes;
+ 
+       float default_outer_level[4];
+--- a/src/gallium/drivers/crocus/crocus_draw.c
++++ b/src/gallium/drivers/crocus/crocus_draw.c
+@@ -392,6 +392,11 @@
+ 
+    if (!crocus_check_conditional_render(ice))
+       return;
++   const struct crocus_uncompiled_shader *fs = ice->shaders.uncompiled[MESA_SHADER_FRAGMENT];
++   if (fs && fs->hsw_uses_pls &&
++       !crocus_hsw_pls_bind(ctx, &ice->state.framebuffer, &ice->state.shaders[MESA_SHADER_FRAGMENT].ssbo[31],
++                            &ice->state.hsw_pls_pitch))
++      return;
+ 
+    if (info->primitive_restart && !can_cut_index_handle_prim(ice, info)) {
+       util_draw_vbo_without_prim_restart(ctx, info, drawid_offset,
+--- a/src/gallium/drivers/crocus/crocus_ms.cpp
++++ b/src/gallium/drivers/crocus/crocus_ms.cpp
+@@ -379,3 +379,146 @@
+    crocus_ms_select_view(ctx, 0);
+    util_unreference_framebuffer_state(&saved);
+ }
++// SPDX-License-Identifier: MIT
++// Experimental single-sample PLS for the Haswell reference compiler.
++// Follow Mesa Panfrost's handling of shader-local temporaries. Use an
++// ordered interlock and a private buffer on Intel instead of tile memory.
++#include "compiler/nir/nir_format_convert.h"
++#include "util/u_inlines.h"
++
++namespace {
++constexpr unsigned pls_slot = 31;
++static unsigned pls_type_size(const glsl_type *type, bool) {
++  return glsl_count_attribute_slots(type, false);
++}
++
++// The pitch header is immutable for a draw. Read it once outside the interlock.
++static nir_def *pls_pixel(nir_builder *b) {
++  nir_def *index = nir_imm_int(b, pls_slot);
++  nir_def *pitch =
++      nir_load_ssbo(b, 1, 32, index, nir_imm_int(b, 0), .align_mul = 4);
++  nir_def *xy = nir_f2u32(b, nir_trim_vector(b, nir_load_frag_coord(b), 2));
++  nir_def *pixel = nir_iadd(b, nir_imul(b, nir_channel(b, xy, 1), pitch),
++                            nir_channel(b, xy, 0));
++  return pixel;
++}
++struct PlsInfo {
++  nir_def *pixel;
++  bool readonly;
++};
++static bool pls_io(nir_builder *b, nir_intrinsic_instr *in, void *payload) {
++  const bool read = in->intrinsic == nir_intrinsic_load_pixel_local;
++  if (!read && in->intrinsic != nir_intrinsic_store_pixel_local)
++    return false;
++  const auto format = nir_intrinsic_format(in);
++  unsigned base = nir_intrinsic_io_semantics(in).location - FRAG_RESULT_DATA0;
++  b->cursor = nir_before_instr(&in->instr);
++  auto *info = static_cast<PlsInfo *>(payload);
++  auto *pixel = info->pixel;
++  // The temporary IO pass copies back even unchanged fields. A block
++  // declared input-only cannot require any of those stores.
++  if (!read && info->readonly) {
++    nir_instr_remove(&in->instr);
++    return true;
++  }
++  nir_def *index = nir_imm_int(b, pls_slot);
++  nir_def *field = nir_iadd_imm(b, nir_get_io_offset_src(in)->ssa, base);
++  // A dynamic array subscript must never escape into a neighbouring pixel.
++  field = nir_umin(b, field, nir_imm_int(b, 3));
++  nir_def *offset = nir_iadd(b, nir_imul_imm(b, pixel, 16),
++                             nir_iadd_imm(b, nir_imul_imm(b, field, 4), 16));
++  if (read) {
++    nir_def *u = nir_load_ssbo(b, 1, 32, index, offset,
++                               .access = ACCESS_COHERENT, .align_mul = 4);
++    nir_def *rgba = nir_format_unpack_rgba(b, u, format);
++    nir_def_replace(&in->def, nir_trim_vector(b, rgba, in->def.num_components));
++  } else {
++    nir_def *u =
++        nir_format_pack_rgba(b, format, nir_pad_vec4(b, in->src[0].ssa));
++    nir_store_ssbo(b, nir_channel(b, u, 0), index, offset, .write_mask = 1,
++                   .access = ACCESS_COHERENT, .align_mul = 4);
++    nir_instr_remove(&in->instr);
++  }
++  return true;
++}
++} // namespace
++
++extern "C" bool crocus_hsw_pls_lower(nir_shader *s) {
++  if (s->info.stage != MESA_SHADER_FRAGMENT ||
++      !s->info.fs.accesses_pixel_local_storage)
++    return false;
++  auto *impl = nir_shader_get_entrypoint(s);
++  nir_remove_dead_variables(s, nir_var_mem_pixel_local, nullptr);
++  // Look for writes before the temporary pass synthesizes output copies.
++  // Restrict this optimization to single-function GLSL after inlining.
++  bool readonly = true;
++  nir_foreach_block(block, impl) {
++    nir_foreach_instr(instr, block) {
++      if (instr->type == nir_instr_type_call)
++        readonly = false;
++      if (instr->type != nir_instr_type_intrinsic)
++        continue;
++      auto *in = nir_instr_as_intrinsic(instr);
++      if (in->intrinsic == nir_intrinsic_store_pixel_local)
++        readonly = false;
++      if (in->intrinsic == nir_intrinsic_store_deref ||
++          in->intrinsic == nir_intrinsic_copy_deref) {
++        if (nir_deref_mode_may_be(nir_src_as_deref(in->src[0]),
++                                  nir_var_mem_pixel_local))
++          readonly = false;
++      }
++    }
++  }
++  nir_lower_io_vars_to_temporaries(s, impl, nir_var_mem_pixel_local);
++  nir_lower_var_copies(s);
++  nir_lower_global_vars_to_local(s);
++  nir_lower_io(s, nir_var_mem_pixel_local, pls_type_size,
++               (nir_lower_io_options)0);
++  nir_lower_vars_to_ssa(s);
++  nir_opt_dce(s);
++  nir_remove_dead_variables(s, nir_var_function_temp, nullptr);
++  nir_builder b = nir_builder_create(impl);
++  b.cursor = nir_before_impl(impl);
++  nir_def *pixel = pls_pixel(&b);
++  PlsInfo info{pixel, readonly};
++  if (!nir_shader_intrinsics_pass(s, pls_io, nir_metadata_control_flow,
++                                  &info)) {
++    nir_opt_dce(s);
++    return false;
++  }
++  b.cursor = nir_after_instr(nir_def_instr(pixel));
++  nir_begin_invocation_interlock(&b);
++  b.cursor = nir_after_block_before_jump(nir_impl_last_block(impl));
++  nir_end_invocation_interlock(&b);
++  s->info.num_ssbos = pls_slot + 1;
++  s->info.fs.pixel_interlock_ordered = true;
++  nir_shader_gather_info(s, impl);
++  nir_validate_shader(s, "after Haswell PLS lowering");
++  return true;
++}
++
++extern "C" bool crocus_hsw_pls_bind(pipe_context *ctx,
++                                    const pipe_framebuffer_state *fb,
++                                    pipe_shader_buffer *current,
++                                    unsigned *pitch) {
++  if (!fb->width || !fb->height || fb->samples > 1 || fb->layers > 1)
++    return false;
++  const uint64_t bytes = 16ull + 16ull * fb->width * fb->height;
++  if (bytes > 128ull * 1024 * 1024)
++    return false;
++  if (current->buffer && *pitch == fb->width && current->buffer_size == bytes)
++    return true;
++  pipe_resource *res = pipe_buffer_create(ctx->screen, PIPE_BIND_SHADER_BUFFER,
++                                          PIPE_USAGE_DEFAULT, bytes);
++  if (!res)
++    return false;
++  unsigned width = fb->width;
++  pipe_buffer_write(ctx, res, 0, sizeof(width), &width);
++  pipe_shader_buffer binding = {};
++  binding.buffer = res;
++  binding.buffer_size = bytes;
++  ctx->set_shader_buffers(ctx, MESA_SHADER_FRAGMENT, pls_slot, 1, &binding, 1);
++  pipe_resource_reference(&res, nullptr);
++  *pitch = width;
++  return true;
++}
+--- a/src/gallium/drivers/crocus/crocus_ms.h
++++ b/src/gallium/drivers/crocus/crocus_ms.h
+@@ -12,7 +12,11 @@
+ bool crocus_ms_pair(struct isl_surf *, struct isl_view *, enum pipe_format);
+ struct nir_shader;
+ struct pipe_context;
++struct pipe_shader_buffer;
+ struct pipe_framebuffer_state;
++bool crocus_hsw_pls_lower(struct nir_shader *);
++bool crocus_hsw_pls_bind(struct pipe_context *,const struct pipe_framebuffer_state *,struct pipe_shader_buffer *,unsigned *);
++struct pipe_framebuffer_state;
+ struct pipe_draw_info;
+ struct pipe_draw_indirect_info;
+ struct pipe_draw_start_count_bias;
+--- a/src/gallium/drivers/crocus/crocus_program.c
++++ b/src/gallium/drivers/crocus/crocus_program.c
+@@ -2759,6 +2759,8 @@
+       NIR_PASS(_, nir, elk_nir_lower_fp16_gfx7);
+    }
+ 
++   if (screen->base.caps.shader_pixel_local_storage_size)
++      ish->hsw_uses_pls = crocus_hsw_pls_lower(nir);
+    struct elk_nir_compiler_opts opts = {};
+    elk_preprocess_nir(screen->compiler, nir, &opts);
+ 
+--- a/src/gallium/drivers/crocus/crocus_screen.c
++++ b/src/gallium/drivers/crocus/crocus_screen.c
+@@ -209,6 +209,9 @@
+       caps->max_shader_buffers =
+          devinfo->ver >= 7 ? (CROCUS_MAX_ABOS + CROCUS_MAX_SSBOS) : 0;
+ 
++      if (devinfo->pci_device_id == 0x0a2e && i == MESA_SHADER_FRAGMENT &&
++          debug_get_bool_option("CROCUS_HSW_PLS_TEST", false))
++         caps->max_shader_buffers = 30;
+       caps->supported_irs = 1 << PIPE_SHADER_IR_NIR;
+    }
+ }
+@@ -297,6 +300,8 @@
+    caps->force_persample_interp = true;
+    if (devinfo->verx10 == 75 && debug_get_bool_option("CROCUS_HSW_MULTIVIEW", false))
+       caps->multiview = 2;
++   if (devinfo->pci_device_id == 0x0a2e && debug_get_bool_option("CROCUS_HSW_PLS_TEST", false))
++      caps->shader_pixel_local_storage_size = 16;
+    caps->mixed_framebuffer_sizes = true;
+    caps->vs_layer_viewport = true;
+    caps->tes_layer_viewport = true;

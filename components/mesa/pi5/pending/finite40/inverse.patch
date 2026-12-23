@@ -1,0 +1,41 @@
+--- a/src/gallium/drivers/v3d/patches/binary32.hpp
++++ b/src/gallium/drivers/v3d/patches/binary32.hpp
+@@ -78,7 +78,7 @@
+         return result | sign;
+     }
+ 
+-    W root(W x) const {
++    W root(W x, bool magnitude_only=false) const {
+         const W zero=c(0), one=c(1), inf=c(0x7f800000), nan=c(0x7fc00000);
+         const W e=exponent(x);
+         // Q13 input on [1,4). A secant seed and three fixed-point
+@@ -102,8 +102,18 @@
+         // Increment if gap > q. Decrement if gap <= -q.
+         q=q+((q-gap)>>c(31))-((gap+q-one)>>c(31));
+         W result=((((e+c(127))>>one)-one)<<c(23))+q;
++        if (magnitude_only) return result;
+         result=choose(x==inf, inf, choose(inf<x, nan, result));
+         return choose(e==zero, x & c(0x80000000), result);
+     }
++    W rsqrt(W x) const {
++        // A positive normal x has a root between 2^-63 and 2^64.
++        // Its reciprocal is normal. Preserve the two original roundings
++        // while handling input classes once, after the bounded arithmetic.
++        const W zero=c(0), inf=c(0x7f800000), nan=c(0x7fc00000);
++        const W q=div(c(0x3f800000),root(x,true),true,true);
++        const W normal=choose(x==inf,zero,choose(inf<x,nan,q));
++        return choose(exponent(x)==zero,inf|(x & c(0x80000000)),normal);
++    }
+ };
+ } // namespace binary32
+--- a/src/gallium/drivers/v3d/patches/binary32_nir.hpp
++++ b/src/gallium/drivers/v3d/patches/binary32_nir.hpp
+@@ -112,7 +112,7 @@
+         }
+         case nir_op_frcp: out[i] = math.div(one, x).v; break;
+         case nir_op_fsqrt: out[i] = math.root(x).v; break;
+-        case nir_op_frsq: out[i] = math.div(one, math.root(x)).v; break;
++        case nir_op_frsq: out[i] = math.rsqrt(x).v; break;
+         default: return false;
+         }
+     }

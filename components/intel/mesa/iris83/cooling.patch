@@ -1,0 +1,16 @@
+--- a/watch1024.cpp
++++ b/watch1024.cpp
+@@ -19,5 +19,5 @@
+   int temp = 0, crit = 0, ac = -1, alarm = -1;
+   bool ok() const {
+-    return temp >= 1000 && temp < 90000 && crit >= 95000 && temp < crit - 5000 && ac == 1 && alarm == 0;
++    return temp >= 1000 && temp < 84000 && crit >= 95000 && temp < crit - 5000 && ac == 1 && alarm == 0;
+   }
+ };
+@@ -45,5 +45,5 @@
+     if (!Reading{62000, 100000, 1, 0}.ok())
+       return 1;
+-    for (auto bad : {Reading{90000, 100000, 1, 0}, Reading{55000, 100000, 0, 0},
++    for (auto bad : {Reading{84000, 100000, 1, 0}, Reading{55000, 100000, 0, 0},
+                      Reading{55000, 100000, 1, 1}, Reading{-1, 100000, 1, 0}, Reading{55000, -1, 1, 0},
+                      Reading{55000, 100000, -1, 0}, Reading{55000, 100000, 1, -1}})

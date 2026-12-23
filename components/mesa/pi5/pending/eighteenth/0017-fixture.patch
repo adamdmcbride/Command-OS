@@ -1,0 +1,50 @@
+diff --git a/src/gallium/drivers/v3d/patches/route.hpp b/src/gallium/drivers/v3d/patches/route.hpp
+index 35a9765..6ccb809 100644
+--- a/src/gallium/drivers/v3d/patches/route.hpp
++++ b/src/gallium/drivers/v3d/patches/route.hpp
+@@ -52,6 +52,14 @@ struct Route {
+         patch_bindings restored{};
+         lookup(c,&restored);
+         for(unsigned sh=0;sh<=MESA_SHADER_COMPUTE;++sh) {
++            auto &a=snapshot.tex[sh];
++            auto &b=restored.tex[sh];
++            if(a.nviews!=b.nviews||a.nsamplers!=b.nsamplers||
++               memcmp(a.views,b.views,sizeof(a.views))||
++               memcmp(a.samplers,b.samplers,sizeof(a.samplers))){
++                fprintf(stderr,"SAMPLER_MISMATCH stage=%u views=%u/%u samplers=%u/%u\n",
++                    sh,a.nviews,b.nviews,a.nsamplers,b.nsamplers);abort();
++            }
+             for(unsigned slot=0;slot<PATCH_CONSTANT_SLOTS;++slot){
+                 const auto &a=snapshot.cb[sh][slot];
+                 const auto &b=restored.cb[sh][slot];
+@@ -61,6 +69,13 @@ struct Route {
+                 }
+             }
+         }
++        fprintf(stderr,"RESTORED");
++        for(auto sh:{MESA_SHADER_VERTEX,MESA_SHADER_TESS_CTRL,MESA_SHADER_TESS_EVAL,
++                     MESA_SHADER_FRAGMENT,MESA_SHADER_COMPUTE}){
++            auto &tex=snapshot.tex[sh];
++            fprintf(stderr," %u/%u",tex.nviews,tex.nsamplers);
++        }
++        fprintf(stderr,"\n");
+         fprintf(stderr,"ROUTE status=%u width=%u index=%u start=%u count=%u bias=%d inst=%u batches=%llu grids=%llu indirect=%llu\n",
+             state.last,state.width,info->index_size,range->start,range->count,info->index_size?range->index_bias:0,
+             info->instance_count,(unsigned long long)state.batches,(unsigned long long)state.dispatched,(unsigned long long)state.indirect);
+diff --git a/src/gallium/drivers/v3d/register.cpp b/src/gallium/drivers/v3d/register.cpp
+index 4a53875..aacbb6a 100644
+--- a/src/gallium/drivers/v3d/register.cpp
++++ b/src/gallium/drivers/v3d/register.cpp
+@@ -42,6 +42,12 @@ extern "C" bool register_trial_stages(pipe_screen *dev,bool noop,pipe_shader_cap
+         caps.max_const_buffer0_size=lower.max_const_buffer0_size;
+         caps.max_const_buffers=MIN2(PATCH_CONSTANT_SLOTS,lower.max_const_buffers);
+         caps.indirect_const_addr=lower.indirect_const_addr;
++        const unsigned reserved=stage==MESA_SHADER_TESS_EVAL?mesh::internal_views:0;
++        if(lower.max_texture_samplers<PATCH_SAMPLERS+reserved||
++           lower.max_sampler_views<PATCH_SAMPLERS+reserved)return false;
++        caps.max_texture_samplers=PATCH_SAMPLERS;
++        caps.max_sampler_views=PATCH_SAMPLERS;
++        caps.max_tex_indirections=lower.max_tex_indirections;
+         caps.integers=lower.integers;
+         caps.supported_irs=1u<<PIPE_SHADER_IR_NIR;
+     }

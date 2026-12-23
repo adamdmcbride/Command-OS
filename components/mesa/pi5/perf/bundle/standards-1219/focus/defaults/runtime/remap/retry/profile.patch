@@ -1,0 +1,78 @@
+--- a/device.cpp
++++ b/device.cpp
+@@ -2,6 +2,7 @@
+ // Private native trial. Requires an independently verified and isolated parent.
+ 
+ #include <vulkan/vulkan.h>
++#include "profile.hpp"
+ #include <dlfcn.h>
+ #include <unistd.h>
+ #include <cerrno>
+@@ -111,7 +112,7 @@
+         vkGetBufferMemoryRequirements(t.dev,t.buffer[i],&r);
+         const auto &p=predicted.memoryRequirements;
+         MUST(r.size==p.size && r.alignment==p.alignment && r.memoryTypeBits==p.memoryTypeBits);
+-        MUST(r.size>=bytes+64 && r.size<=1048576 && r.alignment && !(r.alignment&(r.alignment-1)));
++        MUST(transfer_profile::requirements(i,r));
+         auto ai=info<VkMemoryAllocateInfo>(VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO);
+         ai.allocationSize=r.size;
+         auto imp=info<VkImportMemoryHostPointerInfoEXT>(VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT);
+@@ -124,7 +125,7 @@
+             std::memset(t.pages,0,ai.allocationSize);
+             auto hp=info<VkMemoryHostPointerPropertiesEXT>(VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT);
+             OK(ptr(t.dev,host_bit,t.pages,&hp));
+-            MUST(hp.memoryTypeBits==4 && (hp.memoryTypeBits&r.memoryTypeBits)==4);
++            MUST(transfer_profile::imported(page,page,hp.memoryTypeBits,ai.allocationSize));
+             imp.handleType=host_bit; imp.pHostPointer=t.pages;
+             ai.pNext=&imp;
+         } else MUST(r.memoryTypeBits&1);
+@@ -265,9 +266,10 @@
+     const auto &x=p.properties;
+     MUST(id.driverID==VK_DRIVER_ID_MESA_V3DV && x.vendorID==0x14e4 &&
+          x.deviceType==VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU && !strcmp(x.deviceName,"V3D 7.1.10.2") &&
+-         x.apiVersion>=VK_API_VERSION_1_3 && drm.hasRender && drm.renderMajor==226 && drm.renderMinor==128);
++         x.apiVersion==VK_MAKE_API_VERSION(0,1,4,370) && x.driverVersion==109457507 &&
++         drm.hasRender && drm.renderMajor==226 && drm.renderMinor==128);
+     const long page=sysconf(_SC_PAGESIZE);
+-    MUST(page>=4096 && page<=65536 && !(page&(page-1)) && host.minImportedHostPointerAlignment==VkDeviceSize(page));
++    MUST(page==4096 && host.minImportedHostPointerAlignment==4096);
+     MUST(external_ok(pd,false) && external_ok(pd,true));
+     VkPhysicalDeviceMemoryProperties m{};
+     vkGetPhysicalDeviceMemoryProperties(pd,&m);
+--- a/host_gate.cpp
++++ b/host_gate.cpp
+@@ -2,6 +2,7 @@
+ // Direct, externally pinned V3DV ICD. Only query properties. No import or submission.
+ #define VK_NO_PROTOTYPES
+ #include <vulkan/vulkan.h>
++#include "profile.hpp"
+ #include <cstdio>
+ #include <cstdlib>
+ #include <cstring>
+@@ -135,7 +136,7 @@
+     }
+     REQUIRE(e.externalMemoryFeatures==VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT);
+     REQUIRE(flags==(VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_CACHED_BIT));
+-    REQUIRE(page>0 && page<=1048576 && !(page&(page-1)) && alignment==VkDeviceSize(page));
++    REQUIRE(page==4096 && alignment==4096);
+ 
+     PROC(vkCreateDevice);
+     PROC(vkDestroyDevice);
+@@ -167,7 +168,7 @@
+     auto reply = info<VkMemoryRequirements2>(VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2);
+     buffer(ctx.device,&req,&reply);
+     const auto &r = reply.memoryRequirements;
+-    REQUIRE(r.size>=shape.size && r.size<=1048576 && r.alignment && !(r.alignment&(r.alignment-1)));
++    REQUIRE(transfer_profile::requirements(0,r));
+     const VkDeviceSize bytes = (r.size+alignment-1)&~(alignment-1);
+     REQUIRE(bytes>=r.size && bytes-r.size<alignment && !(bytes%alignment));
+     void *memory = nullptr;
+@@ -179,7 +180,7 @@
+     std::printf("HOST_MASK pointer=%x buffer=%x common=%x requested=65536 required=%llu rounded=%llu\n",
+         hp.memoryTypeBits,r.memoryTypeBits,hp.memoryTypeBits&r.memoryTypeBits,
+         (unsigned long long)r.size,(unsigned long long)bytes);
+-    REQUIRE(hp.memoryTypeBits==(1u<<2) && (r.memoryTypeBits&(1u<<2)));
++    REQUIRE(transfer_profile::imported(page,alignment,hp.memoryTypeBits,bytes));
+     REQUIRE(indirect_ok);
+     std::puts("HOST_GATE_PASS exposed=1 pointer_query=1 imported=0 submitted=0");
+ }

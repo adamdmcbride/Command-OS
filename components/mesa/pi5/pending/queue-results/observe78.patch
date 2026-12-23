@@ -1,0 +1,131 @@
+--- a/src/gallium/drivers/v3d/patches/dispatch.cpp
++++ b/src/gallium/drivers/v3d/patches/dispatch.cpp
+@@ -1,4 +1,5 @@
+ // SPDX-License-Identifier: MIT
++#include "inspect.hpp"
+ #include "route.hpp"
+ #include "indexed.hpp"
+ #include "fused_nir.hpp"
+@@ -432,6 +433,45 @@
+         if(sparse)before=sparse->start(saved,capture);
+         else cursor.start(ctx,saved);
+         st.forward(ctx,&info,0,&indirect,&range,1);
++        // Lab-only 78, prefix-device, one process. Never replace a draw,
++        // alter a shader, repair an output or touch unowned buffer ranges.
++        static thread_local unsigned ordinal=0;
++        if (ordinal<4 && ++ordinal==4) {
++            auto inspect=[&]() {
++                if (!g.restart || g.stored_ids() || g.id_slot || rows!=2 ||
++                    g.patches!=2 || g.instances!=1 || g.in!=15 || g.out!=17 ||
++                    g.patch_slots!=1 || g.vertex_stride()!=64 || g.stride()!=1136 ||
++                    g.input_stride()!=16 || input_count<3 || input_count>PATCH_BUFFERS ||
++                    !ctx->flush || !ctx->buffer_map || !ctx->buffer_unmap) return false;
++                const pipe_shader_buffer views[]={v[0],v[1],input[input_count-1]};
++                constexpr unsigned sizes[]={480,2272,12};
++                for (unsigned i=0;i<3;i++) {
++                    const auto &view=views[i];
++                    if(!view.buffer || view.buffer_offset || view.buffer_size!=sizes[i] ||
++                       view.buffer->width0<sizes[i]) return false;
++                    for (unsigned j=0;j<i;j++)
++                        if(views[j].buffer==view.buffer) return false;
++                }
++                ctx->flush(ctx,nullptr,0);
++                auto read=[&](unsigned role,unsigned off,origin78::Word *dst,unsigned size) {
++                    if (role>=3 || off>=sizes[role] || !size || size>sizes[role]-off)
++                        return false;
++                    pipe_transfer *tr=nullptr;
++                    auto *p=pipe_buffer_map_range(ctx,views[role].buffer,off,size,PIPE_MAP_READ,&tr);
++                    if(!p)return false;
++                    std::memcpy(dst,p,size);
++                    pipe_buffer_unmap(ctx,tr);
++                    return true;
++                };
++                origin78::Report report;
++                if(!origin78::sample(read,report))return false;
++                std::fprintf(stderr,"ORIGIN78 count=1 start=15 input=%x position=%x seed=%x relay=%x result=%x zero=%u first=%u\n",
++                    report.input,report.position,report.seed,report.relay,report.result,
++                    report.zero_mismatch,report.first);
++                return true;
++            };
++            if(!inspect())std::fprintf(stderr,"ORIGIN78 incomplete\n");
++        }
+         if(sparse){
+             const unsigned initial=*saved.targets[0].offset;
+             if(!sparse->finish(saved,capture,before,output))return false;
+--- /dev/null
++++ b/src/gallium/drivers/v3d/patches/inspect.hpp
+@@ -0,0 +1,74 @@
++// SPDX-License-Identifier: MIT
++// Offline proposal for the four-draw run only. Only categorical results leave
++// the comparison. No CPU writes, maps of padding words or raw buffer log.
++#pragma once
++#include <cstdint>
++#include <cstdio>
++#include <cstring>
++#include <array>
++namespace origin78 {
++using Word=std::uint32_t;
++using Input=std::array<Word,60>;
++using Payload=std::array<Word,17*16>;
++inline Word bits(unsigned n) {
++    float f=float(n);Word w;
++    static_assert(sizeof(f)==sizeof(w));
++    std::memcpy(&w,&f,sizeof(w));
++    return w;
++}
++inline unsigned vertex(unsigned lane){return 269-(lane+1)%15;}
++inline unsigned tag(unsigned id){return 17*id+29;}
++inline Input inputs() {
++    Input result{};
++    for(unsigned i=0;i<15;i++) {
++        result[4*i]=bits(269-i);
++        result[4*i+1]=bits(tag(269-i));
++        result[4*i+3]=bits(1);
++    }
++    return result;
++}
++inline Payload control() {
++    Payload out{};
++    for(unsigned i=0;i<17;i++){
++        Word *p=&out[16*i];
++        const unsigned a=(i+1)%17,b=(i+2)%17;
++        p[0]=bits(i);p[1]=bits(0);p[2]=bits(15);
++        p[3]=vertex(b)+(a<<10);p[4]=tag(vertex(b))+512+(i<<16);
++        p[5]=15;p[6]=(i<<16)+(a<<8)+b;
++        p[7]=vertex(i);p[8]=tag(vertex(i))+512;p[9]=15;p[10]=i;
++        p[11]=vertex(a)+(i<<10);p[12]=tag(vertex(a))+512;p[13]=15;p[14]=(i<<8)+a;
++    }
++    return out;
++}
++struct Report {
++    unsigned input=0,position=0,result=0,seed=0,relay=0;
++    unsigned zero_mismatch=0,first=~0u;
++    bool matches()const{return !(input|position|result|seed|relay);}
++};
++inline Report compare(const Input &a,const Payload &b) {
++    const auto x=inputs();const auto y=control();
++    Report r;
++    for(unsigned i=0;i<x.size();i++)
++        if(a[i]!=x[i])r.input|=1u<<(i/4);
++    for(unsigned i=0;i<y.size();i++) {
++        const unsigned index=i%16;
++        if(index==15||b[i]==y[i])continue;
++        unsigned &mask=index<3?r.position:index<7?r.result:index<11?r.seed:r.relay;
++        mask|=1u<<(i/16);
++        if(!b[i])r.zero_mismatch++;
++        if(r.first==~0u)r.first=48+4*i;
++    }
++    return r;
++}
++template<class Reader>
++inline bool sample(Reader read,Report &report){
++    Word count=0,start=0;
++    if(!read(2,0,&count,4)||count!=1||!read(2,4,&start,4)||start!=15)return false;
++    Input in{};Payload payload{};
++    if(!read(0,0,in.data(),sizeof(in)))return false;
++    for(unsigned i=0;i<17;i++)
++        if(!read(1,48+64*i,payload.data()+16*i,60))return false;
++    report=compare(in,payload);
++    return true;
++}
++}

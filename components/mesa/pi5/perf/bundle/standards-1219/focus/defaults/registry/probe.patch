@@ -1,0 +1,31 @@
+--- a/vk.cpp
++++ b/vk.cpp
+@@ -145,6 +145,28 @@
+     } while (false);
+ #include "features.inc"
+ #undef FIELD
++#ifdef COMMAND_EXTENDED_DISCOVERY
++#define BEGIN(ext, T, st)                                                                          \
++    if (names.count(#ext)) {                                                                       \
++        T available{};                                                                             \
++        available.sType = st;                                                                      \
++        VkPhysicalDeviceFeatures2 query{};                                                         \
++        query.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;                                \
++        query.pNext = &available;                                                                  \
++        vkGetPhysicalDeviceFeatures2(gpu, &query);                                                 \
++        const std::string prefix = "vulkan\tfield\t" #ext "." #T ".";
++#define READ(f)                                                                                    \
++    do {                                                                                           \
++        if (available.f != VK_TRUE && available.f != VK_FALSE)                                     \
++            return refuse(#f);                                                                     \
++        rows += prefix + #f + (available.f ? "\t1\n" : "\t0\n");                                   \
++    } while (false);
++#define END() }
++#include "extra.inc"
++#undef END
++#undef READ
++#undef BEGIN
++#endif
+     rows += "vulkan\tend\tvulkan\t" +
+             std::to_string(std::count(rows.begin(), rows.end(), (char)10)) + "\n";
+     if (std::fwrite(rows.data(), 1, rows.size(), stdout) != rows.size() || std::fflush(stdout) != 0)

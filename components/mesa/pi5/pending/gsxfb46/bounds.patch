@@ -1,0 +1,90 @@
+--- a/src/gallium/drivers/v3d/v3d_program.c
++++ b/src/gallium/drivers/v3d/v3d_program.c
+@@ -99,12 +99,12 @@
+  * components (not 16 vectors), we have to group the writes of multiple
+  * varyings together in a single data spec.
+  */
+-static void
++static bool
+ v3d_set_transform_feedback_outputs(struct v3d_uncompiled_shader *so,
+                                    const struct pipe_stream_output_info *stream_output)
+ {
+         if (!stream_output->num_outputs)
+-                return;
++                return true;
+ 
+         struct v3d_varying_slot slots[PIPE_MAX_SO_OUTPUTS * 4];
+         int slot_count = 0;
+@@ -136,10 +136,16 @@
+                         /* Set the coordinate shader up to output the
+                          * components of this varying.
+                          */
++                        gl_varying_slot slot =
++                                v3d_get_slot_for_driver_location(so->base.ir.nir,
++                                                                 output->register_index);
++                        /* An unresolved register must never become slot 63
++                         * through narrowing in the packed key.
++                         */
++                        if ((unsigned)slot > UINT8_MAX / 4 ||
++                            output->start_component + output->num_components > 4)
++                                return false;
+                         for (int j = 0; j < output->num_components; j++) {
+-                                gl_varying_slot slot =
+-                                        v3d_get_slot_for_driver_location(so->base.ir.nir, output->register_index);
+-
+                                 slots[slot_count] =
+                                         v3d_slot_from_slot_and_component(slot,
+                                                                          output->start_component + j);
+@@ -201,7 +207,10 @@
+         so->num_tf_outputs = slot_count;
+         so->tf_outputs = ralloc_array(so->base.ir.nir, struct v3d_varying_slot,
+                                       slot_count);
++        if (!so->tf_outputs)
++                return false;
+         memcpy(so->tf_outputs, slots, sizeof(*slots) * slot_count);
++        return true;
+ }
+ 
+ static unsigned
+@@ -529,7 +538,11 @@
+         if (output->num_outputs &&
+             so->base.ir.nir->info.stage == MESA_SHADER_GEOMETRY)
+                 so->base.stream_output = *output;
+-        v3d_set_transform_feedback_outputs(so, output);
++        if (!v3d_set_transform_feedback_outputs(so, output)) {
++                ralloc_free(so->base.ir.nir);
++                free(so);
++                return NULL;
++        }
+ 
+         return so;
+ }
+--- a/src/broadcom/compiler/v3d_nir_lower_io.c
++++ b/src/broadcom/compiler/v3d_nir_lower_io.c
+@@ -204,6 +204,15 @@
+         unsigned index = nir_src_is_const(intr->src[1]) ?
+                          nir_src_as_uint(intr->src[1]) : 0;
+         bool generic = location >= VARYING_SLOT_VAR0 && location <= VARYING_SLOT_VAR31;
++        /* A constant out-of-range store has no target. In particular,
++         * do not let a wrapped index select another live varying.
++         */
++        if (generic && index &&
++            (index > VARYING_SLOT_VAR31 - location ||
++             index >= nir_intrinsic_io_semantics(intr).num_slots)) {
++                nir_instr_remove(&intr->instr);
++                return;
++        }
+         bool upper_clip = location == VARYING_SLOT_CLIP_DIST0 && index == 1 &&
+                 (c->s->info.stage == MESA_SHADER_VERTEX ? c->vs_key->is_coord :
+                                                          c->gs_key->is_coord);
+--- a/src/broadcom/compiler/v3d_compiler.h
++++ b/src/broadcom/compiler/v3d_compiler.h
+@@ -343,7 +343,7 @@
+ static inline struct v3d_varying_slot
+ v3d_slot_from_slot_and_component(uint8_t slot, uint8_t component)
+ {
+-        assert(slot < 255 / 4);
++        assert(slot <= UINT8_MAX / 4);
+         return (struct v3d_varying_slot){ (slot << 2) + component };
+ }
+ 

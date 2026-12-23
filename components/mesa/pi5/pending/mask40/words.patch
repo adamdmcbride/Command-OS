@@ -1,0 +1,88 @@
+--- a/src/broadcom/vulkan/v3dv_cmd_buffer.c
++++ b/src/broadcom/vulkan/v3dv_cmd_buffer.c
+@@ -4345,13 +4345,79 @@
+    V3DV_FROM_HANDLE(v3dv_cmd_buffer, cmd_buffer, commandBuffer);
+ 
+    assert(cmd_buffer->state.push_constants_data != NULL);
+-   if (!memcmp((uint8_t *) cmd_buffer->state.push_constants_data + offset,
+-               pValues, size)) {
+-      return;
++   /* A meta clear saves only the high-water mark. Equal data beyond
++    * it is a real update, including the first all-zero write.
++    */
++   uint8_t *dst = (uint8_t *) cmd_buffer->state.push_constants_data + offset;
++   if (offset + size > cmd_buffer->state.push_constants_size) {
++      memcpy(dst, pValues, size);
++   } else {
++      /* Dispatch in words so the compiler can use a dense jump table.
++       * Use fixed byte copies since pValues may be unaligned.
++       */
++      switch (size % 4 ? 0 : size / 4) {
++#define V3DV_PUSH_WORDS(n)                                        \
++      case n:                                                     \
++         if (((n) <= 4 || !memcmp(dst, pValues, 4)) &&            \
++             !memcmp(dst, pValues, (n) * 4))                      \
++            return;                                               \
++         memcpy(dst, pValues, (n) * 4);                           \
++         break
++      V3DV_PUSH_WORDS(1);
++      V3DV_PUSH_WORDS(2);
++      V3DV_PUSH_WORDS(3);
++      V3DV_PUSH_WORDS(4);
++      V3DV_PUSH_WORDS(5);
++      V3DV_PUSH_WORDS(6);
++      V3DV_PUSH_WORDS(7);
++      V3DV_PUSH_WORDS(8);
++      V3DV_PUSH_WORDS(9);
++      V3DV_PUSH_WORDS(10);
++      V3DV_PUSH_WORDS(11);
++      V3DV_PUSH_WORDS(12);
++      V3DV_PUSH_WORDS(13);
++      V3DV_PUSH_WORDS(14);
++      V3DV_PUSH_WORDS(15);
++      V3DV_PUSH_WORDS(16);
++      V3DV_PUSH_WORDS(17);
++      V3DV_PUSH_WORDS(18);
++      V3DV_PUSH_WORDS(19);
++      V3DV_PUSH_WORDS(20);
++      V3DV_PUSH_WORDS(21);
++      V3DV_PUSH_WORDS(22);
++      V3DV_PUSH_WORDS(23);
++      V3DV_PUSH_WORDS(24);
++      V3DV_PUSH_WORDS(25);
++      V3DV_PUSH_WORDS(26);
++      V3DV_PUSH_WORDS(27);
++      V3DV_PUSH_WORDS(28);
++      V3DV_PUSH_WORDS(29);
++      V3DV_PUSH_WORDS(30);
++      V3DV_PUSH_WORDS(31);
++#undef V3DV_PUSH_WORDS
++      case 32: {
++         if (memcmp(dst, pValues, 8)) {
++            memcpy(dst, pValues, 128);
++            break;
++         }
++         uint64_t a[16], b[16];
++         memcpy(a, dst, sizeof(a));
++         memcpy(b, pValues, sizeof(b));
++         uint64_t diff = 0;
++         for (unsigned i = 0; i < ARRAY_SIZE(a); i++)
++            diff |= a[i] ^ b[i];
++         if (!diff)
++            return;
++         memcpy(dst, b, sizeof(b));
++         break;
++      }
++      default:
++         if (!memcmp(dst, pValues, size))
++            return;
++         memcpy(dst, pValues, size);
++         break;
++      }
+    }
+-
+-   memcpy((uint8_t *) cmd_buffer->state.push_constants_data + offset,
+-           pValues, size);
+    cmd_buffer->state.push_constants_size =
+       MAX2(offset + size, cmd_buffer->state.push_constants_size);
+ 

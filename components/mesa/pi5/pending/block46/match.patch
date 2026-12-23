@@ -1,0 +1,56 @@
+--- a/src/compiler/glsl/gl_nir_link_varyings.c
++++ b/src/compiler/glsl/gl_nir_link_varyings.c
+@@ -3260,7 +3260,7 @@
+ populate_consumer_input_sets(void *mem_ctx, nir_shader *nir,
+                              struct hash_table *consumer_inputs,
+                              struct hash_table *consumer_interface_inputs,
+-                             nir_variable *consumer_inputs_with_locations[VARYING_SLOT_TESS_MAX])
++                             nir_variable *consumer_inputs_with_locations[VARYING_SLOT_TESS_MAX][4])
+ {
+    memset(consumer_inputs_with_locations, 0,
+           sizeof(consumer_inputs_with_locations[0]) * VARYING_SLOT_TESS_MAX);
+@@ -3283,11 +3283,14 @@
+           * be link-erroring due to either type mismatch or location
+           * overlaps.  If the variables do match up, then they've got a
+           * matching data.location and you only looked at
+-          * consumer_inputs_with_locations[var->data.location], not any
++          * consumer_inputs_with_locations[location][component], not any
+           * following entries for the array/structure.
+           */
+-         consumer_inputs_with_locations[input_var->data.location] =
+-            input_var;
++         /* Separate declarations may share a location, including the base
++          * of an array. Match the component at that base on both sides.
++          */
++         consumer_inputs_with_locations[input_var->data.location]
++                                       [input_var->data.location_frac] = input_var;
+       } else if (input_var->interface_type != NULL) {
+          char *const iface_field_name =
+             ralloc_asprintf(mem_ctx, "%s.%s",
+@@ -3314,12 +3317,13 @@
+                    const nir_variable *output_var,
+                    struct hash_table *consumer_inputs,
+                    struct hash_table *consumer_interface_inputs,
+-                   nir_variable *consumer_inputs_with_locations[VARYING_SLOT_TESS_MAX])
++                   nir_variable *consumer_inputs_with_locations[VARYING_SLOT_TESS_MAX][4])
+ {
+    nir_variable *input_var;
+ 
+    if (output_var->data.explicit_location) {
+-      input_var = consumer_inputs_with_locations[output_var->data.location];
++      input_var = consumer_inputs_with_locations[output_var->data.location]
++                                                 [output_var->data.location_frac];
+    } else if (output_var->interface_type != NULL) {
+       char *const iface_field_name =
+          ralloc_asprintf(mem_ctx, "%s.%s",
+@@ -3526,9 +3530,7 @@
+    struct hash_table *consumer_interface_inputs =
+          _mesa_hash_table_create(mem_ctx, _mesa_hash_string,
+                                  _mesa_key_string_equal);
+-   nir_variable *consumer_inputs_with_locations[VARYING_SLOT_TESS_MAX] = {
+-      NULL,
+-   };
++   nir_variable *consumer_inputs_with_locations[VARYING_SLOT_TESS_MAX][4] = {{NULL}};
+ 
+    if (consumer)
+       populate_consumer_input_sets(mem_ctx, consumer->Program->nir,

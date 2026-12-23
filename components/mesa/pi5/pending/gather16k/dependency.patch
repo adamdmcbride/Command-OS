@@ -1,0 +1,14 @@
+--- a/src/gallium/drivers/v3d/v3d_resource.h
++++ b/src/gallium/drivers/v3d/v3d_resource.h
+@@ -64,11 +64,6 @@ struct v3d_resource {
+         /* Only layer zero is addressable. Keep the full byte pitch above. */
+         bool tmu_layer_zero_only;
+ 
+-        /**
+-         * Indicates if the CS has written the resource
+-         */
+-        bool compute_written;
+-
+         /**
+          * Indicates if the Graphics pipeline has written the resource
+          */

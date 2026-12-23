@@ -1,0 +1,75 @@
+--- a/src/intel/vulkan_hasvk/anv_hsw_resident.h
++++ b/src/intel/vulkan_hasvk/anv_hsw_resident.h
+@@ -3,7 +3,7 @@
+ #include <stddef.h>
+ #include <stdint.h>
+ #include <stdbool.h>
+-#define HSW_RPAGE 65536ull
++#define HSW_RPAGE 4096ull
+ #ifdef __cplusplus
+ extern "C" {
+ #endif
+--- a/src/intel/vulkan_hasvk/anv_device.c
++++ b/src/intel/vulkan_hasvk/anv_device.c
+@@ -4493,7 +4493,10 @@
+ 
+    /* Base alignment requirement of a cache line */
+    uint32_t alignment = 16;
+-   if (flags & VK_BUFFER_CREATE_SPARSE_RESIDENCY_BIT)
++   if ((flags & VK_BUFFER_CREATE_SPARSE_RESIDENCY_BIT) ||
++       ((flags & VK_BUFFER_CREATE_SPARSE_BINDING_BIT) &&
++        device->physical->info.has_llc && hsw_contiguous_binds(device->physical) &&
++        debug_get_bool_option("HASVK_HSW_REBIND", false)))
+       alignment = HSW_RPAGE;
+ 
+    if (usage & VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT)
+@@ -4586,8 +4589,12 @@
+ 
+    buffer->address = ANV_NULL_ADDRESS;
+    buffer->hsw_pages = NULL;
+-   if (pCreateInfo->flags & VK_BUFFER_CREATE_SPARSE_RESIDENCY_BIT) {
+-      if (!device->vk.enabled_features.sparseResidencyBuffer ||
++   const bool partial = pCreateInfo->flags & VK_BUFFER_CREATE_SPARSE_RESIDENCY_BIT;
++   if (partial || ((pCreateInfo->flags & VK_BUFFER_CREATE_SPARSE_BINDING_BIT) &&
++                   device->physical->info.has_llc && hsw_contiguous_binds(device->physical) &&
++                   debug_get_bool_option("HASVK_HSW_REBIND", false))) {
++      if ((partial && !device->vk.enabled_features.sparseResidencyBuffer) ||
++          !device->vk.enabled_features.sparseBinding ||
+           !device->command_arena ||
+           (pCreateInfo->flags & VK_BUFFER_CREATE_SPARSE_ALIASED_BIT)) {
+          vk_buffer_destroy(&device->vk, pAllocator, &buffer->vk);
+@@ -4595,14 +4602,14 @@
+       }
+       uint64_t span = align64(pCreateInfo->size, HSW_RPAGE);
+       pthread_mutex_lock(&device->mutex);
+-      uint64_t pos = util_vma_heap_alloc(&device->command_heap, span, HSW_RPAGE);
++      uint64_t pos = util_vma_heap_alloc(&device->command_heap, span, 65536);
+       VkResult status = pos ? VK_SUCCESS : VK_ERROR_OUT_OF_DEVICE_MEMORY;
+       if (pos && !device->command_host)
+          status = anv_device_map_bo(device, device->command_arena, 0,
+                                     device->command_arena->size, 0, &device->command_host);
+       if (status == VK_SUCCESS) {
+          buffer->hsw_pages = hsw_resident_new(&device->hsw_resident_list,
+-                                 span, pos - HSW_RPAGE, device->command_arena->size);
++                                 span, pos - 65536, device->command_arena->size);
+          if (!buffer->hsw_pages)
+             status = VK_ERROR_OUT_OF_HOST_MEMORY;
+       }
+@@ -4615,7 +4622,7 @@
+       }
+       buffer->hsw_view_size = span;
+       buffer->address = (struct anv_address) {
+-         .bo = device->command_arena, .offset = pos - HSW_RPAGE,
++         .bo = device->command_arena, .offset = pos - 65536,
+       };
+       buffer->vk.device_address = (1ull << 32) + buffer->address.offset;
+    }
+@@ -4639,7 +4646,7 @@
+    if (buffer->hsw_pages) {
+       pthread_mutex_lock(&device->mutex);
+       hsw_resident_remove(&device->hsw_resident_list, buffer->hsw_pages);
+-      util_vma_heap_free(&device->command_heap, buffer->address.offset + HSW_RPAGE,
++      util_vma_heap_free(&device->command_heap, buffer->address.offset + 65536,
+                          buffer->hsw_view_size);
+       pthread_mutex_unlock(&device->mutex);
+    }

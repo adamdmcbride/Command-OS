@@ -1,0 +1,114 @@
+--- a/src/gallium/drivers/v3d/patches/tess/control.hpp
++++ b/src/gallium/drivers/v3d/patches/tess/control.hpp
+@@ -16,6 +16,8 @@
+     uint32_t in, out, patches, instances;
+     uint32_t patch_slots=1, first_patch=0, first_instance=0;
+     static constexpr uint64_t generic = BITFIELD64_RANGE(VARYING_SLOT_VAR0,MAX_VARYING);
++    static constexpr uint64_t clip = BITFIELD64_BIT(VARYING_SLOT_CLIP_DIST0) |
++                                     BITFIELD64_BIT(VARYING_SLOT_CLIP_DIST1);
+     uint64_t mask = VARYING_BIT_POS | VARYING_BIT_VAR(0);
+     // Mesa Poly's poly_load_per_vertex_input uses the VS mask, separately
+     // from the TCS output mask. V3D uses offsets in a private SSBO.
+@@ -42,7 +44,7 @@
+     uint32_t stride() const { return poly_tcs_out_stride(patch_slots,out,mask)+8; }
+     bool fits(uint64_t src, uint64_t dst) const {
+         if (!(inputs&VARYING_BIT_POS) || (inputs&~(VARYING_BIT_POS|generic)))return false;
+-        if (!(mask&VARYING_BIT_POS) || (mask&~(VARYING_BIT_POS|generic)))return false;
++        if (!(mask&VARYING_BIT_POS) || (mask&~(VARYING_BIT_POS|generic|clip)))return false;
+         if (patch_slots<1 || patch_slots>MAX_VARYING || !in || in>32 || !out || out>32 || !patches || patches>65535 ||
+             !instances || instances>65535) return false;
+         uint64_t count = uint64_t(patches)*instances;
+@@ -127,6 +129,22 @@
+     }
+ }
+ 
++// gl_ClipDistance is a compact array. After nir_lower_io, an upper
++// component can be expressed either as CLIP_DIST1, or CLIP_DIST0 plus
++// one vec4. Resolve it exactly once, before counting occupied slots.
++static inline bool clip_slot(unsigned loc) {
++    return loc == VARYING_SLOT_CLIP_DIST0 || loc == VARYING_SLOT_CLIP_DIST1;
++}
++static inline bool valid_clip(nir_io_semantics sem, nir_src offset, const Grid &g) {
++    if (!clip_slot(sem.location) || !sem.num_slots ||
++        offset.ssa->bit_size != 32 || offset.ssa->num_components != 1 ||
++        !nir_src_is_const(offset)) return false;
++    const unsigned index = nir_src_as_uint(offset);
++    if (index >= sem.num_slots || index > VARYING_SLOT_CLIP_DIST1 - sem.location)
++        return false;
++    return (g.mask & BITFIELD64_BIT(sem.location + index)) != 0;
++}
++
+ // User patch variables occupy a separate namespace from per-vertex
+ // outputs. Mesa offsets are in vec4 slots even for a scalar access.
+ static bool slot_range(nir_io_semantics sem,nir_src offset,const Grid &g,bool vertex,bool input=false) {
+@@ -187,13 +205,16 @@
+     auto value=write?op->src[0].ssa:&op->def;
+     if(value->bit_size!=32||nir_intrinsic_component(op)+value->num_components>4)
+         return false;
+-    if(slot>=VARYING_SLOT_VAR0) {
++    if (clip_slot(slot)) {
++        if (!vertex || op->intrinsic == nir_intrinsic_load_per_vertex_input ||
++            !valid_clip(sem,offset,g)) return false;
++    } else if(slot>=VARYING_SLOT_VAR0) {
+         if(!slot_range(sem,offset,g,vertex,op->intrinsic==nir_intrinsic_load_per_vertex_input))
+             return false;
+     }else if(!nir_src_is_const(offset)||nir_src_as_uint(offset)!=0||sem.num_slots!=1)
+         return false;
+     if(vertex){
+-        if(slot!=VARYING_SLOT_POS&&slot<VARYING_SLOT_VAR0)return false;
++        if(slot!=VARYING_SLOT_POS && !clip_slot(slot) && slot<VARYING_SLOT_VAR0)return false;
+         auto id=op->src[write?1:0].ssa;
+         if(id->bit_size!=32||id->num_components!=1)return false;
+         // With one output vertex the linker can fold gl_InvocationID
+@@ -276,6 +297,8 @@
+             if(input)constant+=g.input_offset(nir_intrinsic_io_semantics(op).location);
+             else{
+                 auto slot=gl_varying_slot(nir_intrinsic_io_semantics(op).location);
++                if (clip_slot(slot))
++                    slot=gl_varying_slot(slot+nir_src_as_uint(op->src[unsigned(write)+1]));
+                 constant+=g.output_offset(slot);
+             }
+             offset=nir_iadd_imm(&b,offset,constant);
+--- a/src/gallium/drivers/v3d/patches/evaluation/evaluation.hpp
++++ b/src/gallium/drivers/v3d/patches/evaluation/evaluation.hpp
+@@ -74,7 +74,10 @@
+     const auto sem=nir_intrinsic_io_semantics(o);
+     auto slot=sem.location;
+     auto &offset=o->src[o->intrinsic==nir_intrinsic_load_input?0:1];
+-    if(slot>=VARYING_SLOT_VAR0){
++    if (control::clip_slot(slot)) {
++        if (o->intrinsic != nir_intrinsic_load_per_vertex_input ||
++            !control::valid_clip(sem,offset,g)) return false;
++    } else if(slot>=VARYING_SLOT_VAR0){
+         if(!control::slot_range(sem,offset,g,o->intrinsic==nir_intrinsic_load_per_vertex_input))
+             return false;
+     }else if(!nir_src_is_const(offset)||nir_src_as_uint(offset)||sem.num_slots!=1)
+@@ -85,7 +88,7 @@
+         return slot>=VARYING_SLOT_PATCH0||slot==VARYING_SLOT_TESS_LEVEL_OUTER||
+                (slot==VARYING_SLOT_TESS_LEVEL_INNER&&nir_intrinsic_component(o)+o->def.num_components<=2);
+     const auto idx=o->src[0];
+-    return (slot==VARYING_SLOT_POS||slot>=VARYING_SLOT_VAR0)&&
++    return (slot==VARYING_SLOT_POS||control::clip_slot(slot)||slot>=VARYING_SLOT_VAR0)&&
+            idx.ssa->bit_size==32&&idx.ssa->num_components==1&&
+            (!nir_src_is_const(idx)||nir_src_as_uint(idx)<g.out);
+ }
+@@ -187,6 +190,8 @@
+             const bool inner=op->intrinsic==nir_intrinsic_load_tess_level_inner;
+             auto location=outer?VARYING_SLOT_TESS_LEVEL_OUTER:inner?VARYING_SLOT_TESS_LEVEL_INNER:
+                           gl_varying_slot(nir_intrinsic_io_semantics(op).location);
++            if (control::clip_slot(location))
++                location=gl_varying_slot(location+nir_src_as_uint(op->src[1]));
+             auto off=g.output_offset(location);
+             assert(!(off%16) && !(g.stride()%16));
+             auto address=nir_iadd_imm(&b,nir_imul_imm(&b,patch,g.stride()),off);
+--- a/src/gallium/drivers/v3d/patches/dispatch.cpp
++++ b/src/gallium/drivers/v3d/patches/dispatch.cpp
+@@ -623,7 +623,7 @@
+             grid.commands=cmd!=nullptr;
+             grid.draw_base=first_id;
+             grid.inputs=source->info.outputs_written;
+-            grid.mask=VARYING_BIT_POS|(draw.control->info.outputs_written&control::Grid::generic);
++            grid.mask=VARYING_BIT_POS|(draw.control->info.outputs_written&(control::Grid::generic|control::Grid::clip));
+             if(pos>=count) return PATCH_CAPACITY;
+             auto status=batches[pos++].setup(ctx,draw,grid,b,used,source.get(),f,idx,scratch,scatter,ids);
+             if(status!=PATCH_OK) return status;

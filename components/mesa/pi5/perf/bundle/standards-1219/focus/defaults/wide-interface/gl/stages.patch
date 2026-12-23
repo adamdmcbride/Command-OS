@@ -1,0 +1,19 @@
+--- a/wide.cpp
++++ b/wide.cpp
+@@ -42,6 +42,7 @@
+     if(!ok){glGetProgramInfoLog(p,sizeof msg,nullptr,msg);fprintf(stderr,"LINK n=%d %s\n",n,msg);glDeleteProgram(p);return 0;}
+     return p;
+ }
++#include "stages.inc"
+ int main(int argc,char**argv){
+     if(argc!=2)return 1;
+     bool old=!strcmp(argv[1],"old"), ref=!strcmp(argv[1],"pixels");
+@@ -56,7 +57,7 @@
+     const char *renderer=(const char*)glGetString(GL_RENDERER);
+     if(!renderer||!strstr(renderer,ref?"llvmpipe":"V3D 7.1"))fail("identity");
+     printf("WIDTH %s %s\n",renderer,glGetString(GL_VERSION));
+-    int errors=0;
++    int errors=interfaces(old);
+     for(auto e:{GL_MAX_TESS_CONTROL_INPUT_COMPONENTS,GL_MAX_TESS_CONTROL_OUTPUT_COMPONENTS,
+                 GL_MAX_TESS_EVALUATION_INPUT_COMPONENTS,GL_MAX_TESS_EVALUATION_OUTPUT_COMPONENTS}) {
+         int x=0;glGetIntegerv(e,&x);printf("LIMIT %x %d\n",e,x);

@@ -1,0 +1,26 @@
+--- a/offline_userptr.c
++++ b/offline_userptr.c
+@@ -238,10 +238,9 @@
+ 
+-   if (!bo->map)
+-      bo->map = drm_shim_mmap(shim_fd, bo->size, PROT_READ | PROT_WRITE, MAP_SHARED, -1,
+-                              drm_shim_bo_get_mmap_offset(shim_fd, bo));
+-
+-   mmap_arg->addr_ptr = (uint64_t)(uintptr_t)(bo->map + mmap_arg->offset);
+-
++   extern void *iris_sim_map(int, uint64_t, uint64_t, uint64_t, uint64_t);
++   void *address = iris_sim_map(shim_device.mem_fd, bo->mem_addr, bo->size,
++                                mmap_arg->offset, mmap_arg->size);
+    drm_shim_bo_put(bo);
+-
++   if (address == MAP_FAILED)
++      return -1;
++   mmap_arg->addr_ptr = (uint64_t)(uintptr_t)address;
+    return 0;
+@@ -258,6 +257,2 @@
+       return -1;
+-
+-   if (!bo->map)
+-      bo->map = drm_shim_mmap(shim_fd, bo->size, PROT_READ | PROT_WRITE, MAP_SHARED, -1,
+-                              drm_shim_bo_get_mmap_offset(shim_fd, bo));
+ 

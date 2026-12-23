@@ -1,0 +1,59 @@
+--- a/src/broadcom/vulkan/v3dv_bo.c
++++ b/src/broadcom/vulkan/v3dv_bo.c
+@@ -535,6 +535,12 @@
+ 
+    struct timespec time;
+    struct v3dv_bo_cache *cache = &device->bo_cache;
++   /* During teardown the cache may still contain entries. Check the
++    * disabled state before subtracting cache_size from the byte limit.
++    */
++   if (!cache->max_cache_size)
++      return bo_free(device, bo);
++
+    uint32_t page_index = bo->size / 4096 - 1;
+ 
+    if (bo->is_private &&
+--- a/src/broadcom/vulkan/v3dv_device.c
++++ b/src/broadcom/vulkan/v3dv_device.c
+@@ -2362,6 +2362,8 @@
+    return VK_SUCCESS;
+ 
+ fail:
++   /* No further allocations can reuse BOs while unwinding device setup. */
++   device->bo_cache.max_cache_size = 0;
+    destroy_device_meta(device);
+    v3dv_pipeline_cache_finish(&device->default_pipeline_cache);
+    v3dv_event_free_resources(device);
+@@ -2369,9 +2371,7 @@
+    v3dv_bo_free(device, device->default_attribute_float, 0);
+    v3dv_bo_free(device, device->null_bo, 0);
+    ralloc_free(device->device_address_mem_ctx);
+-   /* The BO cache has to go last, since the frees above return their private
+-    * BOs to it.
+-    */
++   /* Drain any entries cached before setup failed. */
+    v3dv_bo_cache_destroy(device);
+ fail_queues_init:
+    for (uint32_t i = 0; i < device->queue_count; i++)
+@@ -2401,6 +2401,10 @@
+       queue_finish(&device->queues[i]);
+    vk_free2(&device->vk.alloc, pAllocator, device->queues);
+ 
++   /* The queues are finished. Releasing internal objects must not grow
++    * the BO cache through the application's allocation callbacks.
++    */
++   device->bo_cache.max_cache_size = 0;
+    v3dv_event_free_resources(device);
+    mtx_destroy(&device->events.lock);
+ 
+@@ -2421,9 +2425,7 @@
+ 
+    ralloc_free(device->device_address_mem_ctx);
+ 
+-   /* Bo cache should be removed the last, as any other object could be
+-    * freeing their private bos
+-    */
++   /* Drain entries retained before device teardown. */
+    v3dv_bo_cache_destroy(device);
+ 
+    device_close_render_node(device);

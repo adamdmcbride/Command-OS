@@ -1,0 +1,60 @@
+--- a/src/gallium/drivers/v3d/patches/binary32.hpp
++++ b/src/gallium/drivers/v3d/patches/binary32.hpp
+@@ -5,6 +5,10 @@
+ // Exact reference lowering. The same code emits scalar 32-bit NIR for V3D
+ // and executes with unsigned integers in the standalone oracle comparison.
+ namespace binary32 {
++// Interpret the sign bit without relying on signed shifts or overflow.
++inline uint32_t floor_shift(uint32_t x,unsigned n) {
++    return ((x ^ 0x80000000u) >> n) - (0x80000000u >> n);
++}
+ template<class Ops> struct Normal {
+     using W = typename Ops::Word;
+     Ops op;
+@@ -29,20 +33,17 @@
+         const W n=a<<less;
+         const W initial=((n>>c(9))*recip)>>c(16);
+         const W err=(n<<c(14))-initial*b;
+-        auto magnitude=[&](W v){return choose(v<c(0x80000000),v,zero-v);};
+-        auto signed_step=[&](W x,W error,W step){
+-            return choose(error<c(0x80000000), x+step, x-step);
+-        };
+-        // Keep the sign outside of the product. Only the low word of
+-        // a difference is needed when its magnitude fits signed 32 bits.
+-        const W refine=(((magnitude(err)>>c(12))*recip)+c(1<<17))>>c(18);
+-        W q=signed_step(initial<<c(9),err,refine);
++        // Floor the signed residual directly. The discarded fraction is
++        // strictly below one in magnitude even for a negative residual.
++        // The signed multiply plus bias stays within +/- 736 million.
++        const W delta=floor_shift(floor_shift(err,12)*recip+c(1<<17),18);
++        W q=(initial<<c(9))+delta;
+         const W residual=(n<<c(23))-q*b;
+-        const W twice=magnitude(residual)<<one;
+-        // A halfway quotient requires (2*q +/- 1)*b divisible by
+-        // 2^24, impossible for 0 < b < 2^24.
+-        const W step=choose(b<twice,one,zero);
+-        q=signed_step(q,residual,step);
++        // The estimate differs by < 1.5 units. Each high bit is the
++        // sign of a small difference. Halfway is impossible since b
++        // cannot absorb the 24 factors of two in twice the numerator.
++        const W half=b>>one;
++        q=q+((half-residual)>>c(31))-((half+residual)>>c(31));
+         // n*2^23/b reaches 2^24-1 only at the extreme a,b below.
+         // For a < b it is at most 2^24 - 2^24/b, strictly smaller.
+         const W rounds_to_normal=((a^c(0xffffff)) | (b^c(0x800000)))==zero;
+--- a/src/gallium/drivers/v3d/patches/binary32_nir.hpp
++++ b/src/gallium/drivers/v3d/patches/binary32_nir.hpp
+@@ -3,6 +3,13 @@
+ #include "binary32.hpp"
+ #include "fused_nir.hpp"
+ 
++namespace shader5 {
++// Found by argument-dependent lookup for shader words only.
++inline WordIR floor_shift(WordIR x,unsigned n) {
++    return {x.b,nir_ishr_imm(x.b,x.v,n)};
++}
++}
++
+ namespace binary32 {
+ struct Stats {
+     unsigned div, rcp, root, rsq;

@@ -1,0 +1,4 @@
+dEQP-VK.api.smoke.asm_triangle
+dEQP-VK.api.smoke.compute
+dEQP-VK.api.smoke.transfer
+dEQP-VK.api.smoke.triangle

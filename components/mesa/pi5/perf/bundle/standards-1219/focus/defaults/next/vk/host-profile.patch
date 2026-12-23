@@ -1,0 +1,25 @@
+--- a/device.cpp
++++ b/device.cpp
+@@ -4,2 +4,3 @@
+ #include <vulkan/vulkan.h>
++#include "profile.hpp"
+ #include <dlfcn.h>
+@@ -113,3 +114,3 @@
+         MUST(r.size==p.size && r.alignment==p.alignment && r.memoryTypeBits==p.memoryTypeBits);
+-        MUST(r.size>=bytes+64 && r.size<=1048576 && r.alignment && !(r.alignment&(r.alignment-1)));
++        MUST(transfer_profile::requirements(i,r));
+         auto ai=info<VkMemoryAllocateInfo>(VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO);
+@@ -126,3 +127,3 @@
+             OK(ptr(t.dev,host_bit,t.pages,&hp));
+-            MUST(hp.memoryTypeBits==4 && (hp.memoryTypeBits&r.memoryTypeBits)==4);
++            MUST(transfer_profile::imported(page,page,hp.memoryTypeBits,ai.allocationSize));
+             imp.handleType=host_bit; imp.pHostPointer=t.pages;
+@@ -267,5 +268,6 @@
+          x.deviceType==VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU && !strcmp(x.deviceName,"V3D 7.1.10.2") &&
+-         x.apiVersion>=VK_API_VERSION_1_3 && drm.hasRender && drm.renderMajor==226 && drm.renderMinor==128);
++         x.apiVersion==VK_MAKE_API_VERSION(0,1,4,370) && x.driverVersion==109457507 &&
++         drm.hasRender && drm.renderMajor==226 && drm.renderMinor==128);
+     const long page=sysconf(_SC_PAGESIZE);
+-    MUST(page>=4096 && page<=65536 && !(page&(page-1)) && host.minImportedHostPointerAlignment==VkDeviceSize(page));
++    MUST(page==4096 && host.minImportedHostPointerAlignment==4096);
+     MUST(external_ok(pd,false) && external_ok(pd,true));

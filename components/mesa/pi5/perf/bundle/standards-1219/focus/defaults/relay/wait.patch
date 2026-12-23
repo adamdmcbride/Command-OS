@@ -1,0 +1,30 @@
+--- a/src/gallium/drivers/v3d/v3d_fence.c
++++ b/src/gallium/drivers/v3d/v3d_fence.c
+@@ -212,15 +212,23 @@
+         MESA_TRACE_FUNC();
+ 
+         v3d_flush(pctx);
++        /* An external wait can still be pending when no GPU job followed
++         * it. Snapshot both dependencies without consuming the wait. */
++        uint32_t ready = v3d->out_sync;
++        if (!v3d_input_sync(v3d->fd, v3d->in_fence_fd, v3d->in_syncobj,
++                            &ready)) {
++                mesa_loge("Failed to merge pending wait into semaphore signal");
++                return;
++        }
+         if (value) {
+-                /* Timeline: the point becomes the last job's completion. */
++                /* Include any wait added after the last submission. */
+                 assert(fence->syncobj);
+                 if (drmSyncobjTransfer(v3d->fd, fence->syncobj, value,
+-                                       v3d->out_sync, 0, 0))
+-                        drmSyncobjTimelineSignal(v3d->fd, &fence->syncobj, &value, 1);
++                                       ready, 0, 0))
++                        mesa_loge("Failed to transfer the semaphore timeline point");
+                 return;
+         }
+-        if (drmSyncobjExportSyncFile(v3d->fd, v3d->out_sync, &fd) || fd < 0) {
++        if (drmSyncobjExportSyncFile(v3d->fd, ready, &fd) || fd < 0) {
+                 mesa_loge("Failed to export the context fence to signal");
+                 return;
+         }

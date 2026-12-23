@@ -1,0 +1,88 @@
+diff -urN base/exercise.cpp candidate/exercise.cpp
+--- base/exercise.cpp	2026-12-16 17:41:08
++++ candidate/exercise.cpp	2026-12-16 17:41:26
+@@ -98,10 +98,18 @@
+         close(to[1]);close(from[0]);
+         if(dup2(to[0],0)<0||dup2(from[1],1)<0||chdir(d.c_str()))_exit(88);
+         close(to[0]);close(from[1]);
+-        if(mode=="split"||mode=="orphan"||mode=="slow"||mode=="early"||mode=="queued"||mode=="flood"){
++        if(mode=="fragment"||mode=="occupied"||mode=="split"||mode=="orphan"||mode=="slow"||mode=="early"||mode=="queued"||mode=="flood"){
+             string record="RAM t="+std::to_string(now_ns())+" KiB=8388608 cma=39564/65536 failures=0 temp=45000 alarm=0 some=30 full=7 pswpout=22 oom=3 cgroup=0 bytes=0\nRAM_READY arm=square\n";
+             if(mode=="queued")record+="RAM_HOLD reason=cma\n";
++            if(mode=="fragment")record+="RAM_H";
++            if(mode=="occupied")record+="RAM t="+std::to_string(now_ns()+1)+" KiB=8388608 cma=39564/65536 failures=0 temp=45000 alarm=0 some=30 full=7 pswpout=22 oom=3 cgroup=197 bytes=1048576\n";
+             if(write(1,record.data(),record.size())!=ssize_t(record.size()))_exit(87);
++            if(mode=="fragment"){
++                poll(nullptr,0,85);
++                if(write(1,"OLD",3)!=3)_exit(86);
++                poll(nullptr,0,90);
++            }
++            if(mode=="occupied")poll(nullptr,0,140);
+             if(mode=="orphan"){close(1);poll(nullptr,0,440);}
+             if(mode=="split"){poll(nullptr,0,95);if(write(1,"RAM_H",5)!=5)_exit(85);poll(nullptr,0,20);if(write(1,"OLD",3)!=3)_exit(86);poll(nullptr,0,100);}
+             if(mode=="slow")poll(nullptr,0,430);
+@@ -131,6 +139,14 @@
+              <<" done="<<out.delivered<<" worker="<<out.worker<<" reader="<<out.reader
+              <<" bytes="<<out.bytes.size()<<std::endl;
+     require((mode=="ok"||mode=="long")==out.good() && a.stops<=1,"verdict");
++    if(mode=="fragment"||mode=="occupied") {
++#ifdef BEFORE
++        require(out.launched && a.stops==1 && out.worker==8,"control did not reproduce");
++#else
++        require(!out.launched && !a.stops && !out.delivered,"unsafe initiation");
++        require(out.reason==(mode=="fragment"?"observer_hold":"prior_unit"),"early cause");
++#endif
++    }
+     if(mode=="charge"||mode=="slow"||mode=="inode")require(a.stops==1&&out.worker==8,"stop");
+     if(mode=="admission"||mode=="blocking"||mode=="queued"||mode=="early"||mode=="cma")require(!out.launched,"early admission");
+     if(mode=="previous"||mode=="carrier"||mode=="page"||mode=="above"||mode=="stale"){
+@@ -147,11 +163,17 @@
+ }
+ int main(){
+     signal(SIGPIPE,SIG_IGN);
++    trial("square","fragment");
++    trial("square","occupied");
++#ifdef BEFORE
++    puts("CONTROL observed_early_launch=2 actual_gpu=0");
++    return 0;
++#endif
+     for(string arm:{"square","cube","target","chain"})trial(arm,"ok");
+     for(string mode:{"blocking","admission","early","queued","cma","short","charge","inode","slow","client","missing","retained","lease","flood","split","orphan"})trial("square",mode);
+ #ifdef LONG_TRIAL
+     trial("square","long");
+ #endif
+     for(string mode:{"stale","previous","carrier","page","above"})trial("square",mode);
+-    puts("FIXTURE_PASS simulated=1 actual_gpu=0 positives=4 refusals=21");
++    puts("FIXTURE_PASS simulated=1 actual_gpu=0 positives=4 refusals=23");
+ }
+diff -urN base/pump.hpp candidate/pump.hpp
+--- base/pump.hpp	2026-12-16 17:41:08
++++ candidate/pump.hpp	2026-12-16 17:41:26
+@@ -119,7 +119,12 @@
+         }
+         // Drain all queued observations first, including a refusal sent with READY.
+         if(!o.launched && o.reason.empty() && gate.ready()){
+-            validate([&]{require(gate.remaining(now_ns())>0,"stale");});
++            bool launchable=false;
++            validate([&]{
++                require(gate.remaining(now_ns())>0,"stale");
++                launchable=gate.launchable();
++            });
++            if(!launchable)continue;
+             if(!o.reason.empty())continue;
+             if(!a.valid() || !a.admitted() || !a.launch()){reject("admission");break;}
+             o.launched=true;
+diff -urN base/stream.hpp candidate/stream.hpp
+--- base/stream.hpp	2026-12-16 17:41:08
++++ candidate/stream.hpp	2026-12-16 17:41:26
+@@ -89,6 +89,10 @@
+         } catch(...) { failed=true; throw; }
+     }
+     bool ready() const { return !failed && armed && !completion && !finished; }
++    bool launchable() {
++        check(!w.ino && !w.gone, "prior_unit");
++        return ready() && part.empty();
++    }
+     // Independent identity from the parent. A row may arrive before association.
+     void associate(U ino,U t) {
+         remaining(t);

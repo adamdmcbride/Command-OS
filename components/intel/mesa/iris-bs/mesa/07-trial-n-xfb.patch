@@ -1,0 +1,60 @@
+--- a/src/gallium/drivers/crocus/meson.build
++++ b/src/gallium/drivers/crocus/meson.build
+@@ -15,6 +15,7 @@
+   'crocus_cl.cpp',
+   'crocus_nir_atomics.cpp',
+   'crocus_ms.cpp',
++  'crocus_xfb.cpp',
+   'crocus_cl.h',
+   'crocus_context.c',
+   'crocus_context.h',
+--- a/src/gallium/drivers/crocus/crocus_state.c
++++ b/src/gallium/drivers/crocus/crocus_state.c
+@@ -107,6 +107,7 @@
+ #include "crocus_batch.h"
+ #include "crocus_cl.h"
+ #include "crocus_context.h"
++#include "crocus_xfb.h"
+ #include "crocus_defines.h"
+ #include "crocus_pipe.h"
+ #include "crocus_resource.h"
+@@ -4361,6 +4362,8 @@
+    int decls[PIPE_MAX_VERTEX_STREAMS] = {0, 0, 0, 0};
+    int max_decls = 0;
+    STATIC_ASSERT(ARRAY_SIZE(so_decl[0]) >= PIPE_MAX_SO_OUTPUTS);
++   if (!crocus_xfb_fits(info))
++      return NULL;
+ 
+    memset(so_decl, 0, sizeof(so_decl));
+ 
+@@ -6797,7 +6800,7 @@
+       if ((dirty & CROCUS_DIRTY_SO_DECL_LIST) && ice->state.streamout) {
+          uint32_t *decl_list =
+             ice->state.streamout + GENX(3DSTATE_STREAMOUT_length);
+-         crocus_batch_emit(batch, decl_list, 4 * ((decl_list[0] & 0xff) + 2));
++         crocus_batch_emit(batch, decl_list, 4 * ((decl_list[0] & 0x1ff) + 2));
+       }
+ 
+       if (dirty & CROCUS_DIRTY_STREAMOUT) {
+--- a/src/gallium/drivers/crocus/crocus_screen.c
++++ b/src/gallium/drivers/crocus/crocus_screen.c
+@@ -48,6 +48,7 @@
+ #include "drm-uapi/i915_drm.h"
+ #include "crocus_cl.h"
+ #include "crocus_context.h"
++#include "crocus_xfb.h"
+ #include "crocus_defines.h"
+ #include "crocus_fence.h"
+ #include "crocus_perf.h"
+@@ -429,7 +430,10 @@
+    caps->max_texture_array_layers = devinfo->ver >= 7 ? 2048 : 512;
+    caps->max_stream_output_separate_components =
+       ELK_MAX_SOL_BINDINGS / CROCUS_MAX_SOL_BUFFERS;
+-   caps->max_stream_output_interleaved_components = ELK_MAX_SOL_BINDINGS;
++   /* Haswell uses hardware stream output rather than Gfx6 SOL bindings. */
++   caps->max_stream_output_interleaved_components =
++      devinfo->platform == INTEL_PLATFORM_HSW && crocus_hsw_wide_xfb() ?
++      128 : ELK_MAX_SOL_BINDINGS;
+    caps->glsl_feature_level_compatibility =
+    caps->glsl_feature_level = devinfo->verx10 >= 75 ? 460 :
+       (devinfo->ver >= 7 ? 420 : (devinfo->ver >= 6 ? 330 : 140));

@@ -1,0 +1,41 @@
+--- a/src/compiler/nir/nir_unlower_io_to_vars.c
++++ b/src/compiler/nir/nir_unlower_io_to_vars.c
+@@ -739,6 +739,38 @@
+                                    component_masks)) {
+       nir->info.io_lowered = false; /* Nothing to do. */
+       return progress;
++   }
++
++   if (nir->info.stage == MESA_SHADER_TESS_CTRL ||
++       nir->info.stage == MESA_SHADER_TESS_EVAL) {
++      const unsigned stage = nir->info.stage == MESA_SHADER_TESS_CTRL ? 1 : 2;
++      fprintf(stderr, "SP_STAGE %u %u\n", stage, (unsigned)keep_intrinsics);
++      nir_foreach_block(block, nir_shader_get_entrypoint(nir)) {
++         nir_foreach_instr(ins, block) {
++            if (ins->type != nir_instr_type_intrinsic)
++               continue;
++            nir_intrinsic_instr *op = nir_instr_as_intrinsic(ins);
++            struct io_desc d;
++            nir_variable *var;
++            if (!parse_intrinsic(nir, op, &d, &var) || !d.is_indirect ||
++                d.sem.location < VARYING_SLOT_VAR0 ||
++                d.sem.location > VARYING_SLOT_VAR31)
++               continue;
++            fprintf(stderr, "SP_ACCESS %u %u %u %u %u %u\n", stage,
++                    (unsigned)d.is_output, (unsigned)d.sem.location - VARYING_SLOT_VAR0,
++                    d.num_slots, d.component,
++                    (unsigned)(d.is_store ? nir_intrinsic_write_mask(op) : nir_def_components_read(&op->def)));
++         }
++      }
++      nir_foreach_variable_with_modes(v, nir, (nir_var_shader_in | nir_var_shader_out)) {
++         if (v->data.location < VARYING_SLOT_VAR0 || v->data.location > VARYING_SLOT_VAR31)
++            continue;
++         fprintf(stderr, "SP_VARIABLE %u %u %u %u %u\n", stage,
++                 (unsigned)(v->data.mode == nir_var_shader_out),
++                 (unsigned)v->data.location - VARYING_SLOT_VAR0,
++                 get_var_num_slots(nir->info.stage, v, false),
++                 (unsigned)glsl_without_array(v->type)->vector_elements);
++      }
+    }
+ 
+    /* Unlower IO using the created variables. */

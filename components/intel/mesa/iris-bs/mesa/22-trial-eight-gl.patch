@@ -1,0 +1,57 @@
+--- a/src/gallium/drivers/crocus/crocus_ms.cpp
++++ b/src/gallium/drivers/crocus/crocus_ms.cpp
+@@ -20,11 +20,23 @@
+ static bool signed_rt_enabled() {
+    static const bool enabled = debug_get_bool_option("CROCUS_HSW_MS_SIGNED_RT", false);
+    return enabled && crocus_ms_enabled();
++}
++extern "C" bool crocus_ms_eight()
++{
++   static const bool enabled = debug_get_bool_option("CROCUS_HSW_MS_EIGHT", false);
++   static const bool i32 = debug_get_bool_option("CROCUS_HSW_MS_I32", false);
++   return enabled && i32 && signed_rt_enabled();
++}
++
++static bool signed_sample_count(unsigned n)
++{
++   return n == 4 || (n == 8 && crocus_ms_eight());
+ }
++
+ extern "C" isl_format
+ crocus_ms_layout(const intel_device_info *dev, isl_format format, unsigned samples)
+ {
+-   if (samples != 4 || dev->verx10 != 75 || !crocus_ms_enabled())
++   if (!signed_sample_count(samples) || dev->verx10 != 75 || !crocus_ms_enabled())
+       return format;
+    static const bool i32 = debug_get_bool_option("CROCUS_HSW_MS_I32", false);
+    if (i32 && format == ISL_FORMAT_R32G32B32A32_SINT)
+@@ -44,7 +56,7 @@
+ extern "C" unsigned
+ crocus_ms_narrow(const intel_device_info *dev, pipe_format fmt, unsigned samples)
+ {
+-   if (dev->verx10 != 75 || samples != 4 || !signed_rt_enabled()) return 0;
++   if (dev->verx10 != 75 || !signed_sample_count(samples) || !signed_rt_enabled()) return 0;
+    switch (fmt) {
+    case PIPE_FORMAT_R8_SINT:
+    case PIPE_FORMAT_R8G8_SINT:
+--- a/src/gallium/drivers/crocus/crocus_ms.h
++++ b/src/gallium/drivers/crocus/crocus_ms.h
+@@ -18,6 +18,7 @@
+                                      union isl_color_value);
+ bool crocus_ms_outputs(struct nir_shader *, unsigned);
+ bool crocus_ms_enabled(void);
++bool crocus_ms_eight(void);
+ enum isl_format crocus_ms_layout(const struct intel_device_info *, enum isl_format, unsigned);
+ bool crocus_ms_lower(struct nir_shader *);
+ bool crocus_ms_view(struct isl_surf *, struct isl_view *);
+--- a/src/gallium/drivers/crocus/crocus_resource.c
++++ b/src/gallium/drivers/crocus/crocus_resource.c
+@@ -436,6 +436,8 @@
+ 
+    const bool has_mcs = devinfo->ver >= 7 && !res->mod_info &&
+       !(devinfo->verx10 == 75 && res->surf.samples == 4 && crocus_ms_enabled()) &&
++      !(devinfo->verx10 == 75 && res->surf.samples == 8 && crocus_ms_eight() &&
++        isl_format_has_int_channel(res->surf.format)) &&
+       isl_surf_get_mcs_surf(&screen->isl_dev, &res->surf, &res->aux.surf);
+ 
+    const bool has_hiz = devinfo->ver >= 6 && !res->mod_info &&

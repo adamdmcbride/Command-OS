@@ -1,0 +1,40 @@
+--- a/src/broadcom/vulkan/v3dv_cmd_buffer.c
++++ b/src/broadcom/vulkan/v3dv_cmd_buffer.c
+@@ -3107,6 +3107,19 @@
+    cmd_buffer_draw(cmd_buffer, &info);
+ }
+ 
++/* DrawIndex belongs to a single multi-draw. Restore zero for the next
++ * command and refresh both vertex uniform streams even if nothing else
++ * changes. The last subdraw has already recorded its uniforms.
++ */
++static inline void
++cmd_buffer_end_multi_draw(struct v3dv_cmd_buffer *cmd_buffer)
++{
++   if (cmd_buffer->state.draw_id) {
++      cmd_buffer->state.draw_id = 0;
++      cmd_buffer->state.dirty |= V3DV_CMD_DIRTY_DRAW_ID;
++   }
++}
++
+ VKAPI_ATTR void VKAPI_CALL
+ v3dv_CmdDrawMultiEXT(VkCommandBuffer commandBuffer,
+                      uint32_t drawCount,
+@@ -3134,6 +3147,8 @@
+ 
+       cmd_buffer_draw(cmd_buffer, &info);
+    }
++
++   cmd_buffer_end_multi_draw(cmd_buffer);
+ }
+ 
+ VKAPI_ATTR void VKAPI_CALL
+@@ -3211,6 +3226,8 @@
+              draw->firstIndex, vertexOffset, firstInstance);
+       }
+    }
++
++   cmd_buffer_end_multi_draw(cmd_buffer);
+ }
+ 
+ VKAPI_ATTR void VKAPI_CALL

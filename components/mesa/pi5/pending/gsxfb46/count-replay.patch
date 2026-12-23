@@ -1,0 +1,15 @@
+--- a/src/gallium/drivers/v3d/v3dx_draw.c
++++ b/src/gallium/drivers/v3d/v3dx_draw.c
+@@ -1187,6 +1187,12 @@
+ 
+         if (!indirect && (!draws[0].count || !info->instance_count))
+            return;
++
++        /* Transform feedback supplies the vertex count only. The CPU
++         * instance count remains authoritative, unlike a command buffer. */
++        if (indirect && !indirect->buffer &&
++            indirect->count_from_stream_output && !info->instance_count)
++                return;
+ 
+         struct v3d_context *v3d = v3d_context(pctx);
+ 

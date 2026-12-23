@@ -1,0 +1,16 @@
+--- a/src/compiler/nir/nir_unlower_io_to_vars.c
++++ b/src/compiler/nir/nir_unlower_io_to_vars.c
+@@ -438,6 +438,13 @@
+                                                var_end_location);
+                   unsigned new_num_slots = end_location - var->data.location;
+ 
++                  /* The older array may carry live components before the
++                   * new base. Preserve its width when merging ranges.
++                   */
++                  unsigned old_width = glsl_without_array(iter->type)->vector_elements;
++                  if (old_width > elem_type->vector_elements)
++                     elem_type = glsl_vector_type(elem_type->base_type, old_width);
++
+                   var->type = glsl_array_type(elem_type, new_num_slots, 0);
+ 
+                   if (var_is_per_vertex(nir->info.stage, var)) {

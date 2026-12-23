@@ -1,0 +1,26 @@
+--- a/src/broadcom/compiler/nir_to_vir.c
++++ b/src/broadcom/compiler/nir_to_vir.c
+@@ -3998,6 +3998,11 @@
+                 ntq_store_def(c, &instr->def, 0, vir_MOV(c, c->vid));
+                 break;
+ 
++        case nir_intrinsic_load_base_vertex:
++                ntq_store_def(c, &instr->def, 0,
++                              vir_uniform(c, QUNIFORM_GL_BASE_VERTEX, 0));
++                break;
++
+         case nir_intrinsic_load_draw_id:
+                 ntq_store_def(c, &instr->def, 0, vir_uniform(c, QUNIFORM_DRAW_ID, 0));
+                 break;
+--- a/src/broadcom/compiler/v3d_compiler.h
++++ b/src/broadcom/compiler/v3d_compiler.h
+@@ -315,6 +315,9 @@
+         QUNIFORM_BLEND_CONSTANT_G,
+         QUNIFORM_BLEND_CONSTANT_B,
+         QUNIFORM_BLEND_CONSTANT_A,
++
++        /* Signed GL base vertex, distinct from first vertex and draw ID. */
++        QUNIFORM_GL_BASE_VERTEX,
+ };
+ 
+ static inline uint32_t v3d_unit_data_create(uint32_t unit, uint32_t value)

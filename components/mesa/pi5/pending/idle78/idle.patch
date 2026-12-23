@@ -1,0 +1,144 @@
+--- a/src/opengl/eglswapchain.h
++++ b/src/opengl/eglswapchain.h
+@@ -64,6 +64,11 @@
+     std::shared_ptr<EglSwapchainSlot> acquire();
+     void release(std::shared_ptr<EglSwapchainSlot> slot, FileDescriptor &&releaseFence);
+ 
++    bool hasSurplusSlots() const
++    {
++        return m_slots.size() > 2;
++    }
++    void trimIdleSurplus();
+     void resetBufferAge();
+ 
+     static std::shared_ptr<EglSwapchain> create(GraphicsBufferAllocator *allocator, EglContext *context, const QSize &size, uint32_t format, const QList<uint64_t> &modifiers);
+--- a/src/opengl/eglswapchain.cpp
++++ b/src/opengl/eglswapchain.cpp
+@@ -16,6 +16,11 @@
+ 
+ #include <drm_fourcc.h>
+ #include <errno.h>
++#ifdef __linux__
++#include <linux/sync_file.h>
++#include <poll.h>
++#include <sys/ioctl.h>
++#endif
+ 
+ namespace KWin
+ {
+@@ -146,6 +151,53 @@
+     }
+ }
+ 
++void EglSwapchain::trimIdleSurplus()
++{
++#ifdef __linux__
++    if (m_slots.size() <= 2 || !m_context || EglContext::currentContext() != m_context
++        || eglGetCurrentContext() == EGL_NO_CONTEXT || eglGetCurrentContext() != m_context->handle()
++        || GLFramebuffer::currentFramebuffer() || !m_context->hasVersion(Version(3, 0))) {
++        return;
++    }
++    GLint draw = -1;
++    GLint read = -1;
++    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &draw);
++    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read);
++    if (draw != 0 || read != 0) {
++        return;
++    }
++    // Do not change the next acquire choice, even when the current scanout
++    // and the preferred reusable buffer are different slots.
++    bool keptReady = false;
++    for (qsizetype i = 0; i < m_slots.size() && m_slots.size() > 2;) {
++        const auto &slot = m_slots.at(i);
++        if (slot->isBusy()) {
++            ++i;
++            continue;
++        }
++        if (!keptReady || slot->age() <= 1 || slot.use_count() != 1
++            || slot->m_texture.use_count() != 1 || !slot->m_releaseFd.isValid()) {
++            keptReady = true;
++            ++i;
++            continue;
++        }
++        // KWin's general readiness check includes POLLNVAL. An invalid
++        // or failed fence is not a positive completion for retirement.
++        pollfd fence{slot->m_releaseFd.get(), POLLIN, 0};
++        if (poll(&fence, 1, 0) != 1 || fence.revents != POLLIN) {
++            ++i;
++            continue;
++        }
++        sync_file_info info{};
++        if (ioctl(fence.fd, SYNC_IOC_FILE_INFO, &info) != 0 || info.status != 1 || info.num_fences == 0) {
++            ++i;
++            continue;
++        }
++        m_slots.removeAt(i);
++    }
++#endif
++}
++
+ void EglSwapchain::resetBufferAge()
+ {
+     for (const auto &slot : std::as_const(m_slots)) {
+--- a/src/backends/drm/drm_egl_layer_surface.h
++++ b/src/backends/drm/drm_egl_layer_surface.h
+@@ -11,6 +11,7 @@
+ #include <QHash>
+ #include <QMap>
+ #include <QPointer>
++#include <QTimer>
+ #include <chrono>
+ #include <optional>
+ 
+@@ -78,6 +79,7 @@
+         std::shared_ptr<EglContext> context;
+         std::shared_ptr<EglSwapchain> gbmSwapchain;
+         std::shared_ptr<EglSwapchainSlot> currentSlot;
++        std::unique_ptr<QTimer> idleTrim;
+         DamageJournal damageJournal;
+         std::unique_ptr<QPainterSwapchain> importDumbSwapchain;
+         std::shared_ptr<EglContext> importContext;
+--- a/src/backends/drm/drm_egl_layer_surface.cpp
++++ b/src/backends/drm/drm_egl_layer_surface.cpp
+@@ -84,10 +84,16 @@
+                                                                             BackendOutput::ColorPowerTradeoff tradeoff, bool useShadowBuffer,
+                                                                             uint32_t requiredAlphaBits)
+ {
++    if (m_surface && m_surface->idleTrim) {
++        m_surface->idleTrim->stop();
++    }
+     if (!checkSurface(bufferSize, formats, tradeoff, requiredAlphaBits)) {
+         return std::nullopt;
+     }
+     m_oldSurface.reset();
++    if (m_surface && m_surface->idleTrim) {
++        m_surface->idleTrim->stop();
++    }
+ 
+     if (!m_eglBackend->openglContext()->makeCurrent()) {
+         return std::nullopt;
+@@ -270,6 +276,24 @@
+     const auto buffer = importBuffer(m_surface.get(), m_surface->currentSlot.get(), sourceFence.takeFileDescriptor(), frame, damagedDeviceRegion);
+     if (buffer) {
+         m_surface->currentFramebuffer = buffer;
++        static const bool trim = environmentVariableBoolValue("KWIN_PI5_TRIM_IDLE_SLOTS").value_or(false);
++        if (trim && m_gpu == m_eglBackend->gpu() && m_surface->gbmSwapchain->hasSurplusSlots()
++            && m_surface->gbmSwapchain->size() == QSize(1920, 1080)
++            && m_surface->importMode == MultiGpuImportMode::None && m_surface->bufferTarget == BufferTarget::Normal) {
++            if (!m_surface->idleTrim) {
++                auto timer = std::make_unique<QTimer>();
++                timer->setSingleShot(true);
++                timer->setTimerType(Qt::PreciseTimer);
++                connect(timer.get(), &QTimer::timeout, this, [this, weak = std::weak_ptr(m_surface->gbmSwapchain)] {
++                    const auto chain = weak.lock();
++                    if (chain && m_surface && !m_surface->needsRecreation && m_surface->gbmSwapchain == chain) {
++                        chain->trimIdleSurplus();
++                    }
++                });
++                m_surface->idleTrim = std::move(timer);
++            }
++            m_surface->idleTrim->start(3000);
++        }
+         return true;
+     } else {
+         return false;

@@ -1,0 +1,133 @@
+--- a/src/gallium/drivers/v3d/patches/binary32_nir.hpp
++++ b/src/gallium/drivers/v3d/patches/binary32_nir.hpp
+@@ -237,12 +237,117 @@
+ 
+ struct Stats {
+     unsigned div, rcp, root, rsq;
++    unsigned count;
++    const nir_def *quantized[32];
++};
++// Only skip the floating correction when its exact integer consumer
++// is known. Keep other uses of the source float intact.
++struct Component {
++    nir_def *v;
++    unsigned lane;
++    const nir_alu_instr *op() const {
++        if (!v || v->bit_size!=32 || lane>=v->num_components) return nullptr;
++        auto *ins=nir_def_instr(v);
++        return ins->type==nir_instr_type_alu ? nir_instr_as_alu(ins) : nullptr;
++    }
++    uint32_t bits() const {
++        if (!v || v->bit_size!=32 || lane>=v->num_components) return ~0u;
++        auto *ins=nir_def_instr(v);
++        return ins->type==nir_instr_type_load_const ?
++            nir_instr_as_load_const(ins)->value[lane].u32 : ~0u;
++    }
++    static Component read(const nir_alu_src &src,unsigned i,unsigned depth=5) {
++        Component x{src.src.ssa,src.swizzle[i]};
++        auto *a=x.op();
++        if (!a || !depth) return x;
++        if (a->op==nir_op_mov) return read(a->src[0],x.lane,depth-1);
++        if (a->op==nir_op_vec2 || a->op==nir_op_vec3 || a->op==nir_op_vec4)
++            return read(a->src[x.lane],0,depth-1);
++        return x;
++    }
+ };
++struct Rounded {
++    Component value;
++    uint32_t scale;
++};
++inline bool match_round(Component x,Rounded &out)
++{
++    auto *a=x.op();
++    if (!a || a->op!=nir_op_fadd) return false;
++    auto l=Component::read(a->src[0],x.lane);
++    auto r=Component::read(a->src[1],x.lane);
++    if (l.bits()==0x3f000000u) x=r;
++    else if (r.bits()==0x3f000000u) x=l;
++    else return false;
++    a=x.op();
++    if (!a || (a->op!=nir_op_fmul && a->op!=nir_op_fdiv)) return false;
++    auto op=a->op;
++    l=Component::read(a->src[0],x.lane);
++    r=Component::read(a->src[1],x.lane);
++    if (op==nir_op_fmul && r.bits()!=~0u) {x=l;out.scale=r.bits();}
++    else {x=r;out.scale=l.bits();}
++    // For K a power of two, 1 <= n <= K, K/n cannot be a half-integer.
++    // Its separation from the closest half is >=1/(2n). Even a 96-step
++    // reciprocal error plus add rounding is <1/(2n) for K <= 4096.
++    if ((out.scale&0x807fffffu) || out.scale<0x3f800000u || out.scale>0x45800000u)
++        return false;
++    const unsigned k=1u<<((out.scale>>23)-127);
++    a=x.op();
++    if (!a || a->op!=(op==nir_op_fmul ? nir_op_frsq : nir_op_fsqrt)) return false;
++    x=Component::read(a->src[0],x.lane);
++    a=x.op();if (!a || a->op!=nir_op_u2f32) return false;
++    x=Component::read(a->src[0],x.lane);
++    a=x.op();if (!a || a->op!=nir_op_imul) return false;
++    l=Component::read(a->src[0],x.lane);
++    r=Component::read(a->src[1],x.lane);
++    if (l.v!=r.v || l.lane!=r.lane || !l.v || l.v->bit_size!=32) return false;
++    const auto bounds=uint_bounds(a->src[0],x.lane);
++    if (!bounds.lo || bounds.hi>k) return false;
++    out.value=l;return true;
++}
++inline bool quantize(nir_builder *b,nir_alu_instr *alu,void *data)
++{
++    const auto stage=b->shader->info.stage;
++    if ((stage!=MESA_SHADER_VERTEX && stage!=MESA_SHADER_FRAGMENT) ||
++        alu->op!=nir_op_f2u32 || alu->src[0].src.ssa->bit_size!=32) return false;
++    auto &stats=*static_cast<Stats*>(data);
++    const unsigned n=alu->def.num_components;
++    if (stats.count+n>32) return false;
++    Rounded plans[NIR_MAX_VEC_COMPONENTS]{};
++    bool any=false;
++    for (unsigned i=0;i<n;++i) {
++        Rounded p{};
++        if (match_round(Component::read(alu->src[0],i),p)) {
++            plans[i]=p;any=true;
++        }
++    }
++    if (!any) return false;
++    nir_def *out[NIR_MAX_VEC_COMPONENTS];
++    b->cursor=nir_before_instr(&alu->instr);
++    for (unsigned i=0;i<n;++i) {
++        auto p=plans[i];
++        nir_def *v;
++        if (p.value.v) {
++            auto *x=nir_u2f32(b,nir_channel(b,p.value.v,p.value.lane));
++            auto *estimate=nir_frcp(b,x);
++            stats.quantized[stats.count++]=estimate;
++            v=nir_fadd_imm(b,nir_fmul(b,estimate,nir_imm_int(b,int32_t(p.scale))),0.5f);
++        } else v=nir_channel(b,alu->src[0].src.ssa,alu->src[0].swizzle[i]);
++        out[i]=nir_f2u32(b,v);
++    }
++    nir_def_rewrite_uses(&alu->def,nir_vec(b,out,n));
++    nir_instr_remove(&alu->instr);
++    return true;
++}
++
+ inline bool rewrite(nir_builder *b, nir_alu_instr *alu, void *data)
+ {
+     if (alu->def.bit_size != 32)
+         return false;
+     auto &count = *static_cast<Stats *>(data);
++    if (alu->op==nir_op_frcp)
++        for(unsigned j=0;j<count.count;++j)
++            if(count.quantized[j]==&alu->def)return false;
+     const unsigned n = alu->def.num_components;
+     switch (alu->op) {
+     case nir_op_fdiv: count.div += n; break;
+@@ -329,9 +434,11 @@
+     if (s->options->lower_fdiv || s->options->lower_fsqrt ||
+         !(s->options->float_mul_add32 & nir_float_muladd_support_has_ffma))
+         return;
++    Stats stats{};
++    if (nir_shader_alu_pass(s, quantize, nir_metadata_control_flow, &stats))
++        nir_validate_shader(s,"V3D bounded integer rounding");
+     if (nir_shader_alu_pass(s, pair_root, nir_metadata_control_flow, nullptr))
+         nir_validate_shader(s, "V3D reciprocal of rounded root");
+-    Stats stats{};
+     if (nir_shader_alu_pass(s, rewrite, nir_metadata_control_flow, &stats))
+         nir_validate_shader(s, "V3D binary32 quotient and square root");
+ }

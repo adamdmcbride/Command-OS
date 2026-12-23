@@ -1,0 +1,26 @@
+--- a/src/gallium/drivers/v3d/v3d_program.c
++++ b/src/gallium/drivers/v3d/v3d_program.c
+@@ -377,6 +377,11 @@
+                          type_size, (nir_lower_io_options)0);
+         }
+ 
++        if (s->info.stage == MESA_SHADER_FRAGMENT) {
++                fprintf(stderr, "GL_START\n");
++                nir_print_shader(s, stderr);
++                fprintf(stderr, "GL_END\n");
++        }
+         /* Lower FMA and resolve sampler arrays before specialization and hashing. */
+         if (!v3d_prepare_shader5(s, V3D_MAX_TEXTURE_SAMPLERS)) {
+                 ralloc_free(s);
+--- a/src/broadcom/compiler/vir.c
++++ b/src/broadcom/compiler/vir.c
+@@ -1979,6 +1979,9 @@
+                 v3d_nir_lower_gs_early(c);
+                 break;
+         case MESA_SHADER_FRAGMENT:
++                fprintf(stderr, "IR_START\n");
++                nir_print_shader(c->s, stderr);
++                fprintf(stderr, "IR_END\n");
+                 v3d_nir_lower_fs_early(c);
+                 break;
+         default:

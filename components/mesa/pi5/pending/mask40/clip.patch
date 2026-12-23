@@ -1,0 +1,54 @@
+--- a/src/gallium/drivers/v3d/v3d_program.c
++++ b/src/gallium/drivers/v3d/v3d_program.c
+@@ -1293,6 +1293,16 @@
+                 v3d->prog.alternate_fs = prev;
+                 if (v3d->dirty & V3D_DIRTY_FS_INPUTS)
+                         v3d_update_compiled_vs(v3d, prim_mode);
++                return;
++        }
++        /* An ordinary scissor change affects the clip window, not shader
++         * keys. Indexed view tables and GS transitions still need preparation.
++         * Match the inactive view path, including restoration of slot zero. */
++        if (other == V3D_DIRTY_SCISSOR && !changed &&
++            !v3d->views.active && !v3d->prog.bind_gs) {
++                v3d->viewport = v3d->views.viewport[0];
++                v3d->scissor = v3d->views.scissor[0];
++                v3d->prog.alternate_fs = NULL;
+                 return;
+         }
+         /* Drop the pair on every other graphics transition, including
+--- a/src/gallium/drivers/v3d/v3dx_emit.c
++++ b/src/gallium/drivers/v3d/v3dx_emit.c
+@@ -299,6 +299,14 @@
+                         }
+                 }
+         }
++
++#if V3D_VERSION == 71
++        /* The clip window, damage bounds and tile scissor tracking above
++         * are complete. Retain the unconditional 4.2 FIFO workaround. */
++        if (!(v3d->dirty & ~(V3D_DIRTY_SCISSOR | V3D_DIRTY_UNCOMPILED_COMPUTE |
++                             V3D_DIRTY_COMPTEX)))
++                return;
++#endif
+ 
+         if (v3d->dirty & (V3D_DIRTY_RASTERIZER |
+                           V3D_DIRTY_ZSA |
+--- a/src/gallium/drivers/v3d/v3dx_state.c
++++ b/src/gallium/drivers/v3d/v3dx_state.c
+@@ -293,8 +293,14 @@
+ {
+         struct v3d_context *v3d = v3d_context(pctx);
+ 
+-        if (!v3d_scissors(&v3d->views, start_slot, num_scissors, scissor))
++        /* The common GL update is one slot. Snapshot before writing so
++         * an aliased source works just like the general memmove path. */
++        if (start_slot == 0 && num_scissors == 1 && scissor) {
++                const struct pipe_scissor_state first = scissor[0];
++                v3d->views.scissor[0] = first;
++        } else if (!v3d_scissors(&v3d->views, start_slot, num_scissors, scissor)) {
+                 return;
++        }
+         v3d->scissor = v3d->views.scissor[0];
+         v3d->dirty |= V3D_DIRTY_SCISSOR;
+ }

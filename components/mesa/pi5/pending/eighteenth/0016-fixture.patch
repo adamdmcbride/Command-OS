@@ -1,0 +1,23 @@
+diff --git a/src/gallium/drivers/v3d/register.cpp b/src/gallium/drivers/v3d/register.cpp
+index 039af2c..4a53875 100644
+--- a/src/gallium/drivers/v3d/register.cpp
++++ b/src/gallium/drivers/v3d/register.cpp
+@@ -37,15 +37,15 @@ extern "C" bool register_trial_stages(pipe_screen *dev,bool noop,pipe_shader_cap
+         caps.max_alu_instructions=lower.max_alu_instructions;
+         caps.max_control_flow_depth=lower.max_control_flow_depth;
+         caps.max_temps=lower.max_temps;
+-        caps.max_inputs=stage==MESA_SHADER_TESS_CTRL?1:2;
+-        caps.max_outputs=stage==MESA_SHADER_TESS_CTRL?2:1;
++        caps.max_inputs=stage==MESA_SHADER_TESS_CTRL?1:32;
++        caps.max_outputs=stage==MESA_SHADER_TESS_CTRL?32:1;
+         caps.max_const_buffer0_size=lower.max_const_buffer0_size;
+         caps.max_const_buffers=MIN2(PATCH_CONSTANT_SLOTS,lower.max_const_buffers);
+         caps.indirect_const_addr=lower.indirect_const_addr;
+         caps.integers=lower.integers;
+         caps.supported_irs=1u<<PIPE_SHADER_IR_NIR;
+     }
+-    base->max_shader_patch_varyings=2;
++    base->max_shader_patch_varyings=30;
+     base->supported_prim_modes|=BITFIELD_BIT(MESA_PRIM_PATCHES);
+     base->supported_prim_modes_with_restart&=~BITFIELD_BIT(MESA_PRIM_PATCHES);
+     fprintf(stderr,"PRIVATE_STAGE_REGISTRATION %s\n",name);

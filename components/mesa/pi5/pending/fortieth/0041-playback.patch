@@ -1,0 +1,25 @@
+--- a/src/gallium/drivers/softpipe/sp_state_so.c
++++ b/src/gallium/drivers/softpipe/sp_state_so.c
+@@ -69,6 +69,22 @@
+    struct softpipe_context *softpipe = softpipe_context(pipe);
+    unsigned i;
+ 
++   /* draw_pt.c derives the playback count from bytes. Translate the
++    * driver's measured record count when stopping packed capture. */
++   if (!num_targets && softpipe->num_so_targets && (softpipe->gs || softpipe->vs)) {
++      const struct pipe_stream_output_info *out = softpipe->gs ?
++         &softpipe->gs->linked_capture : &softpipe->vs->linked_capture;
++      if (out->num_outputs) {
++         for (i = 0; i < softpipe->num_so_targets; ++i) {
++            struct draw_so_target *t = softpipe->so_targets[i];
++            if (t && out->stride[i]) {
++               uint64_t bytes = 4ull * t->trial_recorded * out->stride[i];
++               if (bytes > t->target.buffer_size || bytes > INT_MAX) abort();
++               t->internal_offset = bytes;
++            }
++         }
++      }
++   }
+    for (i = 0; i < num_targets; i++) {
+       pipe_so_target_reference((struct pipe_stream_output_target **)&softpipe->so_targets[i], targets[i]);
+ 

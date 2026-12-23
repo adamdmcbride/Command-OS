@@ -1,0 +1,39 @@
+diff --git a/src/gallium/drivers/v3d/patch_caps.cpp b/src/gallium/drivers/v3d/patch_caps.cpp
+index cda19fe..4641d08 100644
+--- a/src/gallium/drivers/v3d/patch_caps.cpp
++++ b/src/gallium/drivers/v3d/patch_caps.cpp
+@@ -26,7 +26,7 @@ static bool shader5_ready(const pipe_screen *dev, const pipe_caps &c,
+             !(a.supported_irs & (1u << PIPE_SHADER_IR_NIR)) ||
+             a.max_const_buffers < 13 || a.max_texture_samplers < 16 ||
+             a.max_sampler_views < 16 || !n->lower_interpolate_at ||
+-            !(n->float_mul_add32 & nir_float_muladd_support_keep_weak_ffma) ||
++            !(n->float_mul_add32 & nir_float_muladd_support_has_ffma) ||
+             !n->lower_mul_high || !n->lower_bitfield_insert ||
+             !n->lower_bitfield_extract || !n->lower_bitfield_reverse ||
+             !n->lower_bit_count || !n->lower_find_lsb || !n->lower_ufind_msb ||
+diff --git a/src/gallium/drivers/v3d/patches/fused_nir.hpp b/src/gallium/drivers/v3d/patches/fused_nir.hpp
+index 50affa8..b8e92e3 100644
+--- a/src/gallium/drivers/v3d/patches/fused_nir.hpp
++++ b/src/gallium/drivers/v3d/patches/fused_nir.hpp
+@@ -51,7 +51,7 @@ inline bool expand(nir_builder *b, nir_alu_instr *alu, void *)
+     return true;
+ }
+ inline void lower_fma(nir_shader *s) {
+-    if ((s->options->float_mul_add32 & nir_float_muladd_support_keep_weak_ffma) &&
++    if ((s->options->float_mul_add32 & nir_float_muladd_support_has_ffma) &&
+         nir_shader_alu_pass(s, expand, nir_metadata_control_flow, nullptr))
+         nir_validate_shader(s, "V3D shader5 single-round FP32 multiply-add");
+ }
+diff --git a/src/gallium/drivers/v3d/screen_opts.c b/src/gallium/drivers/v3d/screen_opts.c
+index e79e096..d432ff3 100644
+--- a/src/gallium/drivers/v3d/screen_opts.c
++++ b/src/gallium/drivers/v3d/screen_opts.c
+@@ -15,7 +15,7 @@ const nir_shader_compiler_options v3d_default_options = {
+  * only after checking the revision and capabilities of the actual screen.
+  */
+ const nir_shader_compiler_options v3d_soft64_options = {
+-    .float_mul_add32 = nir_float_muladd_support_keep_weak_ffma,
++    .float_mul_add32 = nir_float_muladd_support_has_ffma,
+ #include "screen_opts.inc"
+     .lower_doubles_options =
+         nir_lower_fp64_full_software | nir_lower_ddiv | nir_lower_dsub |

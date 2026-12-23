@@ -1,0 +1,37 @@
+--- a/reader.cpp
++++ b/reader.cpp
+@@ -54,0 +55,3 @@
++    U frame_waits=0, transfer_waits=0, frame_peak=0, transfer_peak=0;
++    U p99=0, worst=0;
++    double fps=0;
+@@ -56 +59 @@
+-static Result read_trace(std::istream &in, U depth) {
++static Result read_trace(std::istream &in, U depth, U images) {
+@@ -65 +68 @@
+-            check(!swap && line=="GRAPH_SWAP mode=0 images=4 width=640 height=360", "swap");
++            check(!swap && line=="GRAPH_SWAP mode=0 images="+std::to_string(images)+" width=640 height=360", "swap");
+@@ -88,0 +92 @@
++            total.fps=value; total.p99=p99; total.worst=worst;
+@@ -110,0 +115,5 @@
++                if (running && !first) {
++                    total.frame_waits+=b[1]; total.transfer_waits+=c[1];
++                    total.frame_peak=std::max(total.frame_peak,b[3]);
++                    total.transfer_peak=std::max(total.transfer_peak,c[3]);
++                }
+@@ -135 +144 @@
+-        check(argc==3,"usage: reader legacy|2|3 command.log");
++        check(argc==3,"usage: matrix legacy|2x4|2x5|2x6|3x4|3x5|3x6 command.log");
+@@ -137 +146,2 @@
+-        check(mode=="legacy" || mode=="2" || mode=="3","mode");
++        check(mode=="legacy" || mode=="2x4" || mode=="2x5" || mode=="2x6" ||
++              mode=="3x4" || mode=="3x5" || mode=="3x6","mode");
+@@ -139 +149,2 @@
+-        auto t=read_trace(file,mode=="legacy"?0:Fields::number(mode));
++        auto t=read_trace(file,mode=="legacy"?0:Fields::number(mode.substr(0,1)),
++                          mode=="legacy"?4:Fields::number(mode.substr(2)));
+@@ -148 +159,4 @@
+-                     <<" status_us="<<t.status/p<<" reset_us="<<t.reset/p;
++                     <<" status_us="<<t.status/p<<" reset_us="<<t.reset/p
++                     <<" frame_waits="<<t.frame_waits<<" transfer_waits="<<t.transfer_waits
++                     <<" frame_peak_us="<<t.frame_peak<<" transfer_peak_us="<<t.transfer_peak;
++        std::cout<<" marked_fps="<<t.fps<<" p99us="<<t.p99<<" worstus="<<t.worst;

@@ -1,0 +1,35 @@
+--- a/src/gallium/drivers/v3d/v3dx_emit.c
++++ b/src/gallium/drivers/v3d/v3dx_emit.c
+@@ -588,13 +588,25 @@
+                 const uint32_t max_rts =
+                         v3d->screen->devinfo.max_render_targets;
+                 cl_emit(&job->bcl, COLOR_WRITE_MASKS, mask) {
+-                        for (int i = 0; i < max_rts; i++) {
+-                                int rt = blend->independent_blend_enable ? i : 0;
+-                                int rt_mask = blend->rt[rt].colormask;
+-
+-                                mask.mask |= translate_colormask(v3d, rt_mask,
+-                                                                 i) << (4 * i);
+-                        }
++                        /* The same four channels apply to all targets unless
++                         * blend state or R/B order differs between them.
++                         */
++                        if (!blend->independent_blend_enable &&
++                            !v3d->swap_color_rb &&
++                            (max_rts == 4 || max_rts == 8)) {
++                                const uint32_t lanes = max_rts == 8 ?
++                                        0x11111111u : 0x1111u;
++                                mask.mask |= (~blend->rt[0].colormask & 0xfu) *
++                                             lanes;
++                        } else {
++                                for (int i = 0; i < max_rts; i++) {
++                                        int rt = blend->independent_blend_enable ? i : 0;
++                                        int rt_mask = blend->rt[rt].colormask;
++
++                                        mask.mask |= translate_colormask(v3d, rt_mask,
++                                                                         i) << (4 * i);
++                                }
++                        }
+                 }
+         }
+ 

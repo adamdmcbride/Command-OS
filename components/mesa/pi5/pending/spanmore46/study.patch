@@ -1,0 +1,13 @@
+--- a/src/broadcom/compiler/vir.c
++++ b/src/broadcom/compiler/vir.c
+@@ -1041,6 +1041,10 @@
+         prog_data->threads = c->threads;
+         prog_data->single_seg = !c->last_thrsw;
+         prog_data->spill_size = c->spill_size;
++        if (c->s->info.stage == MESA_SHADER_FRAGMENT)
++                fprintf(stderr, "TABLE_FS words=%u scratch=%u spills=%u fills=%u\n",
++                        (unsigned)c->qpu_inst_count, (unsigned)c->spill_size,
++                        (unsigned)c->spills, (unsigned)c->fills);
+         prog_data->tmu_spills = c->spills;
+         prog_data->tmu_fills = c->fills;
+         prog_data->tmu_count = c->tmu.total_count;

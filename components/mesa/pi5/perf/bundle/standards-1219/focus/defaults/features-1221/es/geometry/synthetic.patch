@@ -1,0 +1,24 @@
+--- a/src/gallium/drivers/v3d/v3d_job.c
++++ b/src/gallium/drivers/v3d/v3d_job.c
+@@ -580,6 +580,21 @@
+                 if (job->tf_enabled && job->tf_draw_calls_queued) {
+                         *written = map[V3D_PRIM_COUNTS_TF_WRITTEN];
+                         *overflow = map[V3D_PRIM_COUNTS_TF_OVERFLOW];
++                        /* Disposable DRM shim only. Exercise feedback retirement
++                         * using the independent direct-draw cursor delta for
++                         * this single-buffer point stream, never GPU results. */
++                        const struct v3d_feedback_destination *dst =
++                                &job->capture.targets[0];
++                        if (job->capture.count != 1 || job->capture.width != 1 ||
++                            job->capture.gpu_cursor || *written || *overflow ||
++                            !dst->recorded || !dst->cursor ||
++                            *dst->cursor < *dst->recorded ||
++                            *dst->cursor > dst->capacity) {
++                                fprintf(stderr, "SYNTHETIC_REFUSED\n");
++                                return false;
++                        }
++                        *written = *dst->cursor - *dst->recorded;
++                        fprintf(stderr, "SYNTHETIC vertices=%u\n", *written);
+                 }
+                 return true;
+         }

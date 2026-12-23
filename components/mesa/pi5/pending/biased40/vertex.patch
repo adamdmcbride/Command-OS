@@ -1,0 +1,65 @@
+--- a/src/gallium/drivers/v3d/patches/binary32.hpp
++++ b/src/gallium/drivers/v3d/patches/binary32.hpp
+@@ -13,6 +13,9 @@
+ template<class Ops> struct Normal {
+     using W = typename Ops::Word;
+     Ops op;
++    // Select this schedule only in the vertex stage. Fragment lighting
++    // retained a shorter program with the original exponent sequence.
++    bool vertex=false;
+     W c(uint32_t n) const { return op.constant(n); }
+     W mantissa(W x) const { return (x & c(0x7fffff)) | c(0x800000); }
+     W exponent(W x) const { return (x >> c(23)) & c(255); }
+@@ -105,7 +108,10 @@
+         const W e=exponent(x);
+         // Q13 input on [1,4). A quadratic seed and two fixed-point
+         // Newton steps estimate reciprocal sqrt at 14 fractional bits.
+-        const W a=mantissa(x) << ((e+one)&one);
++        // 125 is odd. Its parity gives the same shift, and the biased
++        // half absorbs the implicit mantissa bit in both pack paths.
++        const W biased=vertex ? e+c(125) : e+one;
++        const W a=mantissa(x) << (biased&one);
+         const W y=a>>c(10);
+         const W d=c(31480)-y;
+         W r=c(8400)+((d*d)>>c(16));
+@@ -124,7 +130,9 @@
+         W q=(h<<c(8))+step;
+         const W gap=(a<<c(23))-q*q;
+         q=q+((q-gap)>>c(31));
+-        W result=((((e+c(127))>>one)-one)<<c(23))+q;
++        const W power=vertex ? (biased>>one)<<c(23)
++                             : (((e+c(127))>>one)-one)<<c(23);
++        W result=power+q;
+         if (reciprocal) {
+             // q is the rounded root significand. Reuse the Q14 estimate
+             // to compute round(2^47/q), preserving the second rounding.
+@@ -136,7 +144,8 @@
+             // nearest quotient or one below. No exact half is possible.
+             const W residual=zero-g*q;
+             g=g+(((q>>one)-residual)>>c(31));
+-            const W packed=((c(252)-((e+c(127))>>one))<<c(23))+g;
++            const W packed=vertex ? (c(251u<<23)-power)+g
++                                  : ((c(252)-((e+c(127))>>one))<<c(23))+g;
+             const W normal=choose(x==inf,zero,choose(inf<x,nan,packed));
+             return choose(e==zero,inf|(x & c(0x80000000)),normal);
+         }
+--- a/src/gallium/drivers/v3d/patches/binary32_nir.hpp
++++ b/src/gallium/drivers/v3d/patches/binary32_nir.hpp
+@@ -80,7 +80,7 @@
+             if (k[num.swizzle[i]].u32 != 0x3f800000u) return false;
+     }
+     b->cursor = nir_before_instr(&alu->instr);
+-    const Normal<shader5::Emit> math{{b}};
++    const Normal<shader5::Emit> math{{b}, b->shader->info.stage==MESA_SHADER_VERTEX};
+     nir_def *out[NIR_MAX_VEC_COMPONENTS];
+     const auto &arg = root->src[0];
+     for (unsigned i=0; i<n; ++i) {
+@@ -109,7 +109,7 @@
+     default: return false;
+     }
+     b->cursor = nir_before_instr(&alu->instr);
+-    const Normal<shader5::Emit> math{{b}};
++    const Normal<shader5::Emit> math{{b}, b->shader->info.stage==MESA_SHADER_VERTEX};
+     auto *src = nir_ssa_for_alu_src(b, alu, 0);
+     auto *den = alu->op == nir_op_fdiv ? nir_ssa_for_alu_src(b, alu, 1) : nullptr;
+     nir_def *out[NIR_MAX_VEC_COMPONENTS];

@@ -1,0 +1,82 @@
+--- a/src/gallium/drivers/v3d/patches/tess/control.hpp
++++ b/src/gallium/drivers/v3d/patches/tess/control.hpp
+@@ -4,6 +4,7 @@
+ #pragma once
+ #include "compiler/nir/nir_builder.h"
+ #include "compiler/nir/nir_control_flow.h"
++#include "broadcom/common/v3d_limits.h"
+ #include "poly_layout.hpp"
+ #include "../textures.hpp"
+ #include <cstdint>
+@@ -190,12 +191,17 @@
+     if(!g.fits(src,dst)||original->info.stage!=MESA_SHADER_TESS_CTRL||
+        original->info.tess.tcs_vertices_out!=g.out||original->info.num_ssbos ||
+        !exec_list_is_empty(&original->variables))return nullptr;
++    bool reads_output=false, has_barrier=false;
+     auto fn=nir_shader_get_entrypoint(original);
+     nir_foreach_function_impl(impl,original) {
+         if(fn!=impl)return nullptr;
+         nir_foreach_block(block,impl) nir_foreach_instr(ins,block){
+             if(ins->type==nir_instr_type_intrinsic){
+-                if(!supported(nir_instr_as_intrinsic(ins),g))return nullptr;
++                auto op=nir_instr_as_intrinsic(ins);
++                if(!supported(op,g))return nullptr;
++                reads_output |= op->intrinsic==nir_intrinsic_load_per_vertex_output ||
++                                op->intrinsic==nir_intrinsic_load_output;
++                has_barrier |= op->intrinsic==nir_intrinsic_barrier;
+             }else if(ins->type==nir_instr_type_tex){
+                 // Validation only. Do not edit the shared control shader.
+                 if(!mesh::map_texture(nir_instr_as_tex(ins),0,PATCH_SAMPLERS))return nullptr;
+@@ -214,6 +220,12 @@
+     s->info.workgroup_size[0]=g.out;
+     s->info.workgroup_size[1]=s->info.workgroup_size[2]=1;
+     s->info.num_ssbos=g.restart?3:2;
++    // A patch occupies one workgroup. Keep cross-invocation reads local to
++    // that workgroup. Downstream mesh and evaluation jobs still consume the
++    // normal packed buffer, with identical masks, offsets and stride.
++    const bool exchange=g.restart && reads_output && has_barrier &&
++        !s->info.shared_size && g.stride()<=V3D_MAX_COMPUTE_SHARED_MEMORY_SIZE;
++    if(exchange)s->info.shared_size=g.stride();
+     // Guarding indirect stores can split blocks. Visit each original
+     // intrinsic exactly once, leaving newly generated SSBOs alone.
+     std::vector<nir_intrinsic_instr *> work;
+@@ -236,7 +248,8 @@
+         case nir_intrinsic_load_patch_vertices_in:v=nir_imm_int(&b,g.in);break;
+         case nir_intrinsic_barrier:
+             // Each patch is a workgroup. V3D's 16-lane subgroup is insufficient.
+-            nir_intrinsic_set_memory_modes(op,nir_var_mem_ssbo);
++            nir_intrinsic_set_memory_modes(op,exchange ?
++                (nir_var_mem_ssbo | nir_var_mem_shared) : nir_var_mem_ssbo);
+             continue;
+         default:{
+             bool write=op->intrinsic==nir_intrinsic_store_output ||
+@@ -247,6 +260,7 @@
+             auto id=nir_load_workgroup_id(&b);
+             auto patch=nir_iadd(&b,nir_channel(&b,id,0),nir_imul_imm(&b,nir_channel(&b,id,1),g.patches));
+             auto offset=nir_imul_imm(&b,patch,input?g.input_stride()*g.in:g.stride());
++            auto base=offset;
+             unsigned constant=4*nir_intrinsic_component(op);
+             if(input)constant+=g.input_offset(nir_intrinsic_io_semantics(op).location);
+             else{
+@@ -268,13 +282,20 @@
+                                     op->src[unsigned(write)+unsigned(vertex)],valid);
+             }
+             auto buf=nir_imm_int(&b,input?0:1);
++            // Include dynamic array, vertex and component offsets, excluding
++            // only the global patch base. Preserve the original bounds checks.
++            auto local=exchange&&!input ? nir_isub(&b,offset,base) : nullptr;
+             if(write){
+                 if(valid)nir_push_if(&b,valid);
++                if(local)
++                    nir_store_shared(&b,op->src[0].ssa,local,
++                        .write_mask=nir_intrinsic_write_mask(op),.align_mul=4);
+                 nir_store_ssbo(&b,op->src[0].ssa,buf,offset,.write_mask=nir_intrinsic_write_mask(op),
+                     .access=ACCESS_COHERENT,.align_mul=4);
+                 if(valid)nir_pop_if(&b,nullptr);
+             }else {
+-                v=nir_load_ssbo(&b,op->def.num_components,32,buf,offset,.access=ACCESS_COHERENT,.align_mul=4);
++                v=local ? nir_load_shared(&b,op->def.num_components,32,local,.align_mul=4) :
++                    nir_load_ssbo(&b,op->def.num_components,32,buf,offset,.access=ACCESS_COHERENT,.align_mul=4);
+                 if(valid)v=nir_bcsel(&b,valid,v,nir_imm_zero(&b,v->num_components,32));
+             }
+         }}

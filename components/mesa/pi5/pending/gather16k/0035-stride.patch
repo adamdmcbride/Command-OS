@@ -1,0 +1,11 @@
+--- a/src/gallium/drivers/v3d/v3d_resource.h
++++ b/src/gallium/drivers/v3d/v3d_resource.h
+@@ -61,6 +61,8 @@
+         uint32_t size;
+         int cpp;
+         bool tiled;
++        /* Only layer zero is addressable. Keep the full byte pitch above. */
++        bool tmu_layer_zero_only;
+ 
+         /**
+          * Indicates if the CS has written the resource

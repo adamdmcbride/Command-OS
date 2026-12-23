@@ -1,0 +1,55 @@
+--- a/src/gallium/drivers/v3d/patches/binary32.hpp
++++ b/src/gallium/drivers/v3d/patches/binary32.hpp
+@@ -20,7 +20,6 @@
+         const W zero=c(0), one=c(1), inf=c(0x7f800000), nan=c(0x7fc00000);
+         const W sign=(x^y) & c(0x80000000);
+         const W ax=x & c(0x7fffffff), ay=y & c(0x7fffffff);
+-        const W ex=exponent(ax), ey=exponent(ay);
+         const W a=mantissa(ax), b=mantissa(ay);
+         const W less=choose(a<b, one, zero);
+         // Seed reciprocal at 16 fractional bits. Two fixed-point Newton
+@@ -44,25 +43,25 @@
+         // cannot absorb the 24 factors of two in twice the numerator.
+         const W half=b>>one;
+         q=q+((half-residual)>>c(31))-((half+residual)>>c(31));
+-        // n*2^23/b reaches 2^24-1 only at the extreme a,b below.
+-        // For a < b it is at most 2^24 - 2^24/b, strictly smaller.
+-        const W rounds_to_normal=((a^c(0xffffff)) | (b^c(0x800000)))==zero;
+-        // q includes the leading one and any rounding carry. Compare
+-        // exponents before packing so signed underflow cannot wrap to Inf.
+-        const W biased=ex+c(127)-less;
+-        const W e=biased-ey;
+-        W result=((e-one)<<c(23))+q;
+-        result=choose(e<c(255), result, inf);
+-        result=choose(biased<ey, zero, result);
+-        result=choose(e==zero, choose(rounds_to_normal, c(0x800000), zero), result);
+-        // Flush denormal inputs and outputs to zero. Signed zero division
+-        // produces signed infinity. Invalid operands produce a quiet NaN.
+-        result=choose(ey==c(255), zero, result);
+-        result=choose(ex==c(255), inf, result);
+-        result=choose(ey==zero, inf, result);
+-        result=choose(ex==zero, zero, result);
+-        result=choose(ex==ey, choose(ex==zero, nan, choose(ex==c(255), nan, result)), result);
+-        result=choose(inf<ax, nan, choose(inf<ay, nan, result));
++        // Subtracting packed magnitudes borrows exactly when a < b.
++        // Thus code / 2^23 (floor) already has the normalized exponent.
++        // Before unsigned wrap it lies in [-127,380] for normal inputs.
++        const W code=ax-ay+c(0x3f800000);
++        const W unit=c(0x800000);
++        W result=(code & c(0xff800000))+(q-unit);
++        result=choose(code<inf,result,inf);
++        result=choose(code<c(0xc0000000),result,zero);
++        // At exponent 0 only a=0xffffff and b=0x800000 can
++        // round up to min-normal. A borrowed exponent has a smaller
++        // exact quotient even when code ends in 0x7fffff.
++        const W edge=choose(a==c(0xffffff),choose(b==unit,unit,zero),zero);
++        result=choose(code<unit,edge,result);
++        // Signed FTZ, infinities and invalid operations.
++        result=choose(ay<unit,inf,choose(ay<inf,result,zero));
++        result=choose(ax<unit,zero,choose(ax<inf,result,inf));
++        result=choose((ax|ay)<unit,nan,result);
++        result=choose((ax&ay)<inf,result,nan);
++        result=choose(inf<ax,nan,choose(inf<ay,nan,result));
+         return result | sign;
+     }
+ 

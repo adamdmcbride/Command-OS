@@ -1,0 +1,100 @@
+--- a/feedback.cpp
++++ b/feedback.cpp
+@@ -49,8 +49,8 @@
+         glAttachShader(p, shader);
+         glDeleteShader(shader);
+     }
+-    const char *varying = "value";
+-    glTransformFeedbackVaryings(p, 1, &varying, GL_INTERLEAVED_ATTRIBS);
++    const char *varyings[] = {"gl_NextBuffer","value","gl_SkipComponents1"};
++    glTransformFeedbackVaryings(p, 3, varyings, GL_INTERLEAVED_ATTRIBS);
+     glLinkProgram(p);
+     GLint linked = 0;
+     glGetProgramiv(p, GL_LINK_STATUS, &linked);
+@@ -68,7 +68,9 @@
+         glMapBufferRange(GL_COPY_READ_BUFFER, 0, sizeof(Data), GL_MAP_READ_BIT));
+     require(words, "map");
+     for (unsigned i=0;i<Data{}.size();++i) {
+-        const auto expected = i<count*instances ? 0xabc00000u+256*(i/count)+i%count : sentinel;
++        const unsigned v=i/2;
++        const auto expected = i%2 == 0 && v<count*instances ?
++            0xabc00000u+256*(v/count)+v%count : sentinel;
+         if (words[i]!=expected)
+             std::fprintf(stderr, "word %u actual=%08x expected=%08x\n", i, words[i], expected);
+         require(words[i]==expected, "readback");
+@@ -81,6 +83,7 @@
+ int main(int argc, char **argv) {
+     require(argc==2 && access("/dev/dri", F_OK)<0 && errno==ENOENT, "offline only");
+     const std::string mode = argv[1];
++    require(mode=="reference", "desktop only");
+     const bool desktop = mode=="reference";
+     const bool pixels = desktop || mode=="software-es";
+     const bool listed = !desktop && mode!="parent";
+@@ -112,13 +115,14 @@
+     }
+     std::printf("renderer=%s version=%s listed=%u\n",renderer,version,found);
+     require(found==unsigned(listed), "extension list");
+-    GLuint vao{}, objects[2]{}, buffers[2]{};
++    GLuint vao{}, objects[2]{}, buffers[2]{}, spare[2]{};
+     glGenVertexArrays(1,&vao);
+     glBindVertexArray(vao);
+     GLuint p = program(desktop);
+     glUseProgram(p);
+     glEnable(GL_RASTERIZER_DISCARD);
+     glGenBuffers(2,buffers);
++    glGenBuffers(2,spare);
+     glGenTransformFeedbacks(2,objects);
+     Data initial{};
+     initial.fill(sentinel);
+@@ -126,7 +130,10 @@
+         glBindTransformFeedback(GL_TRANSFORM_FEEDBACK,objects[index]);
+         glBindBuffer(GL_TRANSFORM_FEEDBACK_BUFFER,buffers[index]);
+         glBufferData(GL_TRANSFORM_FEEDBACK_BUFFER,sizeof(Data),initial.data(),GL_DYNAMIC_READ);
+-        glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER,0,buffers[index]);
++        glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER,1,buffers[index]);
++        glBindBuffer(GL_TRANSFORM_FEEDBACK_BUFFER,spare[index]);
++        glBufferData(GL_TRANSFORM_FEEDBACK_BUFFER,sizeof(Data),initial.data(),GL_DYNAMIC_READ);
++        glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER,0,spare[index]);
+         glBindBuffer(GL_TRANSFORM_FEEDBACK_BUFFER,0);
+         check("prepare");
+     };
+@@ -136,7 +143,7 @@
+         glDrawArrays(GL_POINTS,0,count);
+         glEndTransformFeedback();
+         check("capture");
+-        if (pixels) verify(buffers[0],count,1);
++        if (pixels) { verify(buffers[0],count,1); verify(spare[0],0,0); }
+     };
+     prepare(0);
+     using Draw = void (APIENTRY *)(GLenum,GLuint);
+@@ -165,7 +172,7 @@
+             check("replay");
+             glEndTransformFeedback();
+             check("end");
+-            if (pixels) verify(buffers[1],count,instances<0?1:instances);
++            if (pixels) { verify(buffers[1],count,instances<0?1:instances); verify(spare[1],0,0); }
+             ++calls;
+         };
+         replay(5,-1);
+@@ -178,18 +185,19 @@
+         check("active source");
+         glEndTransformFeedback();
+         check("active end");
+-        if (pixels) verify(buffers[0],5,2);
++        if (pixels) { verify(buffers[0],5,2); verify(spare[0],0,0); }
+         ++calls;
+         replay(10,-1);
+         capture(2);
+         replay(2,4);
+         capture(0);
+         replay(0,1);
+-        require(calls==7 && rejected==6 && (!pixels || verified==320), "case totals");
++        require(calls==7 && rejected==6 && (!pixels || verified==640), "case totals");
+     }
+     glBindTransformFeedback(GL_TRANSFORM_FEEDBACK,0);
+     glDeleteTransformFeedbacks(2,objects);
+     glDeleteBuffers(2,buffers);
++    glDeleteBuffers(2,spare);
+     glDeleteVertexArrays(1,&vao);
+     glUseProgram(0);
+     glDeleteProgram(p);

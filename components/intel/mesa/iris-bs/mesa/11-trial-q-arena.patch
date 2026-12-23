@@ -1,0 +1,11 @@
+--- a/src/intel/vulkan_hasvk/anv_device.c
++++ b/src/intel/vulkan_hasvk/anv_device.c
+@@ -3293,7 +3293,7 @@
+     */
+    const struct vk_features *ef = &device->vk.enabled_features;
+    if (physical_device->info.platform == INTEL_PLATFORM_HSW &&
+-       (ef->bufferDeviceAddress || ef->runtimeDescriptorArray || ef->deviceAddressCommands || ef->descriptorHeap ||
++       (ef->sparseBinding || ef->bufferDeviceAddress || ef->runtimeDescriptorArray || ef->deviceAddressCommands || ef->descriptorHeap ||
+         ef->descriptorBindingUniformBufferUpdateAfterBind ||
+         ef->descriptorBindingSampledImageUpdateAfterBind ||
+         ef->descriptorBindingStorageImageUpdateAfterBind ||

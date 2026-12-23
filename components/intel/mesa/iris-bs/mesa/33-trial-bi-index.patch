@@ -1,0 +1,42 @@
+--- a/src/intel/vulkan_hasvk/anv_command_check.h
++++ b/src/intel/vulkan_hasvk/anv_command_check.h
+@@ -8,6 +8,8 @@
+ extern "C" {
+ #endif
+ 
++bool anv_hsw_indexing_enabled(bool is_haswell, bool rt_pipeline);
++
+ enum anv_command_shader_allow {
+    ANV_COMMAND_ALLOW_INT64_ATOMICS     = 1 << 0,
+    ANV_COMMAND_ALLOW_FLOAT_ATOMIC_ADD  = 1 << 1,
+--- a/src/intel/vulkan_hasvk/anv_command_check.cpp
++++ b/src/intel/vulkan_hasvk/anv_command_check.cpp
+@@ -103,3 +103,16 @@
+    }
+    return nullptr;
+ }
++
++#include "util/u_debug.h"
++
++// Descriptor arrays can be tested without enabling RT pipelines or swept
++// spheres. Preserve the existing opt-in for applications using both.
++extern "C" bool
++anv_hsw_indexing_enabled(bool is_haswell, bool rt_pipeline)
++{
++   if (!is_haswell)
++      return false;
++   return debug_get_bool_option("HASVK_HSW_DESCRIPTOR_INDEXING", false) ||
++          (rt_pipeline && debug_get_bool_option("HASVK_SWEEP", false));
++}
+--- a/src/intel/vulkan_hasvk/anv_device.c
++++ b/src/intel/vulkan_hasvk/anv_device.c
+@@ -255,7 +255,8 @@
+       .KHR_ray_tracing_pipeline              = hsw_rt_pipeline,
+       /* Applications can request the pre-promotion name for the Haswell
+        * descriptor indexing path. Individual feature bits remain gated. */
+-      .EXT_descriptor_indexing = hsw_rt_pipeline && debug_get_bool_option("HASVK_SWEEP", false),
++      .EXT_descriptor_indexing = anv_hsw_indexing_enabled(
++         device->info.platform == INTEL_PLATFORM_HSW, hsw_rt_pipeline),
+       .NV_ray_tracing_linear_swept_spheres = hsw_rt_pipeline && debug_get_bool_option("HASVK_SWEEP", false),
+       .EXT_opacity_micromap = hsw_rt_pipeline && debug_get_bool_option("HASVK_OPACITY_MAPS", false),
+       .KHR_device_address_commands = hsw_rt_pipeline && debug_get_bool_option("HASVK_ADDRESS_COMMANDS", false),

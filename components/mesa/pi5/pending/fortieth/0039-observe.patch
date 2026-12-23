@@ -1,0 +1,16 @@
+--- a/src/gallium/drivers/v3d/patches/route.hpp
++++ b/src/gallium/drivers/v3d/patches/route.hpp
+@@ -61,6 +61,13 @@
+         state.last=execute(c,state,input,*info,*range,args,id);
+         patch_bindings restored{};
+         lookup(c,&restored);
++        if(restored.geometry!=snapshot.geometry||restored.bound_gs!=snapshot.bound_gs||
++           restored.original_gs!=snapshot.original_gs||
++           restored.geometry_output!=snapshot.geometry_output)abort();
++        if(snapshot.geometry){
++            if(!snapshot.bound_gs||!snapshot.geometry_output)abort();
++            fprintf(stderr,"GEOMETRY restored=1 retained=%u\n",unsigned(snapshot.original_gs!=nullptr));
++        }
+         if(args)
+             fprintf(stderr,"COMMANDS base=%u offset=%u stride=%u draws=%u counter=%u offset_count=%u restart=%u\n",
+                     id,args->offset,args->stride,args->draw_count,unsigned(args->indirect_draw_count!=nullptr),

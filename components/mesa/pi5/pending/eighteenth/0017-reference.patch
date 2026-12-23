@@ -1,0 +1,22 @@
+diff --git a/src/gallium/drivers/softpipe/sp_context.c b/src/gallium/drivers/softpipe/sp_context.c
+index 07b0aff..e9a29be 100644
+--- a/src/gallium/drivers/softpipe/sp_context.c
++++ b/src/gallium/drivers/softpipe/sp_context.c
+@@ -365,10 +365,13 @@ reference_patch_access(struct pipe_context *ctx, struct patch_bindings *b)
+       b->vb_count = v->num_vertex_buffers;
+       memcpy(b->vb, v->vertex_buffer, sizeof(b->vb));
+       memcpy(b->ssbo, v->tgsi.buffer[MESA_SHADER_COMPUTE]->sp_bview, sizeof(b->ssbo));
+-      b->nviews = v->num_sampler_views[MESA_SHADER_VERTEX];
+-      b->nsamplers = v->num_samplers[MESA_SHADER_VERTEX];
+-      memcpy(b->views, v->sampler_views[MESA_SHADER_VERTEX], sizeof(b->views));
+-      memcpy(b->samplers, v->samplers[MESA_SHADER_VERTEX], sizeof(b->samplers));
++      for (unsigned sh = 0; sh <= MESA_SHADER_COMPUTE; ++sh) {
++         struct patch_textures *t = &b->tex[sh];
++         t->nviews = v->num_sampler_views[sh];
++         t->nsamplers = v->num_samplers[sh];
++         memcpy(t->views, v->sampler_views[sh], sizeof(t->views));
++         memcpy(t->samplers, v->samplers[sh], sizeof(t->samplers));
++      }
+    }
+    return &v->trial;
+ }

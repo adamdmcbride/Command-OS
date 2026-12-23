@@ -1,0 +1,33 @@
+--- a/src/gallium/drivers/v3d/patches/binary32.hpp
++++ b/src/gallium/drivers/v3d/patches/binary32.hpp
+@@ -163,7 +163,9 @@
+         const W code=ax-ay+c(0x3f800000);
+         const W unit=c(0x800000);
+         W result=(code & c(0xff800000))+(q-unit);
+-        if (!positive_normal) result=choose(code<inf,result,inf);
++        // For overflow, code is in [255,380] exponent units.
++        // The normalized q is at least unit, so the shared cap below
++        // also saturates this entire range without a per-lane select.
+         // Both operands in [2^-32,2^64] give a positive quotient in
+         // [2^-96,2^96]. All exceptional and boundary cases are excluded.
+         if (positive_normal && both_bounded) return result;
+@@ -199,14 +201,16 @@
+         const bool finite=domain!=RootDomain::general;
+         const W e=finite ? x>>c(23) : exponent(x);
+         const W biased=vertex ? e+c(125) : e+one;
+-        const W a=mantissa(x) << (biased&one);
++        // All exponent and implicit significand bits vanish from the
++        // low word after shifting left by 23 or 24 places.
++        const W low=x << (c(23)+(biased&one));
+         const W t=((x&c(0xffffff))^c(0x800000))+c(127u<<23);
+         const W s=estimate(t,true);
+         const W r=upper_clamp(s-c(125u<<23),c(0xffffff));
+         const W h=upper_clamp(times(t,s)-c(126u<<23),c(0xffffff));
+-        const W delta=(a<<c(23))-product24(h,h);
++        const W delta=low-product24(h,h);
+         W q=h+floor_shift(signed24(floor_shift(delta,15),r>>c(10)),23);
+-        const W gap=(a<<c(23))-product24(q,q);
++        const W gap=low-product24(q,q);
+         q=q+((q-gap)>>c(31));
+         // Shift before masking. The 22 low mantissa bits cannot carry
+         // past the 23-bit field after adding a half exponent.

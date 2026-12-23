@@ -1,0 +1,469 @@
+diff --git a/src/broadcom/compiler/vir.c b/src/broadcom/compiler/vir.c
+index 919b2f4b70621ef9bc684e518007bbe5a3170f9b..2e960b0544d35791765b7b141f5418cf2536c54e 100644
+--- a/src/broadcom/compiler/vir.c
++++ b/src/broadcom/compiler/vir.c
+@@ -1985,6 +1985,11 @@ v3d_nir_lower_tes_early(struct v3d_compile *c)
+                  type_size_vec4,
+                  (nir_lower_io_options)0);
+         c->s->info.disable_output_offset_src_constant_folding = true;
++        /* Only the raster producer supplies the fragment cull predicates.
++         * Keep raw distances for GS inputs and transform feedback.
++         */
++        if (!c->tes_key->is_coord && c->key->is_last_geometry_stage)
++                NIR_PASS(_, c->s, v3d_nir_lower_cull_outputs);
+ 
+         NIR_PASS(_, c->s, nir_move_output_stores_to_end);
+ 
+diff --git a/src/broadcom/vulkan/v3dv_cmd_buffer.c b/src/broadcom/vulkan/v3dv_cmd_buffer.c
+index 964b162ceb32c64b2af22a9c8cdfa26e19e4b6c3..4081196744a8afb0505555c380a2720c1d5891f5 100644
+--- a/src/broadcom/vulkan/v3dv_cmd_buffer.c
++++ b/src/broadcom/vulkan/v3dv_cmd_buffer.c
+@@ -285,7 +285,8 @@ cmd_buffer_free_resources(struct v3dv_cmd_buffer *cmd_buffer)
+ {
+    list_for_each_entry_safe(struct v3dv_job, job,
+                             &cmd_buffer->jobs, list_link) {
+-      if (job->type == V3DV_JOB_TYPE_CPU_CSD_INDIRECT)
++      /* Only the recorded wrapper owns the nested compute job. */
++      if (!job->is_clone && job->type == V3DV_JOB_TYPE_CPU_CSD_INDIRECT)
+          v3dv_job_destroy(job->cpu.csd_indirect.csd_job);
+       v3dv_job_destroy(job);
+    }
+@@ -765,10 +766,14 @@ v3dv_job_apply_barrier_state(struct v3dv_job *job,
+ {
+    assert(barrier && job);
+ 
+-   /* Serialization only affects GPU jobs, CPU jobs are always automatically
+-    * serialized.
++   /* The CPU wrapper of an indirect dispatch is queued as a compute
++    * dependency. At creation the inner CSD will consume the barrier.
++    * A secondary's clone must instead carry the wait on its own wrapper,
++    * because the CSD is shared with the recorded secondary.
+     */
+-   if (!v3dv_job_type_is_gpu(job))
++   const bool cloned_dispatch =
++      job->type == V3DV_JOB_TYPE_CPU_CSD_INDIRECT && job->is_clone;
++   if (!cloned_dispatch && !v3dv_job_type_is_gpu(job))
+       return false;
+ 
+    uint8_t barrier_mask = barrier->dst_mask;
+@@ -777,7 +782,7 @@ v3dv_job_apply_barrier_state(struct v3dv_job *job,
+ 
+    uint8_t bit = 0;
+    uint8_t *src_mask;
+-   if (job->type == V3DV_JOB_TYPE_GPU_CSD) {
++   if (job->type == V3DV_JOB_TYPE_GPU_CSD || cloned_dispatch) {
+       assert(!job->is_transfer);
+       bit = V3DV_BARRIER_COMPUTE_BIT;
+       src_mask = &barrier->src_mask_compute;
+diff --git a/src/broadcom/vulkan/v3dv_device.c b/src/broadcom/vulkan/v3dv_device.c
+index 2bc9ae8643b9d483b9e385037ba2d104667b3bb4..60a38117a630e8b6c5825498cfadd0066ec0d658 100644
+--- a/src/broadcom/vulkan/v3dv_device.c
++++ b/src/broadcom/vulkan/v3dv_device.c
+@@ -3387,7 +3387,9 @@ v3dv_AllocateMemory(VkDevice _device,
+    if (flags_info && !host_only &&
+        (flags_info->flags & VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT)) {
+       mem->is_for_device_address = true;
++      mtx_lock(&device->queue_mutex);
+       device_add_device_address_bo(device, mem->bo);
++      mtx_unlock(&device->queue_mutex);
+    }
+ 
+    *pMem = v3dv_device_memory_to_handle(mem);
+diff --git a/src/broadcom/vulkan/v3dv_queue.c b/src/broadcom/vulkan/v3dv_queue.c
+index 2cc83b32332bf51146a76a6aa73b5bbb05a91e22..333305b84260aec3b9621eaf26aeff056e5eaa6d 100644
+--- a/src/broadcom/vulkan/v3dv_queue.c
++++ b/src/broadcom/vulkan/v3dv_queue.c
+@@ -673,10 +673,100 @@ handle_timestamp_query_cpu_job(struct v3dv_queue *queue,
+    return VK_SUCCESS;
+ }
+ 
++static int
++indirect_handle_compare(const void *a, const void *b)
++{
++   const uint32_t x = *(const uint32_t *)a;
++   const uint32_t y = *(const uint32_t *)b;
++   return (x > y) - (x < y);
++}
++
++/* The recorded BO set is shared by every execution of this secondary.
++ * Snapshot handles locally. Different imports may name the same GEM BO,
++ * and the outer CPU operation already holds its count buffer.
++ */
++static bool
++indirect_collect(struct v3dv_device *device, const struct v3dv_job *csd,
++                 uint32_t count_handle, uint32_t **result, uint32_t *count)
++{
++   const bool address = csd->uses_buffer_device_address;
++   *result = NULL;
++   *count = 0;
++   uint64_t capacity = csd->bo_count;
++   if (address) {
++      capacity += util_dynarray_num_elements(&device->device_address_bo_list,
++                                             struct v3dv_bo *);
++   }
++
++   uint32_t *handles = NULL;
++   if (capacity && capacity <= UINT32_MAX && capacity <= SIZE_MAX / sizeof(*handles))
++      handles = (uint32_t *)malloc(capacity * sizeof(*handles));
++
++   uint32_t n = 0;
++   if (address && handles) {
++      util_dynarray_foreach(&device->device_address_bo_list, struct v3dv_bo *, bo) {
++         if ((*bo)->handle != count_handle)
++            handles[n++] = (*bo)->handle;
++      }
++   }
++   if (capacity && !handles)
++      return false;
++
++   set_foreach(csd->bos, entry) {
++      const struct v3dv_bo *bo = (const struct v3dv_bo *)entry->key;
++      if (bo->handle == count_handle)
++         continue;
++      if (n >= capacity) {
++         free(handles);
++         return false;
++      }
++      handles[n++] = bo->handle;
++   }
++   if (address && n > 1) {
++      qsort(handles, n, sizeof(*handles), indirect_handle_compare);
++      uint32_t unique = 1;
++      for (uint32_t i = 1; i < n; i++) {
++         if (handles[i] != handles[unique - 1])
++            handles[unique++] = handles[i];
++      }
++      n = unique;
++   }
++   *result = handles;
++   *count = n;
++   return true;
++}
++
++/* The queue lock keeps unrelated addressable allocations alive until
++ * the kernel takes its references. Do not run Vulkan allocator callbacks
++ * while holding it.
++ */
++static bool
++indirect_submit(struct v3dv_device *device, const struct v3dv_job *csd,
++                uint32_t count_handle, struct drm_v3d_submit_cpu *submit,
++                struct drm_v3d_indirect_csd *indirect, int *ret)
++{
++   const bool address = csd->uses_buffer_device_address;
++   if (address)
++      mtx_lock(&device->queue_mutex);
++   uint32_t *handles;
++   uint32_t count;
++   bool ok = indirect_collect(device, csd, count_handle, &handles, &count);
++   if (ok) {
++      indirect->submit.bo_handle_count = count;
++      indirect->submit.bo_handles = (uintptr_t)(void *)handles;
++      *ret = v3d_ioctl(device->fd, DRM_IOCTL_V3D_SUBMIT_CPU, submit);
++   }
++   if (address)
++      mtx_unlock(&device->queue_mutex);
++   free(handles);
++   return ok;
++}
++
+ static VkResult
+ handle_csd_indirect_cpu_job(struct v3dv_queue *queue,
+                             struct v3dv_job *job,
+-                            struct v3dv_submit_sync_info *sync_info)
++                            struct v3dv_submit_sync_info *sync_info,
++                            struct v3dv_barrier_state *barrier)
+ {
+    MESA_TRACE_FUNC();
+    struct v3dv_device *device = queue->device;
+@@ -687,25 +777,23 @@ handle_csd_indirect_cpu_job(struct v3dv_queue *queue,
+ 
+    assert(info->buffer && info->buffer->mem && info->buffer->mem->bo);
+    struct v3dv_bo *bo = info->buffer->mem->bo;
+-   struct v3dv_job *csd_job = info->csd_job;
++   /* Keep the command buffer immutable across simultaneous submissions.
++    * The recorded CSD owns the dispatch state. The wrapper can also have
++    * waits from conditional rendering or secondary command execution.
++    */
++   struct v3dv_job dispatch = *info->csd_job;
++   struct v3dv_job *csd_job = &dispatch;
++   csd_job->serialize |= job->serialize;
++   if (unlikely(V3D_DBG(SYNC)))
++      csd_job->serialize = V3DV_BARRIER_ALL;
++   if (barrier)
++      v3dv_job_apply_barrier_state(csd_job, barrier);
+ 
+    struct drm_v3d_submit_cpu submit = {0};
+ 
+    submit.bo_handle_count = 1;
+    submit.bo_handles = (uintptr_t)(void *)&bo->handle;
+ 
+-   uint32_t *bo_handles = (uint32_t *) malloc(sizeof(uint32_t) * csd_job->bo_count);
+-   uint32_t bo_idx = 0;
+-   set_foreach (csd_job->bos, entry) {
+-      struct v3dv_bo *csd_bo = (struct v3dv_bo *)entry->key;
+-      /* dedup against cpu_job bo */
+-      if (csd_bo->handle == bo->handle)
+-         continue;
+-      bo_handles[bo_idx++] = csd_bo->handle;
+-   }
+-   csd_job->csd.submit.bo_handle_count = bo_idx;
+-   csd_job->csd.submit.bo_handles = (uintptr_t)(void *)bo_handles;
+-
+    struct drm_v3d_indirect_csd indirect = {0};
+ 
+    v3d_submit_ext_set(&indirect.base, NULL, DRM_V3D_EXT_ID_CPU_INDIRECT_CSD, 0);
+@@ -741,9 +829,12 @@ handle_csd_indirect_cpu_job(struct v3dv_queue *queue,
+ 
+    submit.flags = v3d_priority_apply(submit.flags, queue->submit_flags);
+ 
+-   int ret = v3d_ioctl(device->fd, DRM_IOCTL_V3D_SUBMIT_CPU, &submit);
++   int ret = 0;
++   if (!indirect_submit(device, csd_job, bo->handle, &submit, &indirect, &ret)) {
++      v3d_multisync_free(&ms);
++      return vk_error(device->instance, VK_ERROR_OUT_OF_HOST_MEMORY);
++   }
+ 
+-   free(bo_handles);
+    v3d_multisync_free(&ms);
+ 
+    queue->last_job_syncs.first[V3DV_QUEUE_CPU] = false;
+@@ -1084,10 +1175,10 @@ queue_handle_job(struct v3dv_queue *queue,
+                  struct v3dv_barrier_state *barrier,
+                  struct v3dv_submit_sync_info *sync_info)
+ {
+-   if (barrier)
++   if (barrier && job->type != V3DV_JOB_TYPE_CPU_CSD_INDIRECT)
+       queue_apply_barrier_state(job, barrier);
+ 
+-   if (unlikely(V3D_DBG(SYNC))) {
++   if (unlikely(V3D_DBG(SYNC)) && job->type != V3DV_JOB_TYPE_CPU_CSD_INDIRECT) {
+       job->serialize = V3DV_BARRIER_ALL;
+       job->needs_bcl_sync = job->type == V3DV_JOB_TYPE_GPU_CL;
+    }
+@@ -1106,7 +1197,7 @@ queue_handle_job(struct v3dv_queue *queue,
+    case V3DV_JOB_TYPE_CPU_COPY_QUERY_RESULTS:
+       return handle_copy_query_results_cpu_job(queue, job, sync_info);
+    case V3DV_JOB_TYPE_CPU_CSD_INDIRECT:
+-      return handle_csd_indirect_cpu_job(queue, job, sync_info);
++      return handle_csd_indirect_cpu_job(queue, job, sync_info, barrier);
+    case V3DV_JOB_TYPE_CPU_TIMESTAMP_QUERY:
+       return handle_timestamp_query_cpu_job(queue, job, sync_info);
+    case V3DV_JOB_TYPE_CPU_VIDEO:
+diff --git a/src/gallium/drivers/v3d/patches/interleave.hpp b/src/gallium/drivers/v3d/patches/interleave.hpp
+index 4298d2585e8fc12fe0386d1879a9c18f478d8935..c45a33d409679162b5fa5e146df7abfd733b5826 100644
+--- a/src/gallium/drivers/v3d/patches/interleave.hpp
++++ b/src/gallium/drivers/v3d/patches/interleave.hpp
+@@ -88,10 +88,10 @@ inline patch_result draw(pipe_context *c,patch_state &s,const pipe_draw_info *in
+     }
+     b.target_count=plan.count;
+     // A vertex can occur in up to three output vertices per input
+-    // element on average for triangle strips/fans. For indirect draws
+-    // and GS amplification the destination size supplies a hard bound.
++    // element on average for triangle strips/fans. For indirect draws,
++    // tessellation and GS amplification, bound by the destination instead.
+     unsigned limit=~0u;
+-    if(!args&&range&&n==1&&!b.bound_gs){
++    if(!args&&range&&n==1&&!b.bound_gs&&info->mode!=MESA_PRIM_PATCHES){
+         const uint64_t input=uint64_t(range->count)*info->instance_count;
+         if(!input)return PATCH_EMPTY;
+         if(input<=limit/width)limit=unsigned(input)*width;
+diff --git a/src/gallium/drivers/v3d/patches/route.hpp b/src/gallium/drivers/v3d/patches/route.hpp
+index 358a3d642a37f2f275f9283b40bd0245a98d6932..5f75bc27834d12f648392795b18a08a02b8568da 100644
+--- a/src/gallium/drivers/v3d/patches/route.hpp
++++ b/src/gallium/drivers/v3d/patches/route.hpp
+@@ -157,18 +157,17 @@ struct Route {
+     static void draw(pipe_context *c,const pipe_draw_info *info,unsigned id,
+                      const pipe_draw_indirect_info *args,const pipe_draw_start_count_bias *range,unsigned n) {
+         auto &state=*lookup(c,nullptr);
+-        if (info->mode!=MESA_PRIM_PATCHES) unbind(c);
+-        if (info->mode==MESA_PRIM_PATCHES && hardware(c,state,*info,args)) {
+-            state.hw.draws++;
+-            state.last=PATCH_OK;
+-            state.forward(c,info,id,args,range,n);
+-            return;
+-        }
+-        if (info->mode==MESA_PRIM_PATCHES) {
+-            if (state.hw.enabled) state.hw.fallbacks++;
+-            unbind(c);
+-        }
+-        if (info->mode!=MESA_PRIM_PATCHES) {
++        const bool patches=info->mode==MESA_PRIM_PATCHES;
++        const bool hw=patches && hardware(c,state,*info,args);
++        if (!hw) unbind(c);
++        if (!patches || hw) {
++            if (hw) {
++                state.hw.draws++;
++                state.last=PATCH_OK;
++            }
++            // Native TES and GS objects use the same dense stream-zero
++            // layout as VS objects. Keep the application targets out of
++            // that draw until the packed rows are ready to scatter.
+             if(!state.in_capture && state.capture && state.capture(c,nullptr)){
+                 Capture scope(state);
+                 state.last=feedback::draw(c,state,info,id,args,range,n);
+@@ -177,6 +176,7 @@ struct Route {
+             state.forward(c,info,id,args,range,n);
+             return;
+         }
++        if (state.hw.enabled) state.hw.fallbacks++;
+         // Multi-draws (glMultiDrawElementsBaseVertex and friends) of
+         // patches run as one emulated draw per range, as util_draw_multi.
+         if (n>1 && range) {
+diff --git a/src/gallium/drivers/v3d/v3d_context.c b/src/gallium/drivers/v3d/v3d_context.c
+index 722ff5eb1e5ea5b4b6b28a58742d6a70d3d7458b..68ea62c5d0d8d2f7929c84e5d70541bd6fdffca7 100644
+--- a/src/gallium/drivers/v3d/v3d_context.c
++++ b/src/gallium/drivers/v3d/v3d_context.c
+@@ -763,8 +763,7 @@ static const struct pipe_stream_output_info *
+ v3d_linked_capture(struct pipe_context *ctx, struct patch_bindings *b)
+ {
+         struct v3d_context *v = v3d_context(ctx);
+-        const struct v3d_uncompiled_shader *prog =
+-                v->prog.bind_gs ? v->prog.bind_gs : v->prog.bind_vs;
++        const struct v3d_uncompiled_shader *prog = v3d_tf_shader(v);
+         if (!v->streamout.num_targets || !prog || !prog->linked_capture)
+                 return NULL;
+         if (b) {
+diff --git a/src/gallium/drivers/v3d/v3d_context.h b/src/gallium/drivers/v3d/v3d_context.h
+index 068138d6fb17fe55da05896fb9b481fa1f3ac86b..69824d384be43282ef75bb610de5d5e6c1552e89 100644
+--- a/src/gallium/drivers/v3d/v3d_context.h
++++ b/src/gallium/drivers/v3d/v3d_context.h
+@@ -1158,13 +1158,23 @@ void v3d_vs_layer_draw(struct v3d_context *v3d, const struct pipe_draw_info *inf
+                        unsigned num_draws, pipe_draw_func forward);
+ void v3d_vs_layer_free(struct v3d_context *v3d, struct v3d_uncompiled_shader *vs);
+ 
++/* Link layout, hardware specs and cursor accounting must all use the
++ * final vertex-processing stage, including separable programs. */
++static inline struct v3d_uncompiled_shader *
++v3d_tf_shader(struct v3d_context *v3d)
++{
++        if (v3d->prog.bind_gs)
++                return v3d->prog.bind_gs;
++        if (v3d->prog.bind_tes)
++                return v3d->prog.bind_tes;
++        return v3d->prog.bind_vs;
++}
++
+ static inline bool
+ v3d_transform_feedback_enabled(struct v3d_context *v3d)
+ {
+-        return (v3d->prog.bind_vs->num_tf_specs != 0 ||
+-                (v3d->prog.bind_gs && v3d->prog.bind_gs->num_tf_specs != 0) ||
+-                (v3d->prog.bind_tes && v3d->prog.bind_tes->num_tf_specs != 0)) &&
+-               v3d->active_queries;
++        const struct v3d_uncompiled_shader *so = v3d_tf_shader(v3d);
++        return v3d->active_queries && so && so->num_tf_specs;
+ }
+ 
+ void v3d_set_shader_uniform_dirty_flags(struct v3d_compiled_shader *shader);
+diff --git a/src/gallium/drivers/v3d/v3d_program.c b/src/gallium/drivers/v3d/v3d_program.c
+index d5ce511eec6cc3821b524770721739f9f4d22467..196ee7e96718c367fa4b98eb4a05d0d1a039ee66 100644
+--- a/src/gallium/drivers/v3d/v3d_program.c
++++ b/src/gallium/drivers/v3d/v3d_program.c
+@@ -1198,6 +1198,7 @@ v3d_update_compiled_fs(struct v3d_context *v3d, enum mesa_prim prim_mode)
+                             V3D_DIRTY_SAMPLE_STATE |
+                             V3D_DIRTY_FRAGTEX |
+                             V3D_DIRTY_UNCOMPILED_VS |
++                            V3D_DIRTY_UNCOMPILED_TES |
+                             V3D_DIRTY_UNCOMPILED_GS |
+                             V3D_DIRTY_UNCOMPILED_FS))) {
+                 return;
+@@ -1255,9 +1256,8 @@ v3d_update_compiled_fs(struct v3d_context *v3d, enum mesa_prim prim_mode)
+                 }
+         }
+         {
+-                /* Cull distances of the last pre-raster stage. */
+-                struct v3d_uncompiled_shader *last =
+-                        v3d->prog.bind_gs ? v3d->prog.bind_gs : v3d->prog.bind_vs;
++                /* Cull distances come from the same final stage as stream output. */
++                const struct v3d_uncompiled_shader *last = v3d_tf_shader(v3d);
+                 key->cull_count = last ?
+                         last->base.ir.nir->info.cull_distance_array_size : 0;
+         }
+@@ -1431,8 +1431,7 @@ v3d_update_compiled_fs(struct v3d_context *v3d, enum mesa_prim prim_mode)
+ uint8_t
+ v3d_depth_clip_key(struct v3d_context *v3d)
+ {
+-        struct v3d_uncompiled_shader *last =
+-                v3d->prog.bind_gs ? v3d->prog.bind_gs : v3d->prog.bind_vs;
++        const struct v3d_uncompiled_shader *last = v3d_tf_shader(v3d);
+         if (!last || !v3d->rasterizer)
+                 return 0;
+         const struct shader_info *info = &last->base.ir.nir->info;
+diff --git a/src/gallium/drivers/v3d/v3dx_draw.c b/src/gallium/drivers/v3d/v3dx_draw.c
+index 194b50c5c5a0b46b2f63437658102c5b5ee94bbc..a8a48f63c64234b597e6e9f3b0124a9cd672795f 100644
+--- a/src/gallium/drivers/v3d/v3dx_draw.c
++++ b/src/gallium/drivers/v3d/v3dx_draw.c
+@@ -2285,8 +2285,7 @@ v3d_draw_prepared(struct pipe_context *pctx, const struct pipe_draw_info *info,
+         job->draw_calls_queued++;
+         if (v3d->streamout.num_targets && v3d_transform_feedback_enabled(v3d)) {
+                 if (!job->tf_draw_calls_queued) {
+-                        const struct v3d_uncompiled_shader *shader =
+-                                v3d->prog.bind_gs ? v3d->prog.bind_gs : v3d->prog.bind_vs;
++                        const struct v3d_uncompiled_shader *shader = v3d_tf_shader(v3d);
+                         struct v3d_feedback_batch *capture = &job->capture;
+                         capture->width = mesa_vertices_per_prim(v3d->patches.capture_mode);
+                         capture->gpu_cursor = gpu_cursor;
+diff --git a/src/gallium/drivers/v3d/v3dx_emit.c b/src/gallium/drivers/v3d/v3dx_emit.c
+index f2cd72b73afb09753869b4e27f71c5e652aba9d0..a1e4a9c2eefad51ad6c83b434117f295040a1dba 100644
+--- a/src/gallium/drivers/v3d/v3dx_emit.c
++++ b/src/gallium/drivers/v3d/v3dx_emit.c
+@@ -208,17 +208,6 @@ emit_varying_flags(struct v3d_job *job, uint32_t *flags,
+         return emitted_any;
+ }
+ 
+-static inline struct v3d_uncompiled_shader *
+-get_tf_shader(struct v3d_context *v3d)
+-{
+-        if (v3d->prog.bind_gs)
+-                return v3d->prog.bind_gs;
+-        else if (v3d->prog.bind_tes)
+-                return v3d->prog.bind_tes;
+-        else
+-                return v3d->prog.bind_vs;
+-}
+-
+ void
+ v3dX(emit_state)(struct pipe_context *pctx)
+ {
+@@ -717,7 +706,7 @@ v3dX(emit_state)(struct pipe_context *pctx)
+                         bool psiz_per_vertex = (v3d->raster_prim == MESA_PRIM_POINTS &&
+                                                 v3d->rasterizer->base.point_size_per_vertex);
+                         struct v3d_uncompiled_shader *tf_shader =
+-                                get_tf_shader(v3d);
++                                v3d_tf_shader(v3d);
+                         uint16_t *tf_specs = (psiz_per_vertex ?
+                                               tf_shader->tf_specs_psiz :
+                                               tf_shader->tf_specs);
+@@ -742,7 +731,7 @@ v3dX(emit_state)(struct pipe_context *pctx)
+ 
+         /* Set up the transform feedback buffers. */
+         if (v3d->dirty & V3D_DIRTY_STREAMOUT) {
+-                struct v3d_uncompiled_shader *tf_shader = get_tf_shader(v3d);
++                struct v3d_uncompiled_shader *tf_shader = v3d_tf_shader(v3d);
+                 struct v3d_streamout_stateobj *so = &v3d->streamout;
+                 for (int i = 0; i < so->num_targets; i++) {
+                         struct pipe_stream_output_target *target =
+diff --git a/src/gallium/drivers/v3d/v3dx_state.c b/src/gallium/drivers/v3d/v3dx_state.c
+index 9d07ef97c1a52e5867d6c41f720e5208f6b2e10c..42ed86af5e7c0d599794370152cccb3c7c8efead 100644
+--- a/src/gallium/drivers/v3d/v3dx_state.c
++++ b/src/gallium/drivers/v3d/v3dx_state.c
+@@ -1118,10 +1118,17 @@ v3dX(create_texture_shader_state_bo)(struct v3d_context *v3d,
+ 
+         v3dx_pack(map, TEXTURE_SHADER_STATE, tex) {
+                 if (prsc->target != PIPE_BUFFER) {
++                        /* v3d_update_shadow_texture copies source mip first+i
++                         * to mip i of the tiled shadow. Keep the logical view
++                         * for queries. A separate stencil plane is not a copy.
++                         */
++                        const bool shadow = prsc->target == PIPE_TEXTURE_2D &&
++                                            prsc != cso->texture &&
++                                            cso->format != PIPE_FORMAT_X32_S8X24_UINT;
+                         v3d_setup_texture_shader_state(&v3d->screen->devinfo,
+                                                        &tex, prsc,
+-                                                       cso->u.tex.first_level,
+-                                                       cso->u.tex.last_level,
++                                                       shadow ? 0 : cso->u.tex.first_level,
++                                                       shadow ? prsc->last_level : cso->u.tex.last_level,
+                                                        cso->u.tex.first_layer,
+                                                        cso->u.tex.last_layer,
+                                                        cso->target == PIPE_TEXTURE_CUBE_ARRAY);

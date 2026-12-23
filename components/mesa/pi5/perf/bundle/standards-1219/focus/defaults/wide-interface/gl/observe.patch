@@ -1,0 +1,10 @@
+--- a/src/gallium/drivers/v3d/v3d_program.c
++++ b/src/gallium/drivers/v3d/v3d_program.c
+@@ -2589,6 +2589,7 @@
+                 return false;
+ #undef HW_OK
+         struct vpm_config bin, render;
++        fprintf(stderr, "WIDTH tess=%u bin=%u tcs=%u tes=%u\n", p->tes->prog_data.tes->num_inputs, p->tes_bin->prog_data.tes->num_inputs, p->tcs->prog_data.tcs->vpm_output_size, p->tes->prog_data.tes->vpm_output_size);
+         return v3d_compute_vpm_config(&v3d->screen->devinfo,
+                                       p->cs->prog_data.vs, p->vs->prog_data.vs,
+                                       p->tcs_bin->prog_data.tcs, p->tcs->prog_data.tcs,

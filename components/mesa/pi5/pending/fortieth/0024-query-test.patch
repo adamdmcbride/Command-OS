@@ -1,0 +1,30 @@
+diff --git a/src/gallium/drivers/v3d/register.cpp b/src/gallium/drivers/v3d/register.cpp
+index acdefb4..90516dc 100644
+--- a/src/gallium/drivers/v3d/register.cpp
++++ b/src/gallium/drivers/v3d/register.cpp
+@@ -53,7 +53,8 @@ extern "C" bool register_trial_stages(pipe_screen *dev,bool noop,pipe_shader_cap
+     }
+     base->max_shader_patch_varyings=30;
+     base->supported_prim_modes|=BITFIELD_BIT(MESA_PRIM_PATCHES);
+-    base->supported_prim_modes_with_restart&=~BITFIELD_BIT(MESA_PRIM_PATCHES);
++    base->patch_restart_on_gpu=true;
++    base->supported_prim_modes_with_restart|=BITFIELD_BIT(MESA_PRIM_PATCHES);
+     fprintf(stderr,"PRIVATE_STAGE_REGISTRATION %s\n",name);
+     return true;
+ }
+diff --git a/src/mesa/state_tracker/st_extensions.c b/src/mesa/state_tracker/st_extensions.c
+index 7c73828..7b57dba 100644
+--- a/src/mesa/state_tracker/st_extensions.c
++++ b/src/mesa/state_tracker/st_extensions.c
+@@ -358,7 +358,10 @@ void st_init_limits(struct pipe_screen *screen,
+       screen->caps.prefer_imm_arrays_as_constbuf;
+    c->GLSLTessLevelsAsInputs =
+       screen->caps.glsl_tess_levels_as_inputs;
+-   c->PrimitiveRestartForPatches = false;
++   c->PrimitiveRestartForPatches = screen->caps.patch_restart_on_gpu &&
++                                   (screen->caps.supported_prim_modes_with_restart &
++                                    screen->caps.supported_prim_modes &
++                                    BITFIELD_BIT(MESA_PRIM_PATCHES)) != 0;
+ 
+    unsigned vertex_pipeline_max_combined_texture_image_units =
+       c->Program[MESA_SHADER_VERTEX].MaxTextureImageUnits +

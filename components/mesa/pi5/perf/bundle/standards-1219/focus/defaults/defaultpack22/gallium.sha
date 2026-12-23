@@ -1,0 +1,9 @@
+6672f80b028f03a27742fde58cd46e2c544457e5ce4002f265a6407272dfa468  ../relay/wait.patch
+b0c4e1c457dc3dbaf558fdc849e828e16250875d83912dad0868ef76de4a4a7a  ../relay/flush.patch
+17b0980dd1b5c1e32d213f98a80b8758c85f51f018c74e3b6ba5807e05c6dc48  ../synchronization/gl/failure.patch
+415eeb24c51b5cab946efba3856f87017125cc385624c939f2284118c5abaed3  ../coverage/gl/bits.patch
+a6c55868e014fa0e0862470811ee659679ea51c8b96ac69044bacf79e50587a6  ../coverage/es/samples.patch
+2f49c12838199181288822640011ba44d4cc4f34b060868308c38c1a16dd4ccf  ../wide-interface/gl/wide.patch
+f9eceea78411c36010020789bde8149b88dcbdd70ae3b036ed1c710d780485fa  ../wayland-retry/retry.patch
+40cbbcb5f50c5a86266e4b130eaec5f257bac11499649c77ef3b978134c69749  ../features-1221/egl/luminance.patch
+665d59dddd58b5f4999a7e41a9c65d2e5646c1f41d89a1c70aa475a596dbd1bc  ../features-1221/es/draw-feedback.patch

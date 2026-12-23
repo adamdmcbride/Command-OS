@@ -1,0 +1,43 @@
+--- a/servers/rendering/rendering_device_driver.h
++++ b/servers/rendering/rendering_device_driver.h
+@@ -414,0 +415,2 @@
++	// Optional, non-consuming readiness hint. A false result retains the original selection.
++	virtual bool fence_is_signaled(FenceID p_fence) { return false; }
+--- a/servers/rendering/rendering_device.cpp
++++ b/servers/rendering/rendering_device.cpp
+@@ -8010,0 +8011,20 @@
++		// Submitted workers clear their staging offset after the fence wait.
++		// Avoid growing a buffer only if a large enough one is already done.
++		if (transfer_worker && transfer_worker_busy && transfer_worker_full &&
++				transfer_worker->staging_buffer_size_allocated < p_transfer_size) {
++			for (uint32_t i = 0; i < transfer_worker_pool_available_list.size(); i++) {
++				if (i == available_list_index) {
++					continue;
++				}
++				TransferWorker *other = transfer_worker_pool[transfer_worker_pool_available_list[i]];
++				other->thread_mutex.lock();
++				if (other->submitted && other->staging_buffer_size_allocated >= p_transfer_size &&
++						driver->fence_is_signaled(other->command_fence)) {
++					transfer_worker->thread_mutex.unlock();
++					transfer_worker = other;
++					available_list_index = i;
++					break;
++				}
++				other->thread_mutex.unlock();
++			}
++		}
+--- a/drivers/vulkan/rendering_device_driver_vulkan.h
++++ b/drivers/vulkan/rendering_device_driver_vulkan.h
+@@ -375,0 +376 @@
++	virtual bool fence_is_signaled(FenceID p_fence) override final;
+--- a/drivers/vulkan/rendering_device_driver_vulkan.cpp
++++ b/drivers/vulkan/rendering_device_driver_vulkan.cpp
+@@ -3334,0 +3335,8 @@
++}
++
++bool RenderingDeviceDriverVulkan::fence_is_signaled(FenceID p_fence) {
++	const Fence *fence = (const Fence *)p_fence.id;
++	const VkResult status = vkGetFenceStatus(vk_device, fence->vk_fence);
++	ERR_FAIL_COND_V_MSG(status != VK_SUCCESS && status != VK_NOT_READY, false,
++			vformat("Couldn't query Vulkan fence (VkResult error %d).", status));
++	return status == VK_SUCCESS;

@@ -1,0 +1,52 @@
+{
+  "host": "Pi 5 · boardup2",
+  "gpu": "V3D 7.1.10.2",
+  "tier": "instant",
+  "benchmark": "vkpeak-bounded",
+  "case": "fp32-scalar",
+  "quality": "65536 invocations × 16 loops · 6 pairs · 8 MiB",
+  "resolution": "compute",
+  "executable": {
+    "path": "/suite/fixed",
+    "sha256": "9e979790aec99812953a988d3c03d2c922e7e51b5e136084747394c2126ea791"
+  },
+  "loader": {
+    "path": "/usr/lib/libvulkan.so.1.4.309",
+    "sha256": "ab5faeca1e636dcefeb7563da5ff73a8175fc7d14ed90c887e31ab430cfa24a4"
+  },
+  "original": {
+    "label": "Debian Mesa 25.0.7-2+deb13u1",
+    "library": {
+      "path": "/suite/original/libvulkan_broadcom.so",
+      "sha256": "30ee2fd61aa7f1db971304d8b10b4349d32325177e3d7f2dd965228cfbeb8c39"
+    },
+    "driver_info": "V3DV Mesa / Mesa 25.0.7-2+deb13u1",
+    "icd": {
+      "path": "/suite/original.json",
+      "sha256": "cc6a39be2dbda588408330cb0172f97f4d1eab44de94c92a894913d0d817246e"
+    }
+  },
+  "modified": {
+    "label": "Command de4ef02374f7",
+    "library": {
+      "path": "/suite/modified/libvulkan_broadcom.so",
+      "sha256": "e7bd83995c5f5df680df59a97fa14e532fd7bc971b5a1835dc0043c66b38ffbe"
+    },
+    "driver_info": "V3DV Mesa / Mesa 27.0.0-devel (git-5040b58efe)",
+    "icd": {
+      "path": "/suite/modified.json",
+      "sha256": "a4bb12ac6ffeaed4bfb4312614f7c56d5aaed06da2831fa7398e29050c7ace10"
+    }
+  },
+  "args": [
+    "0",
+    "fp32-scalar"
+  ],
+  "timeout_s": 15,
+  "assets": [
+    {
+      "path": "/suite/modified/libdisplay-info.so.2",
+      "sha256": "f0eb42a867019d823099d5f50b943c54e47a06dfe0729ebc83ead2271ffbc49d"
+    }
+  ]
+}

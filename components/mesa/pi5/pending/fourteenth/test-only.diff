@@ -1,0 +1,10 @@
+diff --git a/src/gallium/meson.build b/src/gallium/meson.build
+index 0a89af7eb29..068d066465a 100644
+--- a/src/gallium/meson.build
++++ b/src/gallium/meson.build
+@@ -268,3 +268,5 @@ if with_torx
+   subdir('frontends/torx')
+   subdir('targets/torx')
+ endif
++
++subdir('geometry-check')

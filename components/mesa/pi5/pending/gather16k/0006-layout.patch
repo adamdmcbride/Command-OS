@@ -1,0 +1,14 @@
+--- a/src/gallium/drivers/v3d/v3d_resource.h
++++ b/src/gallium/drivers/v3d/v3d_resource.h
+@@ -52,7 +52,10 @@ struct v3d_resource {
+         struct pipe_resource base;
+         struct v3d_bo *bo;
+         struct renderonly_scanout *scanout;
+-        struct v3d_resource_slice slices[V3D_MAX_MIP_LEVELS];
++        /* Keep the complete 14-bit TMU mip tree addressable independently
++         * of the maximum image dimension advertised by the screen.
++         */
++        struct v3d_resource_slice slices[15];
+         uint32_t cube_map_stride;
+         uint32_t sand_col128_stride;
+         uint32_t size;

@@ -1,0 +1,10 @@
+--- a/src/gallium/drivers/v3d/v3d_job.c
++++ b/src/gallium/drivers/v3d/v3d_job.c
+@@ -691,6 +691,7 @@
+ 
+         struct v3d_device_info *devinfo = &job->v3d->screen->devinfo;
+         v3d_X(devinfo, job_emit_enable_double_buffer)(job);
++        fprintf(stderr, "TILE_OVERLAP width=%u height=%u tile=%ux%u draws=%u geom=%u render=%u load=%u store=%u\n", job->draw_width, job->draw_height, job->tile_desc.width, job->tile_desc.height, job->draw_calls_queued, job->double_buffer_score.geom, job->double_buffer_score.render, job->load, job->store);
+ }
+ 
+ /**

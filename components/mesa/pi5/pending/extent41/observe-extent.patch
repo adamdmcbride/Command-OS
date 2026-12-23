@@ -1,0 +1,141 @@
+diff --git a/src/gallium/drivers/v3d/v3d_point.cpp b/src/gallium/drivers/v3d/v3d_point.cpp
+index 4b5f5a7..2daff6b 100644
+--- a/src/gallium/drivers/v3d/v3d_point.cpp
++++ b/src/gallium/drivers/v3d/v3d_point.cpp
+@@ -112,6 +112,9 @@ v3d_point_variant(nir_shader *s, v3d_point_mode shape, const pipe_sampler_state
+         if (ins->type != nir_instr_type_tex)
+             continue;
+         auto *t = nir_instr_as_tex(ins);
++        fprintf(stderr,"SHAPE stage=%u op=%u sources=%u coords=%u components=%u type=%u\n",
++                unsigned(s->info.stage), unsigned(t->op), unsigned(t->num_srcs),
++                unsigned(t->coord_components), unsigned(t->def.num_components), unsigned(t->dest_type));
+         if (t->texture_index != 0 || t->is_array || t->is_shadow || t->is_sparse ||
+             t->sampler_dim != (cube ? GLSL_SAMPLER_DIM_CUBE : GLSL_SAMPLER_DIM_2D))
+             return POINT_DENY;
+@@ -456,6 +459,26 @@ v3d_point_lower(nir_shader *s, v3d_point_mode mode)
+     PointOptions config{mode,extent};
+     nir_shader_tex_pass(s,lower,nir_metadata_control_flow,&config);
+     nir_validate_shader(s,"V3D single-column point fetch");
++    if (s->info.stage == MESA_SHADER_FRAGMENT) {
++        unsigned base=0, tail=0, deriv=0;
++        nir_foreach_function_impl(fn, s) nir_foreach_block(block, fn) nir_foreach_instr(ins, block) {
++            if (ins->type == nir_instr_type_tex) {
++                auto *tex = nir_instr_as_tex(ins);
++                base += tex->op == nir_texop_txf && tex->is_array && tex->coord_components == 3;
++                tail += (tex->op == nir_texop_txl || tex->op == nir_texop_txf) &&
++                        !tex->is_array && !tex->texture_index;
++                if (tex->op == nir_texop_txf && !tex->is_array && !tex->texture_index)
++                    fprintf(stderr, "TAIL_INTEGER dim=%u coords=%u\n", unsigned(tex->sampler_dim),
++                            unsigned(tex->coord_components));
++            }
++            if (ins->type == nir_instr_type_intrinsic) {
++                auto op = nir_instr_as_intrinsic(ins)->intrinsic;
++                deriv += op == nir_intrinsic_ddx || op == nir_intrinsic_ddy;
++            }
++        }
++        fprintf(stderr,"FS_LOWER mode=%u fetch=%u tail=%u derivatives=%u\n",
++                unsigned(mode),base,tail,deriv);
++    }
+ }
+ 
+ extern "C" void
+diff --git a/src/gallium/drivers/v3d/v3d_screen.c b/src/gallium/drivers/v3d/v3d_screen.c
+index 8737c9d..8aaa895 100644
+--- a/src/gallium/drivers/v3d/v3d_screen.c
++++ b/src/gallium/drivers/v3d/v3d_screen.c
+@@ -40,6 +40,8 @@
+ #include "util/xmlconfig.h"
+ 
+ #include <xf86drm.h>
++#include <sys/stat.h>
++#include <errno.h>
+ #include "v3d_screen.h"
+ #include "screen_opts.h"
+ #include "v3d_context.h"
+@@ -339,6 +341,19 @@ v3d_init_screen_caps(struct v3d_screen *screen)
+         /* Texturing. */
+         caps->max_texture_2d_size =
+                 screen->nonmsaa_texture_size_limit ? 7680 : V3D_MAX_IMAGE_DIMENSION;
++        /* Negative and positive API plumbing fixture only. Never use on a board. */
++        struct stat node;
++        const char *preload = getenv("LD_PRELOAD");
++        if (lstat("/dev/dri",&node) == -1 && errno == ENOENT &&
++            lstat("/sys/class/drm/card0",&node) == -1 && errno == ENOENT &&
++            preload && strstr(preload,"libv3d_noop_drm_shim.so")) {
++                fprintf(stderr,"MOCK_2D_LIMIT original=%u test=16384\n",caps->max_texture_2d_size);
++                caps->max_texture_2d_size=16384;
++                fprintf(stderr,"MOCK_MB original=%u test=1366\n",caps->max_texture_mb);
++                caps->max_texture_mb=1366;
++        } else {
++                abort();
++        }
+         caps->max_texture_cube_levels =
+         caps->max_texture_3d_levels = V3D_MAX_MIP_LEVELS;
+         caps->max_texture_array_layers = V3D_MAX_ARRAY_LAYERS;
+diff --git a/src/gallium/drivers/v3d/v3d_uniforms.c b/src/gallium/drivers/v3d/v3d_uniforms.c
+index 6a0bb72..a2707de 100644
+--- a/src/gallium/drivers/v3d/v3d_uniforms.c
++++ b/src/gallium/drivers/v3d/v3d_uniforms.c
+@@ -141,6 +141,8 @@ write_tmu_p0(struct v3d_job *job,
+                 texstate->num_textures == 1 && texstate->textures[0] &&
+                 v3d_sampler_view(texstate->textures[0])->point_mode == POINT_CHAIN &&
+                 (bound->point_mode & POINT_CHAIN) == POINT_CHAIN;
++        if (texstate == &ctx->tex[MESA_SHADER_FRAGMENT] && bound && bound->point_mode)
++                fprintf(stderr,"FS_TMU unit=%d secondary=%d mode=%u\n",unit,chain_base,bound->point_mode);
+         if (chain_base)
+                 unit = 0;
+         struct pipe_sampler_view *psview = texstate->textures[unit];
+@@ -239,6 +241,22 @@ write_tmu_p1(struct v3d_job *job,
+         cl_aligned_reloc(&job->indirect, uniforms,
+                          v3d_resource(sampler->sampler_state)->bo,
+                          sampler->sampler_state_offset[variant] | p1_packed);
++        if (!unit && texstate == &ctx->tex[MESA_SHADER_FRAGMENT] && ctx->prog.fs) {
++                struct v3d_sampler_state *orig = v3d_sampler_state(psampler);
++                struct v3d_bo *a = v3d_resource(orig->sampler_state)->bo;
++                struct v3d_bo *b = v3d_resource(sampler->sampler_state)->bo;
++                uint32_t o = orig->sampler_state_offset[variant];
++                uint32_t v = sampler->sampler_state_offset[variant];
++                if (!a->map || !b->map || o+8 > a->size || v+8 > b->size)
++                        abort();
++                uint32_t wire, base[2], selected[2];
++                memcpy(&wire, (const char *)*uniforms - 4, 4);
++                memcpy(base, (const char *)a->map + o, 8);
++                memcpy(selected, (const char *)b->map + v, 8);
++                fprintf(stderr, "P1 mode=%u wire=%u flags=%u orig=%u actual=%u base=%08x/%08x picked=%08x/%08x\n",
++                        ctx->prog.fs->point_mode, wire, p1_packed,
++                        a->offset+o, b->offset+v, base[0], base[1], selected[0], selected[1]);
++        }
+ }
+ 
+ struct v3d_cl_reloc
+diff --git a/src/gallium/drivers/v3d/v3dx_draw.c b/src/gallium/drivers/v3d/v3dx_draw.c
+index 82d8a56..0d02fd1 100644
+--- a/src/gallium/drivers/v3d/v3dx_draw.c
++++ b/src/gallium/drivers/v3d/v3dx_draw.c
+@@ -1182,6 +1182,11 @@ v3d_draw_vbo(struct pipe_context *pctx, const struct pipe_draw_info *info,
+                         point = v3d_point_variant(v3d->prog.bind_fs->base.ir.nir,
+                                                   sv->point_mode,
+                                                   tex->num_samplers ? tex->samplers[0] : NULL);
++                        const struct pipe_sampler_state *samp = tex->samplers[0];
++                        fprintf(stderr,"FS_VIEW mode=%u sampler=%u filters=%u/%u/%u range=%g/%g\n",
++                                point,tex->num_samplers,samp?samp->min_img_filter:99,
++                                samp?samp->mag_img_filter:99,samp?samp->min_mip_filter:99,
++                                samp?samp->min_lod:0,samp?samp->max_lod:0);
+                         if (point & POINT_RECT)
+                                 point_extent = image->base.width0 | ((uint32_t)image->base.height0 << 16);
+                         if (point == POINT_DENY ||
+diff --git a/src/gallium/drivers/v3d/v3dx_state.c b/src/gallium/drivers/v3d/v3dx_state.c
+index 6ca4fa7..be0bed1 100644
+--- a/src/gallium/drivers/v3d/v3dx_state.c
++++ b/src/gallium/drivers/v3d/v3dx_state.c
+@@ -1070,6 +1070,10 @@ v3dX(create_texture_shader_state_bo)(struct v3d_context *v3d,
+                 if (so->point_mode != POINT_NORMAL && !rsc->bo->private)
+                         so->point_mode = POINT_DENY;
+         }
++        if (prsc->width0 > 8192 || prsc->height0 > 8192)
++                fprintf(stderr,"LARGE_VIEW shape=%ux%u bind=%u flags=%u fmt=%u mode=%u levels=%u:%u layers=%u\n",
++                        prsc->width0, prsc->height0, prsc->bind, prsc->flags, prsc->format,
++                        so->point_mode, cso->u.tex.first_level, cso->u.tex.last_level, shape.layers);
+         const bool face_view = V3D_VERSION == 71 &&
+                                cso->target == PIPE_TEXTURE_CUBE_ARRAY;
+         u_upload_alloc_ref(v3d->state_uploader, 0,

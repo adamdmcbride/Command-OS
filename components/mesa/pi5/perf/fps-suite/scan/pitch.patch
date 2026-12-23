@@ -1,0 +1,61 @@
+--- a/drivers/gpu/drm/vc4/vc4_plane.c
++++ b/drivers/gpu/drm/vc4/vc4_plane.c
+@@ -72,6 +72,33 @@
+ }
+ #include "vc4_regs.h"
+ 
++/* Check the value before VC4_SET_FIELD can warn and mask the pitch. */
++static u32 vc6_uif_checked_pitch(u32 lines, u32 stride, int mode)
++{
++	u64 pitch;
++
++	switch (mode) {
++	case 0:
++		pitch = lines;
++		break;
++	case 1:
++		pitch = lines / 8;
++		break;
++	case 2:
++		pitch = stride;
++		break;
++	case 3:
++		pitch = (u64)lines * 128;
++		break;
++	default:
++		return 0;
++	}
++	if (pitch > FIELD_MAX(SCALER6_PTR2_PITCH_MASK))
++		return 0;
++
++	return (u32)pitch;
++}
++
+ static const struct hvs_format {
+ 	u32 drm; /* DRM_FORMAT_* */
+ 	u32 hvs; /* HVS_FORMAT_* */
+@@ -1872,20 +1899,10 @@
+ 		}
+ 
+ 		tiling = SCALER6_CTL0_ADDR_MODE_UIF;
+-		switch (vc4_uif_pitch_mode) {
+-		case 1:
+-			pitch0 = col_lines / 8;
+-			break;
+-		case 2:
+-			pitch0 = fb->pitches[0];
+-			break;
+-		case 3:
+-			pitch0 = col_lines * 128;
+-			break;
+-		default:
+-			pitch0 = col_lines;
+-			break;
+-		}
++		pitch0 = vc6_uif_checked_pitch(col_lines, fb->pitches[0],
++					       READ_ONCE(vc4_uif_pitch_mode));
++		if (!pitch0)
++			return -EINVAL;
+ 		pitch0 = VC4_SET_FIELD(pitch0, SCALER6_PTR2_PITCH);
+ 		break;
+ 	}

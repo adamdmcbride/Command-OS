@@ -1,0 +1,220 @@
+diff --git a/src/broadcom/compiler/v3d_compiler.h b/src/broadcom/compiler/v3d_compiler.h
+index aca2881..07e5cc2 100644
+--- a/src/broadcom/compiler/v3d_compiler.h
++++ b/src/broadcom/compiler/v3d_compiler.h
+@@ -367,6 +367,10 @@ struct v3d_key {
+          */
+         uint32_t sampler_buffer_rgb32;
+         uint32_t command_cube_mask;
++        /* Gallium store variants, indexed by shader image unit. Both disk
++         * and in-memory caches serialize this entire key.
++         */
++        uint16_t command_store_formats[64];
+ 
+         bool is_last_geometry_stage;
+         bool robust_uniform_access;
+diff --git a/src/gallium/drivers/v3d/meson.build b/src/gallium/drivers/v3d/meson.build
+index 35c121b..21c0db5 100644
+--- a/src/gallium/drivers/v3d/meson.build
++++ b/src/gallium/drivers/v3d/meson.build
+@@ -3,6 +3,7 @@
+ 
+ files_libv3d = files(
+   'cube_nir.cpp',
++  'store_nir.cpp',
+   'v3d_blit.c',
+   'v3d_bufmgr.c',
+   'v3d_bufmgr.h',
+diff --git a/src/gallium/drivers/v3d/store_nir.cpp b/src/gallium/drivers/v3d/store_nir.cpp
+new file mode 100644
+index 0000000..457f002
+--- /dev/null
++++ b/src/gallium/drivers/v3d/store_nir.cpp
+@@ -0,0 +1,88 @@
++// SPDX-License-Identifier: MIT
++// Only operate on a cloned variant. Reuse V3D's existing per-format packing.
++#include "compiler/nir/nir_builder.h"
++#include "util/format/u_format.h"
++#include "store_nir.h"
++#include <vector>
++
++namespace {
++nir_intrinsic_instr *untyped(nir_instr *instr) {
++    if (instr->type != nir_instr_type_intrinsic)
++        return nullptr;
++    auto store = nir_instr_as_intrinsic(instr);
++    return store->intrinsic == nir_intrinsic_image_store &&
++           nir_intrinsic_format(store) == PIPE_FORMAT_NONE ? store : nullptr;
++}
++
++bool matches(nir_intrinsic_instr *store, pipe_format format) {
++    if (format == PIPE_FORMAT_NONE || unsigned(format) >= PIPE_FORMAT_COUNT)
++        return false;
++    auto base = nir_alu_type_get_base_type(nir_intrinsic_src_type(store));
++    if (util_format_is_pure_uint(format))
++        return base == nir_type_uint;
++    if (util_format_is_pure_sint(format))
++        return base == nir_type_int;
++    return base == nir_type_float;
++}
++}
++
++uint64_t command_store_units(nir_shader *s) {
++    uint64_t used = 0;
++    nir_foreach_function_impl(impl, s) nir_foreach_block(block, impl)
++        nir_foreach_instr(instr, block) {
++            auto store = untyped(instr);
++            if (!store)
++                continue;
++            if (!nir_src_is_const(store->src[0]))
++                return UINT64_MAX;
++            unsigned i = nir_src_as_uint(store->src[0]);
++            if (i >= 64)
++                return UINT64_MAX;
++            used |= UINT64_C(1) << i;
++        }
++    return used;
++}
++
++void command_format_stores(nir_shader *s, const uint16_t formats[64]) {
++    nir_foreach_function_impl(impl, s) {
++        // Inserting a conditional splits the current block. Save instruction
++        // pointers first so generated stores are never visited a second time.
++        std::vector<nir_intrinsic_instr *> pending;
++        nir_foreach_block(block, impl) nir_foreach_instr(ins, block)
++            if (auto store = untyped(ins))
++                pending.push_back(store);
++        if (pending.empty())
++            continue;
++
++        auto b = nir_builder_create(impl);
++        for (auto store : pending) {
++            if (nir_src_is_const(store->src[0])) {
++                auto i = nir_src_as_uint(store->src[0]);
++                if (i < 64 && matches(store, pipe_format(formats[i])))
++                    nir_intrinsic_set_format(store, pipe_format(formats[i]));
++                else
++                    nir_instr_remove_v(&store->instr);
++                continue;
++            }
++
++            // V3D requires an immediate unit number. Only one matching,
++            // writable binding may receive the original store. An invalid,
++            // out-of-range or unbound index must never alias another unit.
++            b.cursor = nir_before_instr(&store->instr);
++            for (unsigned i = 0; i < 64; ++i) {
++                auto format = pipe_format(formats[i]);
++                if (!matches(store, format))
++                    continue;
++                auto eq = nir_ieq_imm(&b, store->src[0].ssa, i);
++                auto branch = nir_push_if(&b, eq);
++                auto copy = nir_instr_as_intrinsic(nir_instr_clone(s, &store->instr));
++                copy->src[0] = nir_src_for_ssa(nir_imm_int(&b, i));
++                nir_intrinsic_set_format(copy, format);
++                nir_builder_instr_insert(&b, &copy->instr);
++                nir_pop_if(&b, branch);
++            }
++            nir_instr_remove_v(&store->instr);
++        }
++        nir_progress(true, impl, nir_metadata_none);
++    }
++}
+diff --git a/src/gallium/drivers/v3d/store_nir.h b/src/gallium/drivers/v3d/store_nir.h
+new file mode 100644
+index 0000000..52a92f3
+--- /dev/null
++++ b/src/gallium/drivers/v3d/store_nir.h
+@@ -0,0 +1,11 @@
++// SPDX-License-Identifier: MIT
++#pragma once
++#include "compiler/nir/nir.h"
++#ifdef __cplusplus
++extern "C" {
++#endif
++uint64_t command_store_units(nir_shader *s);
++void command_format_stores(nir_shader *s, const uint16_t formats[64]);
++#ifdef __cplusplus
++}
++#endif
+diff --git a/src/gallium/drivers/v3d/v3d_context.h b/src/gallium/drivers/v3d/v3d_context.h
+index 2027d8a..2337ed8 100644
+--- a/src/gallium/drivers/v3d/v3d_context.h
++++ b/src/gallium/drivers/v3d/v3d_context.h
+@@ -237,6 +237,7 @@ struct v3d_uncompiled_shader {
+         uint32_t program_id;
+         /** How many variants of this program were compiled, for shader-db. */
+         uint32_t compiled_variant_count;
++        uint64_t command_store_mask;
+         struct pipe_shader_state base;
+         uint32_t num_tf_outputs;
+         struct v3d_varying_slot *tf_outputs;
+diff --git a/src/gallium/drivers/v3d/v3d_program.c b/src/gallium/drivers/v3d/v3d_program.c
+index 5fac0da..22f4aab 100644
+--- a/src/gallium/drivers/v3d/v3d_program.c
++++ b/src/gallium/drivers/v3d/v3d_program.c
+@@ -38,6 +38,7 @@
+ #include "compiler/v3d_compiler.h"
+ #include "v3d_context.h"
+ #include "cube_variant.hpp"
++#include "store_nir.h"
+ /* packets here are the same across V3D versions. */
+ #include "broadcom/cle/v3d_packet_v42_pack.h"
+ 
+@@ -411,6 +412,8 @@ v3d_uncompiled_shader_create(struct pipe_context *pctx,
+ 
+         so->base.type = PIPE_SHADER_IR_NIR;
+         so->base.ir.nir = s;
++        so->command_store_mask =
++                v3d->screen->devinfo.ver == 71 ? command_store_units(s) : 0;
+ 
+         /* Generate blake3 from NIR for caching */
+         struct blob blob;
+@@ -488,6 +491,20 @@ v3d_get_compiled_shader(struct v3d_context *v3d,
+ {
+         nir_shader *s = uncompiled->base.ir.nir;
+         struct hash_table *ht = v3d->prog.cache[s->info.stage];
++        if (uncompiled->command_store_mask) {
++                STATIC_ASSERT(PIPE_MAX_SHADER_IMAGES ==
++                              ARRAY_SIZE(key->command_store_formats));
++                struct v3d_shaderimg_stateobj *images = &v3d->shaderimg[s->info.stage];
++                uint64_t slots = uncompiled->command_store_mask;
++                while (slots) {
++                        unsigned i = u_bit_scan64(&slots);
++                        const struct pipe_image_view *view = &images->si[i].base;
++                        key->command_store_formats[i] =
++                                BITSET_TEST(images->enabled_mask, i) &&
++                                view->resource && (view->access & PIPE_IMAGE_ACCESS_WRITE)
++                                ? view->format : PIPE_FORMAT_NONE;
++                }
++        }
+         struct v3d_cache_key cache_key;
+         cache_key.key = key;
+         memcpy(cache_key.blake3, uncompiled->blake3, sizeof(cache_key.blake3));
+@@ -513,6 +530,11 @@ v3d_get_compiled_shader(struct v3d_context *v3d,
+                 uint64_t *qpu_insts;
+ 
+                 nir_shader *variant = command_cube_variant(s, key->command_cube_mask);
++                if (uncompiled->command_store_mask) {
++                        if (!variant)
++                                variant = nir_shader_clone(NULL, s);
++                        command_format_stores(variant, key->command_store_formats);
++                }
+                 qpu_insts = v3d_compile(v3d->screen->compiler, key,
+                                         &shader->prog_data.base, variant ? variant : s,
+                                         v3d_shader_debug_output,
+diff --git a/src/gallium/drivers/v3d/v3dx_state.c b/src/gallium/drivers/v3d/v3dx_state.c
+index 727eb2d..20447a1 100644
+--- a/src/gallium/drivers/v3d/v3dx_state.c
++++ b/src/gallium/drivers/v3d/v3dx_state.c
+@@ -1513,6 +1513,11 @@ v3d_set_shader_images(struct pipe_context *pctx,
+         }
+ 
+         v3d->dirty |= V3D_DIRTY_SHADER_IMAGE;
++        /* The image binding can change the program itself. Invalidate only
++         * this stage's variant, including trailing unbinds.
++         */
++        if (v3d->screen->devinfo.ver == 71)
++                v3d_flag_dirty_sampler_state(v3d, shader);
+ 
+         if (unbind_num_trailing_slots) {
+                 v3d_set_shader_images(pctx, shader, start + count,

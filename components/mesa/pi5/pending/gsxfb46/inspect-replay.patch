@@ -1,0 +1,69 @@
+--- a/src/gallium/drivers/v3d/v3dx_draw.c
++++ b/src/gallium/drivers/v3d/v3dx_draw.c
+@@ -1180,6 +1180,11 @@
+              const struct pipe_draw_start_count_bias *draws,
+              unsigned num_draws)
+ {
++        if (indirect && indirect->count_from_stream_output) {
++                const struct pipe_stream_output_target *t = indirect->count_from_stream_output;
++                fprintf(stderr,"REPLAY_REQUEST instances=%u offset=%u bytes=%u buffer=%u\n",
++                        info->instance_count, t->buffer_offset, t->buffer_size, indirect->buffer != NULL);
++        }
+         if (num_draws > 1) {
+                 util_draw_multi(pctx, info, drawid_offset, indirect, draws, num_draws);
+                 return;
+@@ -1668,12 +1673,28 @@
+                         uint32_t vert_count = so ?
+                                 v3d_stream_output_target_get_vertex_count(so) :
+                                 draws[0].count;
++                        const unsigned begin = cl_offset(&job->bcl);
+                         cl_emit(&job->bcl, VERTEX_ARRAY_INSTANCED_PRIMS, prim) {
+                                 prim.mode = hw_prim_type | prim_tf_enable;
+                                 prim.index_of_first_vertex = draws[0].start;
+                                 prim.number_of_instances = info->instance_count;
+                                 prim.instance_length = vert_count;
+                         }
++                        if (so) {
++                                const unsigned end = cl_offset(&job->bcl);
++                                if (end < begin || end - begin != 14 ||
++                                    end > job->bcl.size || !job->bcl.base)
++                                        abort();
++                                const uint8_t *bytes = (const uint8_t *)job->bcl.base + begin;
++                                uint32_t length, instances;
++                                memcpy(&length, bytes + 2, sizeof(length));
++                                memcpy(&instances, bytes + 6, sizeof(instances));
++                                if (bytes[0] != 38 || length != vert_count ||
++                                    instances != info->instance_count)
++                                        abort();
++                                fprintf(stderr,"REPLAY_PACKET type=instanced instances=%u length=%u bytes=%u\n",
++                                        info->instance_count,vert_count,(unsigned)cl_offset(&job->bcl)-begin);
++                        }
+                 } else {
+                         struct pipe_stream_output_target *so =
+                                 indirect && indirect->count_from_stream_output ?
+@@ -1681,11 +1702,25 @@
+                         uint32_t vert_count = so ?
+                                 v3d_stream_output_target_get_vertex_count(so) :
+                                 draws[0].count;
++                        const unsigned begin = cl_offset(&job->bcl);
+                         cl_emit(&job->bcl, VERTEX_ARRAY_PRIMS, prim) {
+                                 prim.mode = hw_prim_type | prim_tf_enable;
+                                 prim.length = vert_count;
+                                 prim.index_of_first_vertex = draws[0].start;
+                         }
++                        if (so) {
++                                const unsigned end = cl_offset(&job->bcl);
++                                if (end < begin || end - begin != 10 ||
++                                    end > job->bcl.size || !job->bcl.base)
++                                        abort();
++                                const uint8_t *bytes = (const uint8_t *)job->bcl.base + begin;
++                                uint32_t length;
++                                memcpy(&length, bytes + 2, sizeof(length));
++                                if (bytes[0] != 36 || length != vert_count)
++                                        abort();
++                                fprintf(stderr,"REPLAY_PACKET type=plain instances=%u length=%u bytes=%u\n",
++                                        info->instance_count,vert_count,(unsigned)cl_offset(&job->bcl)-begin);
++                        }
+                 }
+         }
+ 

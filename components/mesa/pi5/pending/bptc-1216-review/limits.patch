@@ -1,0 +1,40 @@
+--- a/verify.rs
++++ b/verify.rs
+@@ -169,6 +169,25 @@
+     hdr.push_str(&cs(256));
+     hdr.push_str("LARGE 4096x1024 bytes=4194304 ok=1\n");
+     hdr.push_str(tail);
++    let baseline = text("evidence/fixed/receipts/limits.out");
++    let anchor = "EXT GL GL_ARB_texture_buffer_range\n";
++    let added = "EXT GL GL_ARB_texture_compression_bptc\n";
++    assert_eq!(baseline.matches(anchor).count(), 1);
++    assert!(!baseline.contains("texture_compression_bptc"));
++    let expected = baseline.replacen(anchor, &format!("{anchor}{added}"), 1);
++    for v in ["fixed", "try4", "repeat"] {
++        let prefix = format!("evidence/{v}/receipts/limits");
++        assert_eq!(text(&format!("{prefix}.rc")), "0\n");
++        let log = text(&format!("{prefix}.err"));
++        let scratch = text("scratch");
++        for file in [
++            "observe.so", "libv3d_noop_drm_shim.so", "lab/libEGL_mesa.so.0",
++            "lab/libgallium-27.0.0-devel.so", "lab/libgbm.so.1", "lab/libexpat.so.1",
++        ] {
++            let tag = format!("calling init: {}/{file}\n", scratch.trim());
++            assert_eq!(log.matches(&tag).count(), 1, "{v} {file}");
++        }
++    }
+     for v in ["try4", "repeat"] {
+         let dir = format!("evidence/{v}/receipts");
+         for (name, want) in [("api", &streams[0]), ("draw", &streams[1]), ("nest", &hdr)] {
+@@ -196,10 +215,7 @@
+             }
+         }
+         let limits = text(&format!("{dir}/limits.out"));
+-        assert_eq!(
+-            limits.replace("EXT GL GL_ARB_texture_compression_bptc\n", ""),
+-            text("evidence/fixed/receipts/limits.out")
+-        );
++        assert_eq!(limits, expected);
+         for n in 41..=46 {
+             assert!(limits.contains(&format!("REQUEST GL {n} rejected 3009\n")))
+         }

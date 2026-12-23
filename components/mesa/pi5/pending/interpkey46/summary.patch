@@ -1,0 +1,11 @@
+--- pr1.cmd
++++ pr1.cmd
+@@ -134,7 +134,7 @@
+  done
+  for ext in diag rc out;do cmp "$log/qual-$arm.1.$ext" "$log/qual-$arm.2.$ext" ||bad=1;done
+  echo "$arm $qrc $(tail -1 "$target.out")" >>"$log/qual-summary"
+- echo "$arm $rc $(grep -c '^CHECKED ' "$target.out")" >>"$log/summary"
++ echo "$arm $rc $(grep -c '^CHECKED ' "$log/$arm.2.out")" >>"$log/summary"
+ done
+ for part in element array components;do git -C mesa-main apply -R "$src/$part.patch";done
+ echo "REPEAT_BAD=$bad"

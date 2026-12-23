@@ -1,0 +1,60 @@
+--- a/samples.cpp
++++ b/samples.cpp
+@@ -19,6 +19,41 @@
+ }
+ static unsigned accept, reject, wrong;
+ 
++static unsigned dispatches;
++static void record(GLuint program, const std::string &label) {
++    const bool array = label.find("Array") != std::string::npos;
++    const GLenum target = array ? GL_TEXTURE_2D_MULTISAMPLE_ARRAY : GL_TEXTURE_2D_MULTISAMPLE;
++    const GLenum format = label.find("isampler") != std::string::npos ? GL_RGBA8I :
++                          label.find("usampler") != std::string::npos ? GL_RGBA8UI : GL_RGBA8;
++    glUseProgram(program);
++    GLuint out{};
++    glGenBuffers(1, &out);
++    glBindBuffer(GL_SHADER_STORAGE_BUFFER, out);
++    glBufferData(GL_SHADER_STORAGE_BUFFER, 16, nullptr, GL_DYNAMIC_COPY);
++    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, out);
++    for (unsigned request : {1,4}) {
++        GLuint tex{};
++        glGenTextures(1, &tex);
++        glActiveTexture(GL_TEXTURE3);
++        glBindTexture(target, tex);
++        if (array) glTexStorage3DMultisample(target, request, format, 8, 8, 2, GL_TRUE);
++        else glTexStorage2DMultisample(target, request, format, 8, 8, GL_TRUE);
++        GLint actual{};
++        glGetTexLevelParameteriv(target, 0, GL_TEXTURE_SAMPLES, &actual);
++        require(glGetError() == GL_NO_ERROR && actual == 4, "multisample allocation");
++        glUniform1i(glGetUniformLocation(program, "s"), 3);
++        std::fprintf(stderr,"EXPECT %u %d\n",++dispatches,actual);
++        glDispatchCompute(1,1,1);
++        glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
++        glFlush();
++        require(glGetError() == GL_NO_ERROR, "dispatch");
++        std::fprintf(stderr,"END %u\n",dispatches);
++        glDeleteTextures(1, &tex);
++    }
++    glDeleteBuffers(1,&out);
++    glUseProgram(0);
++}
++
+ static void compile(const std::string &label, const std::string &source, bool expected) {
+     auto shader = glCreateShader(GL_COMPUTE_SHADER);
+     const char *text = source.c_str();
+@@ -39,6 +74,7 @@
+         GLint linked = 0;
+         glGetProgramiv(p, GL_LINK_STATUS, &linked);
+         require(linked && glGetUniformLocation(p, "s") >= 0, label.c_str());
++        if (label.find(" enabled") != std::string::npos) record(p,label);
+         glDeleteProgram(p);
+         ++accept;
+     } else ++reject;
+@@ -98,5 +134,6 @@
+     std::printf("COMPILE accepted=%u rejected=%u mismatches=%u\n",accept,reject,wrong);
+     require(eglMakeCurrent(d,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT) &&
+             eglDestroyContext(d,c) && eglTerminate(d), "cleanup");
+-    return wrong || accept+reject!=67;
++    std::printf("RECORD dispatches=%u\n",dispatches);
++    return wrong || accept+reject!=67 || dispatches != (updated ? 24u : 0u);
+ }

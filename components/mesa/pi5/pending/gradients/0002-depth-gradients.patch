@@ -1,0 +1,77 @@
+diff -urN a/src/gallium/drivers/v3d/cube_nir.cpp b/src/gallium/drivers/v3d/cube_nir.cpp
+--- a/src/gallium/drivers/v3d/cube_nir.cpp	2026-12-15 13:07:54
++++ b/src/gallium/drivers/v3d/cube_nir.cpp	2026-12-15 13:07:54
+@@ -34,19 +34,23 @@
+ 
+ static bool lower(nir_builder *b,nir_tex_instr *tex,void *data) {
+     if(tex->sampler_dim!=GLSL_SAMPLER_DIM_CUBE || tex->is_array ||
+-       tex->is_shadow || tex->is_sparse || tex->coord_components!=3 ||
++       tex->is_sparse || tex->coord_components!=3 ||
+        tex->texture_index>=32 || tex->texture_index!=tex->sampler_index ||
+        !(*static_cast<const uint32_t*>(data)&(1u<<tex->texture_index)))return false;
++    // Keep the hardware depth comparison and PCF. Only remap the position.
++    auto comparison=nir_get_tex_src(tex,nir_tex_src_comparator);
++    if(bool(comparison)!=tex->is_shadow)return false;
++    unsigned sources=tex->num_srcs-unsigned(tex->is_shadow);
+     auto coord=nir_get_tex_src(tex,nir_tex_src_coord);
+     if(!coord || coord->bit_size!=32 || coord->num_components!=3)return false;
+     b->cursor=nir_before_instr(&tex->instr);
+     if(tex->op==nir_texop_txl) {
+-        if(tex->num_srcs!=2 || !nir_get_tex_src(tex,nir_tex_src_lod))return false;
++        if(sources!=2 || !nir_get_tex_src(tex,nir_tex_src_lod))return false;
+     } else {
+         bool biased=tex->op==nir_texop_txb;
+         if(b->shader->info.stage!=MESA_SHADER_FRAGMENT ||
+-           (biased ? tex->num_srcs!=2 || !nir_get_tex_src(tex,nir_tex_src_bias)
+-                   : tex->op!=nir_texop_tex || tex->num_srcs!=1))return false;
++           (biased ? sources!=2 || !nir_get_tex_src(tex,nir_tex_src_bias)
++                   : tex->op!=nir_texop_tex || sources!=1))return false;
+         // Keep the LOD query in cube space. Adjacent pixels can select
+         // different faces, making derivatives of array UVs discontinuous.
+         auto level=nir_get_texture_lod(b,tex);
+@@ -73,7 +77,7 @@
+                            const pipe_sampler_state *state,unsigned unit) {
+     if(!view || !state || unit>=32 || view->target!=PIPE_TEXTURE_CUBE ||
+        view->u.tex.last_layer!=view->u.tex.first_layer+5 ||
+-       state->seamless_cube_map || state->compare_mode ||
++       state->seamless_cube_map ||
+        state->max_anisotropy>1 || state->lod_bias!=0)return 0;
+     return 1u<<unit;
+ }
+@@ -85,4 +89,12 @@
+         ralloc_free(shader);return nullptr;
+     }
+     return shader;
++}
++
++// textureGrad directions and derivatives must still have the same scale
++// when Mesa computes the quotient rule. Run before cube normalization.
++bool command_cube_gradients(nir_shader *shader) {
++    nir_lower_tex_options opts{};
++    opts.lower_txd_cube_map=true;
++    return nir_lower_tex(shader,&opts);
+ }
+diff -urN a/src/gallium/drivers/v3d/cube_variant.hpp b/src/gallium/drivers/v3d/cube_variant.hpp
+--- a/src/gallium/drivers/v3d/cube_variant.hpp	2026-12-15 13:07:54
++++ b/src/gallium/drivers/v3d/cube_variant.hpp	2026-12-15 13:07:54
+@@ -4,6 +4,7 @@
+ #ifdef __cplusplus
+ extern "C" {
+ #endif
++bool command_cube_gradients(nir_shader *shader);
+ uint32_t command_cube_mask(const struct pipe_sampler_view *view,
+                            const struct pipe_sampler_state *state,
+                            unsigned unit);
+diff -urN a/src/gallium/drivers/v3d/v3d_program.c b/src/gallium/drivers/v3d/v3d_program.c
+--- a/src/gallium/drivers/v3d/v3d_program.c	2026-12-15 13:07:54
++++ b/src/gallium/drivers/v3d/v3d_program.c	2026-12-15 13:07:54
+@@ -372,6 +372,9 @@
+                          type_size, (nir_lower_io_options)0);
+         }
+ 
++        if (v3d->screen->devinfo.ver == 71 && s->info.stage == MESA_SHADER_FRAGMENT)
++                command_cube_gradients(s);
++
+         NIR_PASS(_, s, nir_normalize_cubemap_coords);
+ 
+         NIR_PASS(_, s, nir_lower_load_const_to_scalar);

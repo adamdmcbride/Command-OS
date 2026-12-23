@@ -1,0 +1,13 @@
+diff --git a/src/gallium/auxiliary/tgsi/tgsi_exec.c b/src/gallium/auxiliary/tgsi/tgsi_exec.c
+index 6e4df17..66ced1b 100644
+--- a/src/gallium/auxiliary/tgsi/tgsi_exec.c
++++ b/src/gallium/auxiliary/tgsi/tgsi_exec.c
+@@ -3563,7 +3563,7 @@ exec_load_membuf(struct tgsi_exec_machine *mach,
+    for (int j = 0; j < TGSI_QUAD_SIZE; j++) {
+       if (size >= load_size && offset.u[j] <= (size - load_size)) {
+          for (int chan = 0; chan < load_size / 4; chan++)
+-            rgba[chan].u[j] = *(uint32_t *)(ptr + offset.u[j] + chan * 4);
++            memcpy(&rgba[chan].u[j], ptr + offset.u[j] + chan * 4, 4);
+       }
+    }
+ 

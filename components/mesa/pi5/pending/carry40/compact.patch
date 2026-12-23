@@ -1,0 +1,88 @@
+--- a/src/compiler/nir/nir_lower_io_indirect_loads.c
++++ b/src/compiler/nir/nir_lower_io_indirect_loads.c
+@@ -27,9 +27,14 @@
+ 
+ typedef struct {
+    nir_variable *var[INTERP_MODE_COUNT];
+-   nir_variable *centroid[INTERP_MODE_COUNT];
+-   nir_variable *sample[INTERP_MODE_COUNT];
+-   nir_variable **gs_vertices;
++   /* A shader cannot use both fragment interpolation and GS inputs. */
++   union {
++      struct {
++         nir_variable *centroid[INTERP_MODE_COUNT];
++         nir_variable *sample[INTERP_MODE_COUNT];
++      } fs;
++      nir_variable *gs_vertices[6]; /* triangles with adjacency */
++   };
+    unsigned first_comp;
+    unsigned last_comp;
+    bool declared;
+@@ -44,8 +49,6 @@
+     */
+    var_info input[NUM_TOTAL_VARYING_SLOTS];
+    var_info input_hi[NUM_TOTAL_VARYING_SLOTS];
+-   var_info output[NUM_TOTAL_VARYING_SLOTS];
+-   var_info output_hi[NUM_TOTAL_VARYING_SLOTS];
+ } lower_io_indir_loads_state;
+ 
+ static bool
+@@ -67,19 +70,22 @@
+ get_load_var(nir_intrinsic_instr *intr, lower_io_indir_loads_state *state)
+ {
+    nir_io_semantics sem = nir_intrinsic_io_semantics(intr);
+-   bool is_output = nir_is_output_load(intr);
++   assert(!nir_is_output_load(intr));
+    bool high = sem.high_dvec2 || sem.high_16bits;
+ 
+-   return is_output ? (high ? &state->output_hi[sem.location] :
+-                              &state->output[sem.location]) :
+-                      (high ? &state->input_hi[sem.location] :
+-                              &state->input[sem.location]);
++   return high ? &state->input_hi[sem.location] : &state->input[sem.location];
+ }
+ 
+ static nir_variable **
+ get_load_once_variable(nir_shader *shader, nir_intrinsic_instr *intr,
+                        lower_io_indir_loads_state *state)
+ {
++   /* Only TCS output loads are supported.  Writes can intervene, so
++    * reload them in place.  No per-output cache is needed.
++    */
++   if (nir_is_output_load(intr))
++      return NULL;
++
+    if (intr->intrinsic == nir_intrinsic_load_interpolated_input) {
+       /* FS input arrays are reloaded at every interpolate_at_offset/at_sample
+        * because we assume that the same inputs can also be interpolated at
+@@ -95,9 +101,9 @@
+       case nir_intrinsic_load_barycentric_pixel:
+          return &get_load_var(intr, state)->var[interp];
+       case nir_intrinsic_load_barycentric_centroid:
+-         return &get_load_var(intr, state)->centroid[interp];
++         return &get_load_var(intr, state)->fs.centroid[interp];
+       case nir_intrinsic_load_barycentric_sample:
+-         return &get_load_var(intr, state)->sample[interp];
++         return &get_load_var(intr, state)->fs.sample[interp];
+       default:
+          return NULL;
+       }
+@@ -123,16 +129,10 @@
+             return NULL;
+ 
+          var_info *var = get_load_var(intr, state);
+-         if (!var->gs_vertices) {
+-            var->gs_vertices = rzalloc_array(shader, nir_variable *, count);
+-            if (!var->gs_vertices)
+-               return NULL;
+-         }
++         if (v >= ARRAY_SIZE(var->gs_vertices))
++            return NULL;
+          return &var->gs_vertices[v];
+       }
+-   } else if (shader->info.stage == MESA_SHADER_TESS_CTRL && nir_is_output_load(intr)) {
+-      /* TCS output arrays are reloaded at every indirect load. */
+-      return NULL;
+    }
+ 
+    /* Other inputs can be loaded at the beginning. */

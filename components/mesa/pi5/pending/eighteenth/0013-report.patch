@@ -1,0 +1,150 @@
+diff --git a/src/mesa/main/report.cpp b/src/mesa/main/report.cpp
+new file mode 100644
+index 0000000..36e63b1
+--- /dev/null
++++ b/src/mesa/main/report.cpp
+@@ -0,0 +1,104 @@
++// SPDX-License-Identifier: MIT
++// Private diagnostic only. Read the inputs to the untouched version tests.
++// Generated from the predicates in this revision of Mesa main/version.c.
++#include "mtypes.h"
++#include <cstdio>
++extern "C" void report_stages(const gl_extensions *extensions,const gl_constants *consts,bool desktop){
++    if(desktop){
++        if(!(consts->GLSLVersion >= 400))fprintf(stderr,"GATE GL40 GLSLVersion=%u\n",unsigned(consts->GLSLVersion));
++        if(!(extensions->ARB_draw_buffers_blend))fprintf(stderr,"GATE GL40 ARB_draw_buffers_blend=%u\n",unsigned(extensions->ARB_draw_buffers_blend));
++        if(!(extensions->ARB_draw_indirect))fprintf(stderr,"GATE GL40 ARB_draw_indirect=%u\n",unsigned(extensions->ARB_draw_indirect));
++        if(!(extensions->ARB_gpu_shader5))fprintf(stderr,"GATE GL40 ARB_gpu_shader5=%u\n",unsigned(extensions->ARB_gpu_shader5));
++        if(!(extensions->ARB_gpu_shader_fp64))fprintf(stderr,"GATE GL40 ARB_gpu_shader_fp64=%u\n",unsigned(extensions->ARB_gpu_shader_fp64));
++        if(!(extensions->ARB_sample_shading))fprintf(stderr,"GATE GL40 ARB_sample_shading=%u\n",unsigned(extensions->ARB_sample_shading));
++        if(!(extensions->ARB_tessellation_shader))fprintf(stderr,"GATE GL40 ARB_tessellation_shader=%u\n",unsigned(extensions->ARB_tessellation_shader));
++        if(!(extensions->ARB_texture_buffer_object_rgb32))fprintf(stderr,"GATE GL40 ARB_texture_buffer_object_rgb32=%u\n",unsigned(extensions->ARB_texture_buffer_object_rgb32));
++        if(!(extensions->ARB_texture_cube_map_array))fprintf(stderr,"GATE GL40 ARB_texture_cube_map_array=%u\n",unsigned(extensions->ARB_texture_cube_map_array));
++        if(!(extensions->ARB_texture_query_lod))fprintf(stderr,"GATE GL40 ARB_texture_query_lod=%u\n",unsigned(extensions->ARB_texture_query_lod));
++        if(!(extensions->ARB_transform_feedback2))fprintf(stderr,"GATE GL40 ARB_transform_feedback2=%u\n",unsigned(extensions->ARB_transform_feedback2));
++        if(!(extensions->ARB_transform_feedback3))fprintf(stderr,"GATE GL40 ARB_transform_feedback3=%u\n",unsigned(extensions->ARB_transform_feedback3));
++        if(!(consts->GLSLVersion >= 410))fprintf(stderr,"GATE GL41 GLSLVersion=%u\n",unsigned(consts->GLSLVersion));
++        if(!(consts->MaxTextureSize >= 16384))fprintf(stderr,"GATE GL41 MaxTextureSize=%u\n",unsigned(consts->MaxTextureSize));
++        if(!(consts->MaxRenderbufferSize >= 16384))fprintf(stderr,"GATE GL41 MaxRenderbufferSize=%u\n",unsigned(consts->MaxRenderbufferSize));
++        if(!(consts->MaxCubeTextureLevels >= 15))fprintf(stderr,"GATE GL41 MaxCubeTextureLevels=%u\n",unsigned(consts->MaxCubeTextureLevels));
++        if(!(consts->Max3DTextureLevels >= 12))fprintf(stderr,"GATE GL41 Max3DTextureLevels=%u\n",unsigned(consts->Max3DTextureLevels));
++        if(!(consts->MaxArrayTextureLayers >= 2048))fprintf(stderr,"GATE GL41 MaxArrayTextureLayers=%u\n",unsigned(consts->MaxArrayTextureLayers));
++        if(!(extensions->ARB_ES2_compatibility))fprintf(stderr,"GATE GL41 ARB_ES2_compatibility=%u\n",unsigned(extensions->ARB_ES2_compatibility));
++        if(!(extensions->ARB_shader_precision))fprintf(stderr,"GATE GL41 ARB_shader_precision=%u\n",unsigned(extensions->ARB_shader_precision));
++        if(!(extensions->ARB_vertex_attrib_64bit))fprintf(stderr,"GATE GL41 ARB_vertex_attrib_64bit=%u\n",unsigned(extensions->ARB_vertex_attrib_64bit));
++        if(!(extensions->ARB_viewport_array))fprintf(stderr,"GATE GL41 ARB_viewport_array=%u\n",unsigned(extensions->ARB_viewport_array));
++        if(!(consts->GLSLVersion >= 420))fprintf(stderr,"GATE GL42 GLSLVersion=%u\n",unsigned(consts->GLSLVersion));
++        if(!(extensions->ARB_base_instance))fprintf(stderr,"GATE GL42 ARB_base_instance=%u\n",unsigned(extensions->ARB_base_instance));
++        if(!(extensions->ARB_conservative_depth))fprintf(stderr,"GATE GL42 ARB_conservative_depth=%u\n",unsigned(extensions->ARB_conservative_depth));
++        if(!(extensions->ARB_internalformat_query))fprintf(stderr,"GATE GL42 ARB_internalformat_query=%u\n",unsigned(extensions->ARB_internalformat_query));
++        if(!(extensions->ARB_shader_atomic_counters))fprintf(stderr,"GATE GL42 ARB_shader_atomic_counters=%u\n",unsigned(extensions->ARB_shader_atomic_counters));
++        if(!(extensions->ARB_shader_image_load_store))fprintf(stderr,"GATE GL42 ARB_shader_image_load_store=%u\n",unsigned(extensions->ARB_shader_image_load_store));
++        if(!(extensions->ARB_shading_language_420pack))fprintf(stderr,"GATE GL42 ARB_shading_language_420pack=%u\n",unsigned(extensions->ARB_shading_language_420pack));
++        if(!(extensions->ARB_shading_language_packing))fprintf(stderr,"GATE GL42 ARB_shading_language_packing=%u\n",unsigned(extensions->ARB_shading_language_packing));
++        if(!(extensions->ARB_texture_compression_bptc))fprintf(stderr,"GATE GL42 ARB_texture_compression_bptc=%u\n",unsigned(extensions->ARB_texture_compression_bptc));
++        if(!(extensions->ARB_transform_feedback_instanced))fprintf(stderr,"GATE GL42 ARB_transform_feedback_instanced=%u\n",unsigned(extensions->ARB_transform_feedback_instanced));
++        if(!(consts->GLSLVersion >= 430))fprintf(stderr,"GATE GL43 GLSLVersion=%u\n",unsigned(consts->GLSLVersion));
++        if(!(consts->Program[MESA_SHADER_VERTEX].MaxUniformBlocks >= 14))fprintf(stderr,"GATE GL43 Program[MESA_SHADER_VERTEX].MaxUniformBlocks=%u\n",unsigned(consts->Program[MESA_SHADER_VERTEX].MaxUniformBlocks));
++        if(!(extensions->ARB_ES3_compatibility))fprintf(stderr,"GATE GL43 ARB_ES3_compatibility=%u\n",unsigned(extensions->ARB_ES3_compatibility));
++        if(!(extensions->ARB_arrays_of_arrays))fprintf(stderr,"GATE GL43 ARB_arrays_of_arrays=%u\n",unsigned(extensions->ARB_arrays_of_arrays));
++        if(!(extensions->ARB_compute_shader))fprintf(stderr,"GATE GL43 ARB_compute_shader=%u\n",unsigned(extensions->ARB_compute_shader));
++        if(!(extensions->ARB_copy_image))fprintf(stderr,"GATE GL43 ARB_copy_image=%u\n",unsigned(extensions->ARB_copy_image));
++        if(!(extensions->ARB_explicit_uniform_location))fprintf(stderr,"GATE GL43 ARB_explicit_uniform_location=%u\n",unsigned(extensions->ARB_explicit_uniform_location));
++        if(!(extensions->ARB_fragment_layer_viewport))fprintf(stderr,"GATE GL43 ARB_fragment_layer_viewport=%u\n",unsigned(extensions->ARB_fragment_layer_viewport));
++        if(!(extensions->ARB_framebuffer_no_attachments))fprintf(stderr,"GATE GL43 ARB_framebuffer_no_attachments=%u\n",unsigned(extensions->ARB_framebuffer_no_attachments));
++        if(!(extensions->ARB_internalformat_query2))fprintf(stderr,"GATE GL43 ARB_internalformat_query2=%u\n",unsigned(extensions->ARB_internalformat_query2));
++        if(!(extensions->ARB_robust_buffer_access_behavior))fprintf(stderr,"GATE GL43 ARB_robust_buffer_access_behavior=%u\n",unsigned(extensions->ARB_robust_buffer_access_behavior));
++        if(!(extensions->ARB_shader_image_size))fprintf(stderr,"GATE GL43 ARB_shader_image_size=%u\n",unsigned(extensions->ARB_shader_image_size));
++        if(!(extensions->ARB_shader_storage_buffer_object))fprintf(stderr,"GATE GL43 ARB_shader_storage_buffer_object=%u\n",unsigned(extensions->ARB_shader_storage_buffer_object));
++        if(!(extensions->ARB_stencil_texturing))fprintf(stderr,"GATE GL43 ARB_stencil_texturing=%u\n",unsigned(extensions->ARB_stencil_texturing));
++        if(!(extensions->ARB_texture_buffer_range))fprintf(stderr,"GATE GL43 ARB_texture_buffer_range=%u\n",unsigned(extensions->ARB_texture_buffer_range));
++        if(!(extensions->ARB_texture_query_levels))fprintf(stderr,"GATE GL43 ARB_texture_query_levels=%u\n",unsigned(extensions->ARB_texture_query_levels));
++        if(!(extensions->ARB_texture_view))fprintf(stderr,"GATE GL43 ARB_texture_view=%u\n",unsigned(extensions->ARB_texture_view));
++        if(!(consts->GLSLVersion >= 440))fprintf(stderr,"GATE GL44 GLSLVersion=%u\n",unsigned(consts->GLSLVersion));
++        if(!(consts->MaxVertexAttribStride >= 2048))fprintf(stderr,"GATE GL44 MaxVertexAttribStride=%u\n",unsigned(consts->MaxVertexAttribStride));
++        if(!(extensions->ARB_buffer_storage))fprintf(stderr,"GATE GL44 ARB_buffer_storage=%u\n",unsigned(extensions->ARB_buffer_storage));
++        if(!(extensions->ARB_enhanced_layouts))fprintf(stderr,"GATE GL44 ARB_enhanced_layouts=%u\n",unsigned(extensions->ARB_enhanced_layouts));
++        if(!(extensions->ARB_query_buffer_object))fprintf(stderr,"GATE GL44 ARB_query_buffer_object=%u\n",unsigned(extensions->ARB_query_buffer_object));
++        if(!(extensions->ARB_texture_mirror_clamp_to_edge))fprintf(stderr,"GATE GL44 ARB_texture_mirror_clamp_to_edge=%u\n",unsigned(extensions->ARB_texture_mirror_clamp_to_edge));
++        if(!(extensions->ARB_texture_stencil8))fprintf(stderr,"GATE GL44 ARB_texture_stencil8=%u\n",unsigned(extensions->ARB_texture_stencil8));
++        if(!(extensions->ARB_vertex_type_10f_11f_11f_rev))fprintf(stderr,"GATE GL44 ARB_vertex_type_10f_11f_11f_rev=%u\n",unsigned(extensions->ARB_vertex_type_10f_11f_11f_rev));
++        if(!(consts->GLSLVersion >= 450))fprintf(stderr,"GATE GL45 GLSLVersion=%u\n",unsigned(consts->GLSLVersion));
++        if(!(extensions->ARB_ES3_1_compatibility))fprintf(stderr,"GATE GL45 ARB_ES3_1_compatibility=%u\n",unsigned(extensions->ARB_ES3_1_compatibility));
++        if(!(extensions->ARB_clip_control))fprintf(stderr,"GATE GL45 ARB_clip_control=%u\n",unsigned(extensions->ARB_clip_control));
++        if(!(extensions->ARB_conditional_render_inverted))fprintf(stderr,"GATE GL45 ARB_conditional_render_inverted=%u\n",unsigned(extensions->ARB_conditional_render_inverted));
++        if(!(extensions->ARB_cull_distance))fprintf(stderr,"GATE GL45 ARB_cull_distance=%u\n",unsigned(extensions->ARB_cull_distance));
++        if(!(extensions->ARB_derivative_control))fprintf(stderr,"GATE GL45 ARB_derivative_control=%u\n",unsigned(extensions->ARB_derivative_control));
++        if(!(extensions->ARB_shader_texture_image_samples))fprintf(stderr,"GATE GL45 ARB_shader_texture_image_samples=%u\n",unsigned(extensions->ARB_shader_texture_image_samples));
++        if(!(extensions->NV_texture_barrier))fprintf(stderr,"GATE GL45 NV_texture_barrier=%u\n",unsigned(extensions->NV_texture_barrier));
++        if(!(consts->GLSLVersion >= 460))fprintf(stderr,"GATE GL46 GLSLVersion=%u\n",unsigned(consts->GLSLVersion));
++        if(!(extensions->ARB_gl_spirv))fprintf(stderr,"GATE GL46 ARB_gl_spirv=%u\n",unsigned(extensions->ARB_gl_spirv));
++        if(!(extensions->ARB_spirv_extensions))fprintf(stderr,"GATE GL46 ARB_spirv_extensions=%u\n",unsigned(extensions->ARB_spirv_extensions));
++        if(!(extensions->ARB_indirect_parameters))fprintf(stderr,"GATE GL46 ARB_indirect_parameters=%u\n",unsigned(extensions->ARB_indirect_parameters));
++        if(!(extensions->ARB_polygon_offset_clamp))fprintf(stderr,"GATE GL46 ARB_polygon_offset_clamp=%u\n",unsigned(extensions->ARB_polygon_offset_clamp));
++        if(!(extensions->ARB_shader_atomic_counter_ops))fprintf(stderr,"GATE GL46 ARB_shader_atomic_counter_ops=%u\n",unsigned(extensions->ARB_shader_atomic_counter_ops));
++        if(!(extensions->ARB_shader_draw_parameters))fprintf(stderr,"GATE GL46 ARB_shader_draw_parameters=%u\n",unsigned(extensions->ARB_shader_draw_parameters));
++        if(!(extensions->ARB_shader_group_vote))fprintf(stderr,"GATE GL46 ARB_shader_group_vote=%u\n",unsigned(extensions->ARB_shader_group_vote));
++        if(!(extensions->ARB_texture_filter_anisotropic))fprintf(stderr,"GATE GL46 ARB_texture_filter_anisotropic=%u\n",unsigned(extensions->ARB_texture_filter_anisotropic));
++        if(!(extensions->ARB_transform_feedback_overflow_query))fprintf(stderr,"GATE GL46 ARB_transform_feedback_overflow_query=%u\n",unsigned(extensions->ARB_transform_feedback_overflow_query));
++    }else{
++        if(!(extensions->ARB_shader_atomic_counters))fprintf(stderr,"GATE ES32 ARB_shader_atomic_counters=%u\n",unsigned(extensions->ARB_shader_atomic_counters));
++        if(!(extensions->ARB_shader_image_load_store))fprintf(stderr,"GATE ES32 ARB_shader_image_load_store=%u\n",unsigned(extensions->ARB_shader_image_load_store));
++        if(!(extensions->ARB_shader_image_size))fprintf(stderr,"GATE ES32 ARB_shader_image_size=%u\n",unsigned(extensions->ARB_shader_image_size));
++        if(!(extensions->ARB_shader_storage_buffer_object))fprintf(stderr,"GATE ES32 ARB_shader_storage_buffer_object=%u\n",unsigned(extensions->ARB_shader_storage_buffer_object));
++        if(!(extensions->EXT_color_buffer_float))fprintf(stderr,"GATE ES32 EXT_color_buffer_float=%u\n",unsigned(extensions->EXT_color_buffer_float));
++        if(!(extensions->EXT_draw_buffers2))fprintf(stderr,"GATE ES32 EXT_draw_buffers2=%u\n",unsigned(extensions->EXT_draw_buffers2));
++        if(!(extensions->KHR_blend_equation_advanced))fprintf(stderr,"GATE ES32 KHR_blend_equation_advanced=%u\n",unsigned(extensions->KHR_blend_equation_advanced));
++        if(!(extensions->KHR_robustness))fprintf(stderr,"GATE ES32 KHR_robustness=%u\n",unsigned(extensions->KHR_robustness));
++        if(!(extensions->KHR_texture_compression_astc_ldr))fprintf(stderr,"GATE ES32 KHR_texture_compression_astc_ldr=%u\n",unsigned(extensions->KHR_texture_compression_astc_ldr));
++        if(!(extensions->OES_copy_image))fprintf(stderr,"GATE ES32 OES_copy_image=%u\n",unsigned(extensions->OES_copy_image));
++        if(!(extensions->ARB_draw_buffers_blend))fprintf(stderr,"GATE ES32 ARB_draw_buffers_blend=%u\n",unsigned(extensions->ARB_draw_buffers_blend));
++        if(!(extensions->ARB_draw_elements_base_vertex))fprintf(stderr,"GATE ES32 ARB_draw_elements_base_vertex=%u\n",unsigned(extensions->ARB_draw_elements_base_vertex));
++        if(!(extensions->OES_geometry_shader))fprintf(stderr,"GATE ES32 OES_geometry_shader=%u\n",unsigned(extensions->OES_geometry_shader));
++        if(!(extensions->OES_primitive_bounding_box))fprintf(stderr,"GATE ES32 OES_primitive_bounding_box=%u\n",unsigned(extensions->OES_primitive_bounding_box));
++        if(!(extensions->OES_sample_variables))fprintf(stderr,"GATE ES32 OES_sample_variables=%u\n",unsigned(extensions->OES_sample_variables));
++        if(!(extensions->ARB_tessellation_shader))fprintf(stderr,"GATE ES32 ARB_tessellation_shader=%u\n",unsigned(extensions->ARB_tessellation_shader));
++        if(!(extensions->OES_texture_buffer))fprintf(stderr,"GATE ES32 OES_texture_buffer=%u\n",unsigned(extensions->OES_texture_buffer));
++        if(!(extensions->OES_texture_cube_map_array))fprintf(stderr,"GATE ES32 OES_texture_cube_map_array=%u\n",unsigned(extensions->OES_texture_cube_map_array));
++        if(!(extensions->ARB_texture_stencil8))fprintf(stderr,"GATE ES32 ARB_texture_stencil8=%u\n",unsigned(extensions->ARB_texture_stencil8));
++    }
++}
+diff --git a/src/mesa/main/version.c b/src/mesa/main/version.c
+index 2747083..3eb958e 100644
+--- a/src/mesa/main/version.c
++++ b/src/mesa/main/version.c
+@@ -32,6 +32,7 @@
+ 
+ #include "mtypes.h"
+ #include "version.h"
++void report_stages(const struct gl_extensions *,const struct gl_constants *,bool);
+ #include "git_sha1.h"
+ 
+ #include "state_tracker/st_context.h"
+@@ -405,6 +406,7 @@ compute_version(const struct gl_extensions *extensions,
+                          extensions->ARB_texture_filter_anisotropic &&
+                          extensions->ARB_transform_feedback_overflow_query);
+ 
++   if (api == API_OPENGL_CORE && ver_3_3) report_stages(extensions,consts,true);
+    if (ver_4_6) {
+       major = 4;
+       minor = 6;
+@@ -555,6 +557,7 @@ compute_version_es2(const struct gl_extensions *extensions,
+                          extensions->OES_texture_cube_map_array &&
+                          extensions->ARB_texture_stencil8);
+ 
++   if (ver_3_1) report_stages(extensions,consts,false);
+    if (ver_3_2) {
+       return 32;
+    } else if (ver_3_1) {
+diff --git a/src/mesa/meson.build b/src/mesa/meson.build
+index a5a828d..6053988 100644
+--- a/src/mesa/meson.build
++++ b/src/mesa/meson.build
+@@ -233,6 +233,7 @@ files_libmesa = files(
+   'main/varray.c',
+   'main/varray.h',
+   'main/version.c',
++  'main/report.cpp',
+   'main/version.h',
+   'main/viewport.c',
+   'main/viewport.h',

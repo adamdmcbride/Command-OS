@@ -1,0 +1,25 @@
+--- a/src/gallium/drivers/v3d/images.cpp
++++ b/src/gallium/drivers/v3d/images.cpp
+@@ -8,6 +8,7 @@
+ #include "util/mesa-blake3.h"
+ #include "util/bitscan.h"
+ #include <algorithm>
++#include <cstdio>
+ 
+ static_assert(PIPE_MAX_SHADER_IMAGES <= 64 && PIPE_FORMAT_COUNT <= UINT16_MAX);
+ static_assert(V3D_MAX_SAMPLES == 4, "Revisit the four_samples variant mask");
+@@ -229,6 +230,14 @@
+         if (!handled(op))
+             continue;
+         const uint64_t valid = slots(shader, op);
++        if (shader->info.stage == MESA_SHADER_FRAGMENT) {
++            const auto kind = op->intrinsic == nir_intrinsic_image_load ? "load" :
++                              op->intrinsic == nir_intrinsic_image_store ? "store" :
++                              op->intrinsic == nir_intrinsic_image_size ? "size" : "other";
++            const int direct = nir_src_is_const(op->src[0]) ? int(nir_src_as_uint(op->src[0])) : -1;
++            std::fprintf(stderr, "IMAGE_MAP kind=%s declared=%u direct=%d mask=%llx\n",
++                         kind, unsigned(shader->info.num_images), direct, (unsigned long long)valid);
++        }
+         if (!nir_src_is_const(op->src[0])) {
+             mask |= valid;
+             continue;

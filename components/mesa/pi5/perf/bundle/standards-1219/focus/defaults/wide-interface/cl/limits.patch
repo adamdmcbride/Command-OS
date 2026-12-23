@@ -1,0 +1,202 @@
+--- a/src/gallium/frontends/rusticl/api/memory.rs
++++ b/src/gallium/frontends/rusticl/api/memory.rs
+@@ -671,7 +671,7 @@
+     let d3 = min_limit(|d| d.image_3d_size())?;
+     let buffer = min_limit(|d| d.image_buffer_max_size_pixels())?;
+     let layers = min_limit(|d| d.image_array_size())?;
+-    let pixel = if image_format.is_null() {
++    let mut pixel = if image_format.is_null() {
+         16usize // RGBA32 covers every supported element width.
+     } else {
+         usize::from(validate_image_format(image_format)?.1)
+@@ -711,11 +711,20 @@
+                     capacity = mem.size
+                 }
+                 (CL_MEM_OBJECT_IMAGE2D, CL_MEM_OBJECT_IMAGE2D) => {
+-                    let src = &Image::ref_from_raw(backing).map_err(|_| err)?.image_desc;
++                    let source = Image::ref_from_raw(backing).map_err(|_| err)?;
++                    let src = &source.image_desc;
++                    if image_format.is_null() {
++                        pixel = usize::from(source.image_elem_size);
++                    }
+                     width = src.image_width;
+                     height_max = src.image_height;
+-                    if (param_name != WIDTH && d.image_width != width)
+-                        || (param_name != HEIGHT && d.image_height != height_max)
++                    let matches = |axis, value, actual| {
++                        param_name == axis || (limit && value == 0) || value == actual
++                    };
++                    if !matches(WIDTH, d.image_width, width)
++                        || !matches(HEIGHT, d.image_height, height_max)
++                        || (d.image_row_pitch != 0 && d.image_row_pitch != src.image_row_pitch)
++                        || (!limit || d.num_mip_levels != 0) && d.num_mip_levels != src.num_mip_levels
+                     {
+                         return Err(err);
+                     }
+@@ -760,22 +769,66 @@
+                     return Err(err);
+                 }
+             }
++            let row = d.image_row_pitch;
++            let slice = d.image_slice_pitch;
++            let backed_2d = ty == CL_MEM_OBJECT_IMAGE2D && capacity != usize::MAX;
++            let align = if backed_2d {
++                devices()
++                    .map(|dev| dev.image_pitch_alignment())
++                    .max()
++                    .unwrap_or(1)
++                    .max(1) as usize
++            } else {
++                1
++            };
++            if slice != 0 && !array && dims != 3 {
++                return Err(err);
++            }
++            let pitch_align = align.checked_mul(pixel).ok_or(err)?;
++            if row != 0 && !image_format.is_null() && row % pitch_align != 0 {
++                return Err(err);
++            }
+             if limit {
+-                let row = d.image_row_pitch;
++                // Ignore the axis being queried, including an out-of-range
++                // value, but retain constraints imposed by every fixed axis.
++                let cols = if param_name == WIDTH { 0 } else { d.image_width };
++                let rows = if dims < 2 || param_name == HEIGHT {
++                    1
++                } else {
++                    d.image_height.max(1)
++                };
++                let available = if slice == 0 { capacity } else { slice };
+                 if row != 0 {
++                    // Reducing width cannot rescue an undersized allocation
++                    // when the stride is explicit.
++                    if row > available / rows || (slice != 0 && slice % row != 0) {
++                        return Err(err);
++                    }
+                     width = width.min(row / pixel);
+-                    height_max = height_max.min(capacity / row);
+-                    if row % pixel != 0 && !image_format.is_null() {
++                    height_max = height_max.min(available / row);
++                } else if slice != 0 || capacity != usize::MAX {
++                    width = width.min(available / rows / pixel);
++                    width -= width % align;
++                    if cols != 0 && cols % align != 0 {
+                         return Err(err);
+                     }
+-                }
+-                if capacity != usize::MAX {
+-                    let rows = if dims >= 2 { d.image_height.max(1) } else { 1 };
+-                    width = width.min(capacity / rows / pixel);
+-                    if row == 0 {
+-                        height_max = height_max.min(capacity / pixel / d.image_width.max(1));
++                    // A fixed slice must contain whole rows, even when its
++                    // row pitch is implicit.
++                    if slice != 0 && cols == 0 {
++                        width = (1..=width)
++                            .rev()
++                            .find(|&w| slice % (w * pixel) == 0)
++                            .ok_or(err)?;
+                     }
++                    let pitch = cols.max(align).checked_mul(pixel).ok_or(err)?;
++                    if slice != 0 && slice % pitch != 0 {
++                        return Err(err);
++                    }
++                    height_max = height_max.min(available / pitch);
+                 }
++                if width == 0 || cols > width || height_max < rows {
++                    return Err(err);
++                }
+             } else {
+                 // A missing format must allow any legal pitch for some format.
+                 let unit = if image_format.is_null() { 1 } else { pixel };
+@@ -788,6 +841,9 @@
+                 if pitch < row || pitch % unit != 0 {
+                     return Err(err);
+                 }
++                if backed_2d && !image_format.is_null() && pitch % pitch_align != 0 {
++                    return Err(err);
++                }
+                 let height = if dims >= 2 { d.image_height } else { 1 };
+                 let plane = pitch.checked_mul(height).ok_or(err)?;
+                 let slice = if d.image_slice_pitch == 0 {
+@@ -795,10 +851,7 @@
+                 } else {
+                     d.image_slice_pitch
+                 };
+-                if slice < plane
+-                    || slice % pitch != 0
+-                    || (d.image_slice_pitch != 0 && !array && dims != 3)
+-                {
++                if slice < plane || slice % pitch != 0 {
+                     return Err(err);
+                 }
+                 let count = if array {
+@@ -808,26 +861,13 @@
+                 } else {
+                     1
+                 };
+-                size = slice.checked_mul(count).ok_or(err)?;
++                size = if levels > 1 {
++                    packed_mip_bytes(d, unit).ok_or(err)?
++                } else {
++                    slice.checked_mul(count).ok_or(err)?
++                };
+                 if size > capacity {
+                     return Err(err);
+-                }
+-                // Standalone mip levels shrink each spatial axis but never the layer count.
+-                for level in 1..levels {
+-                    let pixels = (d.image_width >> level)
+-                        .max(1)
+-                        .checked_mul((height >> level).max(1))
+-                        .and_then(|n| {
+-                            n.checked_mul(if array {
+-                                count
+-                            } else {
+-                                (count >> level).max(1)
+-                            })
+-                        })
+-                        .ok_or(err)?;
+-                    size = size
+-                        .checked_add(pixels.checked_mul(unit).ok_or(err)?)
+-                        .ok_or(err)?;
+                 }
+             }
+         }
+--- a/src/gallium/frontends/rusticl/core/memory.rs
++++ b/src/gallium/frontends/rusticl/core/memory.rs
+@@ -711,6 +711,24 @@
+     }
+ }
+ 
++// Mip levels shrink the spatial axes only. Image queries and CL_MEM_SIZE
++// must use the same logical size, independent of the device's tile layout.
++pub(crate) fn packed_mip_bytes(desc: &cl_image_desc, pixel: usize) -> Option<usize> {
++    let (dims, array) = desc.type_info();
++    let mut w = desc.image_width;
++    let mut h = if dims >= 2 { desc.image_height } else { 1 };
++    let mut z = if dims == 3 { desc.image_depth } else { 1 };
++    let layers = if array { desc.image_array_size } else { 1 };
++    let mut total = 0usize;
++    for _ in 0..desc.num_mip_levels {
++        total = total.checked_add(w.checked_mul(h)?.checked_mul(z)?)?;
++        w = (w / 2).max(1);
++        h = (h / 2).max(1);
++        z = (z / 2).max(1);
++    }
++    total.checked_mul(layers)?.checked_mul(pixel)
++}
++
+ impl CLImageDescInfo for cl_image_desc {
+     fn type_info(&self) -> (u8, bool) {
+         match self.image_type {
+@@ -1017,6 +1035,9 @@
+             && parent.as_ref().is_some_and(|p| p.is_buffer())
+         {
+             image_desc.image_row_pitch.checked_mul(image_desc.image_height)
++                .ok_or(CL_INVALID_IMAGE_SIZE)?
++        } else if image_desc.num_mip_levels > 1 {
++            packed_mip_bytes(&image_desc, usize::from(image_elem_size))
+                 .ok_or(CL_INVALID_IMAGE_SIZE)?
+         } else {
+             image_desc.pixels().checked_mul(usize::from(image_elem_size))

@@ -1,0 +1,23 @@
+diff --git a/src/broadcom/drm-shim/v3d_noop.c b/src/broadcom/drm-shim/v3d_noop.c
+index c22ca7fed8f..222a6fbc90f 100644
+--- a/src/broadcom/drm-shim/v3d_noop.c
++++ b/src/broadcom/drm-shim/v3d_noop.c
+@@ -47,7 +47,7 @@ static const struct v3d_shim_gpu gpus[] = {
+                         [DRM_V3D_PARAM_V3D_UIFCFG]       = 0x00000045,
+                         [DRM_V3D_PARAM_V3D_HUB_IDENT1]   = 0x00081117,
+                         [DRM_V3D_PARAM_V3D_HUB_IDENT2]   = 0x00001900,
+-                        [DRM_V3D_PARAM_V3D_HUB_IDENT3]   = 0x00000700,
++                        [DRM_V3D_PARAM_V3D_HUB_IDENT3]   = 0x00020a00,
+                         [DRM_V3D_PARAM_V3D_CORE0_IDENT0] = 0x07443356,
+                         [DRM_V3D_PARAM_V3D_CORE0_IDENT1] = 0x81001441,
+                         [DRM_V3D_PARAM_V3D_CORE0_IDENT2] = 0xc0078101,
+diff --git a/src/gallium/meson.build b/src/gallium/meson.build
+index 0a89af7eb29..47443de2707 100644
+--- a/src/gallium/meson.build
++++ b/src/gallium/meson.build
+@@ -268,3 +268,5 @@ if with_torx
+   subdir('frontends/torx')
+   subdir('targets/torx')
+ endif
++
++subdir('patch-pipeline')

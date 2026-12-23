@@ -1,0 +1,59 @@
+--- a/src/broadcom/compiler/v3d_compiler.h
++++ b/src/broadcom/compiler/v3d_compiler.h
+@@ -483,6 +483,9 @@ struct v3d_key {
+         bool pipeline_stats;
++        /* Static rasterizer discard leaves only the binning invocation
++         * guaranteed to execute pre-raster memory writes. */
++        bool binning_owns_stores;
+         uint32_t command_cube_mask;
+ 
+         bool is_last_geometry_stage;
+         /* The last pre-raster stage maps clip XY into the render area
+          * (load_fb_window_xform_v3d), so the hardware viewport can be the
+--- a/src/broadcom/compiler/vir.c
++++ b/src/broadcom/compiler/vir.c
+@@ -3091,8 +3091,13 @@ v3d_attempt_compile(struct v3d_compile *c)
+         NIR_PASS(_, c->s, v3d_nir_lower_io, c);
+-        if ((c->s->info.stage == MESA_SHADER_VERTEX && c->vs_key->is_coord) ||
+-            (c->s->info.stage == MESA_SHADER_GEOMETRY && c->gs_key->is_coord)) {
++        /* A discarded primitive need never enter the render pass. Keep
++         * independent stores and unused-result atomics in exactly one
++         * invocation, retaining the existing owner on ordinary pipelines.
++         */
++        if ((c->s->info.stage == MESA_SHADER_VERTEX ||
++             c->s->info.stage == MESA_SHADER_GEOMETRY) &&
++            v3d_stage_is_coord(c) != c->key->binning_owns_stores) {
+                 NIR_PASS(_, c->s, nir_opt_dce);
+                 NIR_PASS(_, c->s, v3d_nir_drop_coord_side_effects);
+         }
+         NIR_PASS(_, c->s, v3d_nir_lower_txf_ms);
+         NIR_PASS(_, c->s, v3d_nir_lower_txf_buffer_rgb32,
+--- a/src/broadcom/vulkan/v3dv_pipeline.c
++++ b/src/broadcom/vulkan/v3dv_pipeline.c
+@@ -2406,6 +2406,15 @@ pipeline_populate_v3d_key(struct v3d_key *key,
+       p_stage->robustness.storage_buffers == robust_buffer_enabled;
+    key->robust_image_access =
+       p_stage->robustness.images == robust_image_enabled;
++   /* Dynamic discard can still rasterize. Only static discard selects
++    * binning as the sole owner of independent VS and GS writes.
++    */
++   key->binning_owns_stores =
++      !p_stage->pipeline->rasterization_enabled &&
++      (p_stage->stage == BROADCOM_SHADER_VERTEX ||
++       p_stage->stage == BROADCOM_SHADER_VERTEX_BIN ||
++       p_stage->stage == BROADCOM_SHADER_GEOMETRY ||
++       p_stage->stage == BROADCOM_SHADER_GEOMETRY_BIN);
+    key->texel_buffer_offset = true;
+    key->sampler_reduction = p_stage->pipeline->device->devinfo.ver >= 71 &&
+       p_stage->pipeline->device->vk.enabled_features.samplerFilterMinmax;
+@@ -3070,7 +3079,10 @@ pipeline_hash_graphics(const struct v3dv_pipeline *pipeline,
+       assert(stage != BROADCOM_SHADER_COMPUTE);
+ 
+       _mesa_blake3_update(&ctx, p_stage->shader_blake3, sizeof(p_stage->shader_blake3));
+    }
+ 
++   /* Also separate cached variants and VK_KHR_pipeline_binary keys. */
++   const uint8_t binning_owns_stores = !pipeline->rasterization_enabled;
++   _mesa_blake3_update(&ctx, &binning_owns_stores, sizeof(binning_owns_stores));
+    _mesa_blake3_update(&ctx, key, sizeof(struct v3dv_pipeline_key));
+ 

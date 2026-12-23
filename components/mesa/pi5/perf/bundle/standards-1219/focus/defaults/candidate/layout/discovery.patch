@@ -1,0 +1,113 @@
+--- a/failure.cpp
++++ b/failure.cpp
+@@ -6,4 +6,5 @@
+ #include <cstdio>
+ #include <cstdlib>
++#include "defaults.hpp"
+ #include <cstring>
+ #include <unistd.h>
+@@ -28,5 +29,5 @@
+ };
+ static bool mapped() {
+-   for (const char *path : {"/usr/lib/libOpenCL.so.1", "/run/command-cl31/driver.so",
++   for (const char *path : {"/usr/lib/libOpenCL.so.1", "/opt/command-os/rusticl/lib/libRusticlOpenCL.so.1",
+                             "/libv3d_noop_drm_shim.so"}) {
+       Mapping m{path};
+@@ -66,8 +67,10 @@
+ int main(int argc, char **) {
+    REQUIRE(argc==1);
++   REQUIRE(no_overrides());
+    REQUIRE(!setvbuf(stdout,nullptr,_IOLBF,0));
+    struct stat st{};
+    REQUIRE(lstat("/dev/dri",&st)<0 && errno==ENOENT);
+-   REQUIRE(getenv("OCL_ICD_VENDORS") && !strcmp(getenv("OCL_ICD_VENDORS"),"/run/command-cl31"));
++   REQUIRE(!getenv("OCL_ICD_VENDORS") && !getenv("RUSTICL_ENABLE"));
++   REQUIRE(!getenv("RUSTICL_CL_VERSION") && !getenv("RUSTICL_DEVICE_TYPE"));
+    cl_platform_id platform{};cl_uint n=0;
+    REQUIRE(!clGetPlatformIDs(1,&platform,&n) && n==1);
+--- a/platform.cpp
++++ b/platform.cpp
+@@ -4,4 +4,5 @@
+ #include <cstdio>
+ #include <cstdlib>
++#include "defaults.hpp"
+ #include <cstring>
+ #include <link.h>
+@@ -9,5 +10,5 @@
+ #include <unistd.h>
+ 
+-constexpr char vendor[] = "/run/command-cl31/driver.so";
++constexpr char vendor[] = "/opt/command-os/rusticl/lib/libRusticlOpenCL.so.1";
+ struct Seen {int vendor=0, loader=0; bool broken=false;};
+ static int record(dl_phdr_info* obj,size_t,void* ptr) {
+@@ -26,4 +27,5 @@
+ }
+ int main(){
++    if(!no_overrides()) return 64;
+     for(char** p=environ;*p;p++) if (!strncmp(*p,"LD_",3))return 64;
+     struct stat st{};
+--- a/profile.cpp
++++ b/profile.cpp
+@@ -8,4 +8,6 @@
+ #include <cstdio>
+ #include <cstdlib>
++#include "defaults.hpp"
++#include <dlfcn.h>
+ #include <cstring>
+ #include <initializer_list>
+@@ -182,6 +184,6 @@
+             "usage: profile parent|fixed /path/libgallium /path/libEGL_mesa");
+     require(access("/dev/dri",F_OK)<0 && errno==ENOENT,"no DRM devices");
+-    const char *shim=std::getenv("LD_PRELOAD");
+-    require(shim && std::strstr(shim,"libv3d_noop_drm_shim.so"),"no-device shim");
++    require(no_overrides(), "driver selection override");
++    require(dlopen("/libv3d_noop_drm_shim.so",RTLD_NOW|RTLD_NOLOAD),"no-device shim");
+     for (const char *v : {"MESA_GL_VERSION_OVERRIDE","MESA_GLES_VERSION_OVERRIDE",
+          "MESA_GLSL_VERSION_OVERRIDE","MESA_EXTENSION_OVERRIDE","MESA_NO_ERROR",
+--- a/provider.cpp
++++ b/provider.cpp
+@@ -10,4 +10,5 @@
+ #include <cstdio>
+ #include <cstdlib>
++#include "defaults.hpp"
+ #include <cstring>
+ #include <vector>
+@@ -38,5 +39,6 @@
+     struct stat st{};
+     CHECK(syscall(SYS_newfstatat, AT_FDCWD, "/dev/dri", &st, AT_SYMLINK_NOFOLLOW) < 0 && errno == ENOENT);
+-    CHECK(getenv("VK_DRIVER_FILES") && !strcmp(getenv("VK_DRIVER_FILES"), argv[1]));
++    CHECK(no_overrides());
++    CHECK(!strcmp(argv[1], "/usr/share/vulkan/icd.d/command-os-broadcom.aarch64.json"));
+     for (auto key : {"VK_ICD_FILENAMES", "VK_ADD_DRIVER_FILES", "V3DV_RT",
+                      "MESA_VK_VERSION_OVERRIDE", "MESA_EXTENSION_OVERRIDE"})
+@@ -44,5 +46,5 @@
+     Identity id;
+     CHECK(id.mapped(argv[2]) && !id.mapped(argv[3]));
+-    CHECK(getenv("LD_PRELOAD") && id.mapped(getenv("LD_PRELOAD")));
++    CHECK(id.mapped("/libv3d_noop_drm_shim.so"));
+     VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
+     app.apiVersion = VK_API_VERSION_1_4;
+@@ -64,5 +66,6 @@
+         return 0;
+     }
+-    CHECK(!strcmp(argv[4], "present") && matched);
++    const bool stock = !strcmp(argv[4], "stock");
++    CHECK((stock || !strcmp(argv[4], "present")) && matched);
+     uint32_t count = 1;
+     VkPhysicalDevice pd{};
+@@ -81,8 +84,13 @@
+         host |= !strcmp(e.extensionName, VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME);
+     }
+-    CHECK(ray && !host);
++    CHECK(!host);
++    CHECK(ray == !stock);
+     unsigned char empty[VK_UUID_SIZE]{};
+     CHECK(memcmp(p.pipelineCacheUUID, empty, VK_UUID_SIZE));
+-    std::printf("PROVIDER_OK api=1.4.370 ray=1 host=0 submissions=0 cache_uuid=");
++    char uuid[33]{};
++    for (unsigned i = 0; i != VK_UUID_SIZE; ++i)
++        std::snprintf(uuid+2*i, 3, "%02x", unsigned(p.pipelineCacheUUID[i]));
++    CHECK(!strcmp(uuid, stock ? "6fa88449511f51fe5a6749505fcc4bc6" : "cb73a534da1192990577dedb985f9ff6"));
++    std::printf("PROVIDER_OK api=1.%u.%u ray=%u host=0 submissions=0 cache_uuid=", VK_API_VERSION_MINOR(p.apiVersion), VK_API_VERSION_PATCH(p.apiVersion), unsigned(ray));
+     for (auto b : p.pipelineCacheUUID) std::printf("%02x", unsigned(b));
+     std::puts("");

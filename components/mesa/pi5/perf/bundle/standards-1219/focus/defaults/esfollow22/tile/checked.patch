@@ -1,0 +1,124 @@
+--- a/src/gallium/frontends/dri/loader_dri3_helper.c
++++ b/src/gallium/frontends/dri/loader_dri3_helper.c
+@@ -1381,22 +1381,27 @@
+    uint64_t *supported_modifiers;
+    int32_t supported_modifiers_count;
+    bool found = false;
+-   int i, j;
++   int i;
++   uint32_t j;
+ 
+    if (!dri_query_dma_buf_modifiers(draw->dri_screen_render_gpu,
+                                                format, 0, NULL, NULL,
+                                                &supported_modifiers_count) ||
+-       supported_modifiers_count == 0)
++       supported_modifiers_count <= 0)
+       return false;
+ 
+-   supported_modifiers = malloc(supported_modifiers_count * sizeof(uint64_t));
++   const int capacity = supported_modifiers_count;
++   supported_modifiers = malloc((size_t)capacity * sizeof(uint64_t));
+    if (!supported_modifiers)
+       return false;
+ 
+-   dri_query_dma_buf_modifiers(draw->dri_screen_render_gpu, format,
+-                                          supported_modifiers_count,
+-                                          supported_modifiers, NULL,
+-                                          &supported_modifiers_count);
++   if (!dri_query_dma_buf_modifiers(draw->dri_screen_render_gpu, format,
++                                    capacity, supported_modifiers, NULL,
++                                    &supported_modifiers_count) ||
++       supported_modifiers_count <= 0 || supported_modifiers_count > capacity) {
++      free(supported_modifiers);
++      return false;
++   }
+ 
+    for (i = 0; !found && i < supported_modifiers_count; i++) {
+       for (j = 0; !found && j < count; j++) {
+@@ -1409,6 +1414,16 @@
+    return found;
+ }
+ 
++static uint64_t
++dri3_export_modifier(struct dri_image *image)
++{
++   int upper, lower;
++   if (!dri2_query_image(image, __DRI_IMAGE_ATTRIB_MODIFIER_UPPER, &upper) ||
++       !dri2_query_image(image, __DRI_IMAGE_ATTRIB_MODIFIER_LOWER, &lower))
++      return DRM_FORMAT_MOD_INVALID;
++   return ((uint64_t)(uint32_t)upper << 32) | (uint32_t)lower;
++}
++
+ /** loader_dri3_alloc_render_buffer
+  *
+  * Use the driver createImage function to construct a struct dri_image, then
+@@ -1430,7 +1445,8 @@
+    int num_planes = 0;
+    uint64_t *modifiers = NULL;
+    uint32_t count = 0;
+-   int i, mod;
++   bool explicit_uif = false;
++   int i;
+    int ret;
+ 
+    /* Create an xshmfence object and
+@@ -1500,12 +1516,28 @@
+                                 draw->is_protected_content, fourcc, depth,
+                                 buffer->cpp, modifiers, count)) {
+             uint64_t uif = DRM_FORMAT_MOD_BROADCOM_UIF;
+-            if (has_supported_modifier(draw, fourcc, &uif, 1))
++            if (has_supported_modifier(draw, fourcc, &uif, 1)) {
+                buffer->image = dri_create_image(draw->dri_screen_render_gpu,
+                                                 width, height, format, &uif, 1,
+                                                 __DRI_IMAGE_USE_SHARE |
+                                                 __DRI_IMAGE_USE_BACKBUFFER,
+                                                 buffer);
++               /* A tiled image must never reach the implicit pixmap path.
++                * Check the actual layout before exporting any descriptors,
++                * while the original modifiers are still available for retry.
++                */
++               if (buffer->image) {
++                  int planes;
++                  explicit_uif =
++                     dri2_query_image(buffer->image, __DRI_IMAGE_ATTRIB_NUM_PLANES,
++                                      &planes) && planes == 1 &&
++                     dri3_export_modifier(buffer->image) == uif;
++                  if (!explicit_uif) {
++                     dri2_destroy_image(buffer->image);
++                     buffer->image = NULL;
++                  }
++               }
++            }
+          }
+ 
+          if (mod_reply->num_screen_modifiers && modifiers == NULL) {
+@@ -1588,8 +1620,9 @@
+ 
+    /* X want some information about the planes, so ask the image for it
+     */
+-   if (!dri2_query_image(pixmap_buffer, __DRI_IMAGE_ATTRIB_NUM_PLANES,
+-                                     &num_planes))
++   if (explicit_uif ||
++       !dri2_query_image(pixmap_buffer, __DRI_IMAGE_ATTRIB_NUM_PLANES,
++                         &num_planes))
+       num_planes = 1;
+ 
+    for (i = 0; i < num_planes; i++) {
+@@ -1615,15 +1648,8 @@
+          goto no_buffer_attrib;
+    }
+ 
+-   ret = dri2_query_image(pixmap_buffer,
+-                                     __DRI_IMAGE_ATTRIB_MODIFIER_UPPER, &mod);
+-   buffer->modifier = (uint64_t) mod << 32;
+-   ret &= dri2_query_image(pixmap_buffer,
+-                                       __DRI_IMAGE_ATTRIB_MODIFIER_LOWER, &mod);
+-   buffer->modifier |= (uint64_t)(mod & 0xffffffff);
+-
+-   if (!ret)
+-      buffer->modifier = DRM_FORMAT_MOD_INVALID;
++   buffer->modifier = explicit_uif ? DRM_FORMAT_MOD_BROADCOM_UIF :
++                                     dri3_export_modifier(pixmap_buffer);
+ 
+    if (draw->dri_screen_render_gpu != draw->dri_screen_display_gpu &&
+        draw->dri_screen_display_gpu && linear_buffer_display_gpu) {

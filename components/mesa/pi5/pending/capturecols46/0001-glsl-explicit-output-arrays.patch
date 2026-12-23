@@ -1,0 +1,98 @@
+--- a/src/compiler/glsl/gl_nir_link_varyings.c
++++ b/src/compiler/glsl/gl_nir_link_varyings.c
+@@ -462,7 +462,14 @@
+          glsl_base_type_get_bit_size(glsl_get_base_type(type_without_array));
+    }
+ 
++   /* Each dvec3 (including each matrix column) occupies four components
++    * then two. Restart at full width for the next element. */
++   const unsigned start_location = location;
+    while (location < location_limit) {
++      unsigned end = last_comp;
++      if (last_comp > 4 && ((location - start_location) & 1))
++         end -= 4;
++
+       unsigned comp = 0;
+       while (comp < 4) {
+          struct explicit_location_info *info =
+@@ -484,7 +491,7 @@
+                             is_struct ? var->name : info->var->name,
+                             location);
+                return false;
+-            } else if (comp >= component && comp < last_comp) {
++            } else if (comp >= component && comp < end) {
+                /* Component aliasing is not allowed */
+                linker_error(prog,
+                             "%s shader has multiple %sputs explicitly "
+@@ -558,7 +565,7 @@
+                   return false;
+                }
+             }
+-         } else if (comp >= component && comp < last_comp) {
++         } else if (comp >= component && comp < end) {
+             info->var = var;
+             info->base_type_is_integer = base_type_is_integer;
+             info->base_type_bit_size = base_type_bit_size;
+@@ -570,19 +577,6 @@
+          }
+ 
+          comp++;
+-
+-         /* We need to do some special handling for doubles as dvec3 and
+-          * dvec4 consume two consecutive locations. We don't need to
+-          * worry about components beginning at anything other than 0 as
+-          * the spec does not allow this for dvec3 and dvec4.
+-          */
+-         if (comp == 4 && last_comp > 4) {
+-            last_comp = last_comp - 4;
+-            /* Bump location index and reset the component index */
+-            location++;
+-            comp = 0;
+-            component = 0;
+-         }
+       }
+ 
+       location++;
+@@ -1808,8 +1802,13 @@
+             strcmp(xfb_decl->matched_candidate->toplevel_var->name, "gl_TessLevelInner") == 0 ||
+             strcmp(xfb_decl->matched_candidate->toplevel_var->name, "gl_TessLevelOuter") == 0;
+ 
+-         unsigned array_elem_size = xfb_decl->lowered_builtin_array_variable ?
+-            1 : (array_will_be_lowered ? vector_elements : 4) * matrix_cols * dmul;
++         unsigned array_elem_size;
++         if (xfb_decl->lowered_builtin_array_variable)
++            array_elem_size = 1;
++         else if (varying_has_user_specified_location(xfb_decl->matched_candidate->toplevel_var))
++            array_elem_size = 4 * glsl_count_attribute_slots(element_type, false);
++         else
++            array_elem_size = (array_will_be_lowered ? vector_elements : 4) * matrix_cols * dmul;
+          fine_location += array_elem_size * xfb_decl->array_subscript;
+          xfb_decl->size = 1;
+       } else {
+@@ -2006,6 +2005,7 @@
+ 
+       while (num_components > 0) {
+          unsigned output_size = 0;
++         unsigned next_component = 0;
+ 
+          /*  From GL_ARB_enhanced_layouts:
+           *
+@@ -2039,6 +2039,9 @@
+             current_type_components_left -= output_size;
+             if (current_type_components_left == 0) {
+                current_type_components_left = type_num_components;
++               /* Apply the component to every element. Wide columns still
++                * continue at component zero within the same element. */
++               next_component = xfb_decl->location_frac;
+             }
+          } else {
+             output_size = MIN2(num_components, 4 - location_frac);
+@@ -2069,7 +2072,7 @@
+ 
+          num_components -= output_size;
+          location++;
+-         location_frac = 0;
++         location_frac = next_component;
+       }
+    }
+ 

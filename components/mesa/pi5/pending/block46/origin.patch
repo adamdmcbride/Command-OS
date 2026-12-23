@@ -1,0 +1,143 @@
+--- a/src/broadcom/compiler/nir_to_vir.c
++++ b/src/broadcom/compiler/nir_to_vir.c
+@@ -1084,7 +1084,8 @@
+ }
+ 
+ static struct qreg
+-ntq_linear_centroid(struct v3d_compile *c, struct qreg vary, struct qreg coeff);
++ntq_linear_centroid(struct v3d_compile *c, struct qreg vary, struct qreg coeff,
++                    struct qreg *origin);
+ 
+ static struct qreg
+ emit_noperspective_varying(struct v3d_compile *c,
+@@ -1103,7 +1104,8 @@
+ 
+ static struct qreg
+ emit_fragment_varying(struct v3d_compile *c, nir_variable *var,
+-                      int8_t input_idx, uint8_t swizzle, int array_index)
++                      int input_idx, uint8_t swizzle, int array_index,
++                      struct qreg *origin)
+ {
+         struct qreg c_reg; /* C coefficient */
+ 
+@@ -1122,6 +1124,7 @@
+         /* Store the input value before interpolation so we can implement
+          * GLSL's interpolateAt functions if the shader uses them.
+          */
++        assert(var ? input_idx >= 0 && (unsigned)input_idx < c->inputs_array_size : input_idx < 0);
+         if (input_idx >= 0) {
+                 assert(var);
+                 c->interp[input_idx].vp = vary;
+@@ -1170,7 +1173,8 @@
+                  * explicit sample and offset interpolation.
+                  */
+                 if (var->data.centroid && c->fs_key->msaa)
+-                        result = ntq_linear_centroid(c, vary, c->interp[input_idx].C);
++                        result = ntq_linear_centroid(c, vary,
++                                                     c->interp[input_idx].C, origin);
+                 else
+                         result = emit_noperspective_varying(c, vary, c_reg);
+                 break;
+@@ -1191,18 +1195,18 @@
+ 
+ static void
+ emit_fragment_input(struct v3d_compile *c, int base_attr, nir_variable *var,
+-                    int array_index, unsigned nelem)
++                    int array_index, unsigned nelem, struct qreg *origin)
+ {
+         for (int i = 0; i < nelem ; i++) {
+                 int chan = var->data.location_frac + i;
+                 int input_idx = (base_attr + array_index) * 4 + chan;
+-                emit_fragment_varying(c, var, input_idx, chan, array_index);
++                emit_fragment_varying(c, var, input_idx, chan, array_index, origin);
+         }
+ }
+ 
+ static void
+ emit_compact_fragment_input(struct v3d_compile *c, int attr, nir_variable *var,
+-                            int array_index)
++                            int array_index, struct qreg *origin)
+ {
+         /* Compact variables are scalar arrays where each set of 4 elements
+          * consumes a single location.
+@@ -1210,7 +1214,7 @@
+         int loc_offset = array_index / 4;
+         int chan = var->data.location_frac + array_index % 4;
+         int input_idx = (attr + loc_offset) * 4  + chan;
+-        emit_fragment_varying(c, var, input_idx, chan, loc_offset);
++        emit_fragment_varying(c, var, input_idx, chan, loc_offset, origin);
+ }
+ 
+ static void
+@@ -2654,6 +2658,11 @@
+ static void
+ ntq_setup_fs_inputs(struct v3d_compile *c)
+ {
++        /* The initial sample mask is shared by all fragment inputs. Keep
++         * the derived offset local to the straight-line input prologue.
++         */
++        struct qreg origin[2] = { c->undef, c->undef };
++
+         nir_sort_variables_with_modes(c->s, driver_location_compare,
+                                       nir_var_shader_in);
+ 
+@@ -2700,16 +2709,16 @@
+                         c->inputs[loc * 4 + 3] = vir_uniform_f(c, 1.0);
+                 } else if (var->data.compact) {
+                         for (int j = 0; j < var_len; j++)
+-                                emit_compact_fragment_input(c, loc, var, j);
++                                emit_compact_fragment_input(c, loc, var, j, origin);
+                 } else if (glsl_type_is_struct(glsl_without_array(var->type))) {
+                         for (int j = 0; j < var_len; j++) {
+-                           emit_fragment_input(c, loc, var, j, 4);
++                           emit_fragment_input(c, loc, var, j, 4, origin);
+                         }
+                 } else {
+                         const struct glsl_type *element = glsl_without_array(var->type);
+                         unsigned width = glsl_get_vector_elements(element);
+                         for (int j = 0; j < var_len; j++) {
+-                                emit_fragment_input(c, loc, var, j, width);
++                                emit_fragment_input(c, loc, var, j, width, origin);
+                         }
+                 }
+         }
+@@ -3506,11 +3515,13 @@
+ }
+ 
+ static struct qreg
+-ntq_linear_centroid(struct v3d_compile *c, struct qreg vary, struct qreg coeff)
++ntq_linear_centroid(struct v3d_compile *c, struct qreg vary, struct qreg coeff,
++                    struct qreg *origin)
+ {
+-        struct qreg x, y;
+-        ntq_get_barycentric_centroid(c, &x, &y);
+-        return ntq_emit_load_interpolated_input(c, vary, coeff, x, y,
++        if (origin[0].file == QFILE_NULL)
++                ntq_get_barycentric_centroid(c, &origin[0], &origin[1]);
++        return ntq_emit_load_interpolated_input(c, vary, coeff,
++                                                 origin[0], origin[1],
+                                                  INTERP_MODE_NOPERSPECTIVE,
+                                                  NULL, NULL);
+ }
+@@ -5226,17 +5237,17 @@
+                                                         VARYING_SLOT_PRIMITIVE_ID);
+                 if (c->fs_uses_primitive_id && !c->fs_key->has_gs) {
+                        c->primitive_id =
+-                               emit_fragment_varying(c, NULL, -1, 0, 0);
++                               emit_fragment_varying(c, NULL, -1, 0, 0, NULL);
+                 }
+ 
+                 if (c->fs_key->is_points && program_reads_point_coord(c)) {
+-                        c->point_x = emit_fragment_varying(c, NULL, -1, 0, 0);
+-                        c->point_y = emit_fragment_varying(c, NULL, -1, 0, 0);
++                        c->point_x = emit_fragment_varying(c, NULL, -1, 0, 0, NULL);
++                        c->point_y = emit_fragment_varying(c, NULL, -1, 0, 0, NULL);
+                         c->uses_implicit_point_line_varyings = true;
+                 } else if (c->fs_key->is_lines &&
+                            (BITSET_TEST(c->s->info.system_values_read,
+                                         SYSTEM_VALUE_LINE_COORD))) {
+-                        c->line_x = emit_fragment_varying(c, NULL, -1, 0, 0);
++                        c->line_x = emit_fragment_varying(c, NULL, -1, 0, 0, NULL);
+                         c->uses_implicit_point_line_varyings = true;
+                 }
+                 break;

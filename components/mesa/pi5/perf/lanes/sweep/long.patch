@@ -1,0 +1,33 @@
+--- a/sweep.cpp
++++ b/sweep.cpp
+@@ -38 +38 @@
+-constexpr uint32_t channels[] = {1, 2, 4, 8, 4, 4};
++constexpr uint32_t channels[] = {4, 8, 8, 8, 8, 8};
+@@ -54,8 +54,8 @@
+-            const unsigned p = index - offset - prefix, id = p % items, ch = p / items;
+-            if (ch < count) {
+-                // Round zero uses a contracting recurrence. Every starting
+-                // value reaches exactly 2*b after at most 128 updates.
+-                unsigned add = ch + round + 1;
+-                want = bits(float(round ? id + add * (1024 / count) : add * 2));
+-            }
+-            if (ch == 8)
++            const unsigned p = index - offset - prefix;
++            if (p < count * items) {
++                const unsigned lane = p % 4, g = p / 4 % items, chain = p / 4 / items;
++                const unsigned base = 16 * g + 4 * chain + lane + 1, bias = (g % 8) + lane + 1;
++                // Each alternating pair adds 1.5 or 3 times the bias exactly.
++                want = bits(float(base + (2048 / count) * (g % 2 ? 6 : 3) * bias));
++            } else if (p >= 8 * items) {
++                const unsigned id = p - 8 * items;
+@@ -62,0 +63 @@
++            }
+@@ -103 +104 @@
+-    const char *arm = "command";
++    const char *arm = "command-long";
+@@ -108 +109 @@
+-    const char *arm = "software";
++    const char *arm = "software-long";
+@@ -112 +113 @@
+-    const char *arm = "offline";
++    const char *arm = "offline-long";

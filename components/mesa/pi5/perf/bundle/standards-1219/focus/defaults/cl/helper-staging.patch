@@ -1,0 +1,54 @@
+--- a/src/gallium/frontends/rusticl/core/context.rs
++++ b/src/gallium/frontends/rusticl/core/context.rs
+@@ -252,6 +252,13 @@
+                 )
+             }
+ 
++            // Staging is only an allocation hint. Retry with normal storage
++            // before any uploads, never after a transfer or fence failure.
++            if resource.is_none() && res_type == ResourceType::Staging {
++                drop(res);
++                return self.create_texture(desc, format, user_ptr, copy, ResourceType::Normal);
++            }
++
+             let resource = resource.ok_or(CL_OUT_OF_RESOURCES);
+             res.insert(dev, resource?);
+         }
+--- a/src/gallium/frontends/rusticl/core/memory.rs
++++ b/src/gallium/frontends/rusticl/core/memory.rs
+@@ -1039,32 +1039,20 @@
+             let image = context.import_dma_buf_image(handle, &image_desc, image_format)?;
+             Allocation::new(image, 0, ptr::null_mut())
+         } else {
+-            let mut texture = context.create_texture(
++            let texture = context.create_texture(
+                 &image_desc,
+                 image_format,
+                 host_ptr,
+                 flags.are_any_bits_set(CL_MEM_COPY_HOST_PTR),
+                 res_type,
+-            );
+-
+-            // if we error allocating a Staging resource, just try with normal as
+-            // `CL_MEM_ALLOC_HOST_PTR` is just a performance hint.
+-            if res_type == ResourceType::Staging && texture.is_err() {
+-                texture = context.create_texture(
+-                    &image_desc,
+-                    image_format,
+-                    host_ptr,
+-                    flags.are_any_bits_set(CL_MEM_COPY_HOST_PTR),
+-                    ResourceType::Normal,
+-                )
+-            }
++            )?;
+ 
+             // We can only keep the host_ptr when `CL_MEM_USE_HOST_PTR` is set.
+             if flags.are_no_bits_set(CL_MEM_USE_HOST_PTR) {
+                 host_ptr = ptr::null_mut()
+             }
+ 
+-            Allocation::new(texture?, 0, host_ptr)
++            Allocation::new(texture, 0, host_ptr)
+         };
+ 
+         let pipe_format = image_format.to_pipe_format().unwrap();

@@ -1,0 +1,32 @@
+--- a/src/gallium/frontends/rusticl/core/event.rs
++++ b/src/gallium/frontends/rusticl/core/event.rs
+@@ -398,6 +398,19 @@
+             // semaphore waiters before publishing this event's error.
+             drop(lock.work.take());
+         }
++        // A dependency can skip migration work entirely. A failed submit or
++        // fence can leave just the completion hold. Neither should keep the
++        // memory objects alive for as long as the failed event handle.
++        let cancelled_migration = if new < 0
++            && matches!(
++                self.cmd_type(),
++                CL_COMMAND_MIGRATE_MEM_OBJECTS | CL_COMMAND_MIGRATE_MEM_OBJECT_EXT
++            )
++        {
++            Some((lock.work.take(), lock.cleanup.take()))
++        } else {
++            None
++        };
+         lock.status = new;
+ 
+         // signal on completion or an error
+@@ -429,6 +442,9 @@
+         // applications might want to access the event in the callback, so drop the lock before
+         // calling into the callbacks.
+         drop(lock);
++        // A memory destructor may query this event. Drop both closures
++        // outside its lock, without executing work or signaling success.
++        drop(cancelled_migration);
+ 
+         for (idx, cb) in cbs {
+             // from the CL spec:

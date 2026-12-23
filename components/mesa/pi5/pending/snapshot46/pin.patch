@@ -1,0 +1,112 @@
+--- arm/input/stable/linux_probe.hpp	2026-12-16 17:58:10
++++ pin/arm/input/stable/linux_probe.hpp	2026-12-16 18:01:58
+@@ -126,31 +126,37 @@
+     if(reader.verify(c->fd)!=c->number)return {};
+     return s;
+ }
+-// Take a fresh table per boundary. Only this joined worker detaches its
+-// file table. EGL and all GET_PARAM operations stay on the calling thread.
+-inline std::optional<Client> snapshot(Failure &why) {
++// Use a fresh private table to pin the same open file throughout the reads.
++// The caller keeps EGL and independently checks all live DRM identities.
++template<class Fn> bool isolated(Failure &why,Fn fn) {
+     struct Work {
+         Failure &why;
+-        std::optional<Client> result;
+-    } work{why,{}};
++        Fn &fn;
++        bool ok;
++    } work{why,fn,false};
+     pthread_t thread;
+     auto scan=[](void *arg) -> void * {
+         auto &w=*static_cast<Work *>(arg);
+         if(unshare(CLONE_FILES)!=0) w.why.record("table_snapshot",-1,errno);
+-        else w.result=discover(&w.why);
++        else w.ok=w.fn();
+         return nullptr;
+     };
+     if(int rc=pthread_create(&thread,nullptr,scan,&work)){
+-        why.record("worker_start",-1,rc);return {};
++        why.record("worker_start",-1,rc);return false;
+     }
+     if(int rc=pthread_join(thread,nullptr)){
+         // Stack-borrowing worker may still be running. Never resume the client.
+         std::fprintf(stderr,"RESET_FATAL operation=worker_join errno=%d\n",rc);
+         std::_Exit(2);
+     }
+-    if(!work.result) why.record("worker_empty");
+-    return std::move(work.result);
++    if(!work.ok) why.record("worker_empty");
++    return work.ok;
+ }
++inline std::optional<Client> snapshot(Failure &why) {
++    std::optional<Client> c;
++    if(!isolated(why,[&]{c=discover(&why);return c.has_value();}))return {};
++    return c;
++}
+ inline bool live(const Client &c,Failure &why) {
+     for(int f:c.aliases){
+         if(id(f,&why)!=c.number){why.record("live_changed",f);return false;}
+@@ -159,22 +165,21 @@
+ }
+ struct Kernel {
+     Failure why;
+-    std::optional<Client> before;
++    std::optional<Client> expected;
++    bool matches(const Client &c) {
++        if(expected && c.number==expected->number && c.aliases==expected->aliases)
++            return true;
++        why.record("table_changed",c.fd);
++        return false;
++    }
+     const Client *find() {
+-        before=snapshot(why);
+-        if(!before)return nullptr;
+-        why.client=before->number;
+-        return live(*before,why) ? &*before : nullptr;
++        auto selected=discover(&why);
++        return selected && matches(*selected) ? &*expected : nullptr;
+     }
+     std::optional<U> verify(int fd) {
+-        if(!before || before->fd!=fd){why.record("selection_changed",fd);return {};}
+-        auto after=snapshot(why);
+-        if(!after)return {};
+-        if(after->number!=before->number || after->aliases!=before->aliases){
+-            why.record("table_changed",fd);return {};
+-        }
+-        if(!live(*after,why))return {};
+-        return after->number;
++        if(!expected || expected->fd!=fd){why.record("selection_changed",fd);return {};}
++        if(!live(*expected,why))return {};
++        return expected->number;
+     }
+     bool get(int fd,drm_v3d_param p,U &out) {
+         ++why.read;
+@@ -188,9 +193,26 @@
+         return true;
+     }
+ };
++inline std::optional<Sample> measured(Kernel &k) {
++    const auto before=snapshot(k.why);
++    if(!before)return {};
++    k.why.client=before->number;
++    if(!live(*before,k.why))return {};
++    std::optional<Sample> s;
++    k.expected=*before;
++    bool ok=isolated(k.why,[&]{s=sample(k);return s.has_value();});
++    k.expected.reset();
++    if(!ok)return {};
++    auto after=snapshot(k.why);
++    if(!after)return {};
++    if(after->number!=before->number || after->aliases!=before->aliases){
++        k.why.record("table_changed",before->fd);return {};
++    }
++    return live(*after,k.why) ? s : std::nullopt;
++}
+ inline bool check(Guard &g,unsigned draw,Stage stage) {
+     Kernel k;
+-    auto result=sample(k);
++    auto result=measured(k);
+     if(!result){
+         const Failure &w=k.why;
+         auto n=[](U x){return static_cast<unsigned long long>(x);};

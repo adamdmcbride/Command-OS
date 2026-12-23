@@ -1,0 +1,107 @@
+--- a/src/gallium/drivers/crocus/crocus_index.hpp
++++ b/src/gallium/drivers/crocus/crocus_index.hpp
+@@ -44,4 +44,22 @@
+       emit(v);
+    }
+ }
++
++// A restart discards a partial list primitive. Walk the snapshot only to
++// find its boundaries. Keep the original index buffer and vertex bias.
++template<class Emit>
++inline void list_offsets(const unsigned char *src, unsigned bytes, unsigned count,
++                         unsigned marker, unsigned vertices, Emit emit) {
++   unsigned used = 0;
++   for (unsigned pos = 0; pos < count; ++pos) {
++      uint32_t index = 0;
++      std::memcpy(&index, src + size_t(pos) * bytes, bytes);
++      if (index == marker) {
++         used = 0;
++      } else if (++used == vertices) {
++         emit(pos + 1 - vertices);
++         used = 0;
++      }
++   }
+ }
++}
+--- a/src/gallium/drivers/crocus/crocus_order.cpp
++++ b/src/gallium/drivers/crocus/crocus_order.cpp
+@@ -12,6 +12,26 @@
+ #include <new>
+ 
+ using Emit = decltype(pipe_context::draw_vbo);
++static std::unique_ptr<unsigned char[]>
++snapshot(pipe_context *pipe, const pipe_draw_info *info,
++         const pipe_draw_start_count_bias *draw) {
++   if (!info->index_size || info->has_user_indices) return {};
++   auto *buffer = info->index.resource;
++   hsw::Range r{};
++   if (!buffer || !hsw::index_range(info->index_size, draw->start,
++                                    draw->count, buffer->width0, r))
++      return {};
++   std::unique_ptr<unsigned char[]> bytes(new (std::nothrow) unsigned char[r.bytes]);
++   if (!bytes) return {};
++   pipe_transfer *transfer = nullptr;
++   const void *mapped = pipe_buffer_map_range(pipe, buffer, r.offset,
++                                             r.bytes, PIPE_MAP_READ, &transfer);
++   if (!mapped) return {};
++   std::memcpy(bytes.get(), mapped, r.bytes);
++   pipe_buffer_unmap(pipe, transfer);
++   return bytes;
++}
++
+ extern "C" bool
+ crocus_order_direct(pipe_context *pipe, const pipe_draw_info *info,
+                     unsigned draw_id, const pipe_draw_start_count_bias *draw,
+@@ -42,23 +62,8 @@
+       pipe_draw_start_count_bias piece{};
+       piece.count = vertices;
+       if (info->index_size) {
+-         auto *buffer = info->index.resource;
+-         hsw::Range r{};
+-         if (!buffer || !hsw::index_range(info->index_size, draw->start,
+-                                           draw->count, buffer->width0, r))
+-            return false;
+-
+-         // A strip needs adjacent indices in a different order on odd
+-         // triangles. Snapshot once before the first draw, never while
+-         // emitting. If mapping fails the original draw is still intact.
+-         std::unique_ptr<unsigned char[]> bytes(new (std::nothrow) unsigned char[r.bytes]);
++         auto bytes = snapshot(pipe, info, draw);
+          if (!bytes) return false;
+-         pipe_transfer *transfer = nullptr;
+-         const void *mapped = pipe_buffer_map_range(pipe, buffer, r.offset,
+-                                                     r.bytes, PIPE_MAP_READ, &transfer);
+-         if (!mapped) return false;
+-         std::memcpy(bytes.get(), mapped, r.bytes);
+-         pipe_buffer_unmap(pipe, transfer);
+          single.primitive_restart = false;
+          piece.index_bias = draw->index_bias;
+          hsw::walk(bytes.get(), info->index_size, draw->count,
+@@ -81,7 +86,6 @@
+       return true;
+    }
+ 
+-   if (info->primitive_restart) return false;
+    unsigned width;
+    switch (info->mode) {
+    case MESA_PRIM_TRIANGLES: width = 3; break;
+@@ -97,6 +101,19 @@
+    // on the first primitive when the preceding draw used ordinary blending.
+    pipe_draw_start_count_bias piece = *draw;
+    piece.count = width;
++   if (info->primitive_restart) {
++      auto bytes = snapshot(pipe, info, draw);
++      if (!bytes) return false;
++      pipe_draw_info single = *info;
++      single.primitive_restart = false;
++      hsw::list_offsets(bytes.get(), info->index_size, draw->count,
++                        info->restart_index, width, [&](unsigned offset) {
++         piece.start = draw->start + offset;
++         pipe->texture_barrier(pipe, PIPE_TEXTURE_BARRIER_FRAMEBUFFER);
++         emit(pipe, &single, draw_id, nullptr, &piece, 1);
++      });
++      return true;
++   }
+    for (unsigned i = 0; i < count; ++i) {
+       piece.start = draw->start + i * width;
+       pipe->texture_barrier(pipe, PIPE_TEXTURE_BARRIER_FRAMEBUFFER);

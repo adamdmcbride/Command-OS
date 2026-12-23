@@ -1,0 +1,51 @@
+diff --git a/src/gallium/drivers/v3d/patches/patch_program.cpp b/src/gallium/drivers/v3d/patches/patch_program.cpp
+index 31417b8..96124d3 100644
+--- a/src/gallium/drivers/v3d/patches/patch_program.cpp
++++ b/src/gallium/drivers/v3d/patches/patch_program.cpp
+@@ -1,4 +1,5 @@
+ // SPDX-License-Identifier: MIT
++#include <cstdio>
+ #include "stages.hpp"
+ #include "evaluation/evaluation.hpp"
+ 
+@@ -58,6 +59,40 @@ std::unique_ptr<Stages> Stages::prepare(pipe_screen *dev,control::Grid g,const V
+                            ~dev->caps.ignored_output_varyings[MESA_SHADER_TESS_EVAL])>
+               dev->shader_caps[MESA_SHADER_VERTEX].max_outputs||
+            result->vertices->info.num_textures>internal_views+PATCH_SAMPLERS)return {};
++        // Compiler observation only. Require the same four program shapes
++        // as the matching draw sequence before dumping the fourth program.
++        static thread_local unsigned prepared=0;
++        if (prepared<4) {
++            ++prepared;
++            fprintf(stderr,"PREPARE index=%u in=%u out=%u rows=%u instances=%u restart=%u stored=%u\n",
++                    prepared,g.in,g.out,g.patches,g.instances,unsigned(g.restart),unsigned(g.stored_ids()));
++        }
++        if (prepared==4 && g.in==15 && g.out==17 && g.restart && !g.stored_ids() &&
++            g.patches==2 && g.instances==1 && g.vertex_stride()==64 && g.patch_slots==1) {
++            ++prepared;
++            unsigned stores=0, control_reads=0, barriers=0, patch_fetches=0;
++            nir_foreach_function_impl(fn,result->controls.get())
++                nir_foreach_block(block,fn) nir_foreach_instr(ins,block) {
++                    if (ins->type!=nir_instr_type_intrinsic) continue;
++                    auto op=nir_instr_as_intrinsic(ins);
++                    stores += op->intrinsic==nir_intrinsic_store_ssbo;
++                    control_reads += op->intrinsic==nir_intrinsic_load_ssbo;
++                    barriers += op->intrinsic==nir_intrinsic_barrier;
++                }
++            nir_foreach_function_impl(fn,result->vertices.get())
++                nir_foreach_block(block,fn) nir_foreach_instr(ins,block) {
++                    if (ins->type!=nir_instr_type_tex) continue;
++                    auto op=nir_instr_as_tex(ins);
++                    patch_fetches += op->texture_index==1 && op->op==nir_texop_txf &&
++                                     op->sampler_dim==GLSL_SAMPLER_DIM_BUF;
++                }
++            fprintf(stderr,"TRANSPORT stride=%u size=%u mask=%016llx stores=%u reads=%u barriers=%u patch_fetches=%u\n",
++                g.stride(),v[1].buffer_size,(unsigned long long)g.mask,stores,control_reads,barriers,patch_fetches);
++            fprintf(stderr,"LINKED_CONTROL\n");nir_print_shader(tcs,stderr);
++            fprintf(stderr,"LOWERED_CONTROL\n");nir_print_shader(result->controls.get(),stderr);
++            fprintf(stderr,"LOWERED_EVAL\n");nir_print_shader(result->vertices.get(),stderr);
++            fprintf(stderr,"END_TRANSPORT\n");
++        }
+         Generator gen(dev->nir_options[MESA_SHADER_COMPUTE],result->spacing,result->clockwise,tes->info.tess.point_mode);
+         result->generate.reset(gen.make(g,result->domain,counted));
+         if(!result->generate)return {};

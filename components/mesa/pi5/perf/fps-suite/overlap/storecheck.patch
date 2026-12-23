@@ -1,0 +1,18 @@
+--- a/check.cpp
++++ b/check.cpp
+@@ -188,8 +188,15 @@
+         XWindowAttributes current{};
+         REQUIRE(XGetWindowAttributes(d,w,&current) && current.map_state==IsViewable &&
+                 current.width==W && current.height==H && current.depth==24);
++        // The last frame splits a job. The second half must load
++        // and preserve the first half without a tile size transition.
++        glDisable(GL_SCISSOR_TEST);
++        glClearColor(0.f,0.f,0.f,0.f);
++        glClear(GL_COLOR_BUFFER_BIT);
++        glEnable(GL_SCISSOR_TEST);
+         for (int j=0;j<4;++j)
+         for (int i=0;i<5;++i) {
++            if (frame==2 && j==2 && i==0) glFlush();
+             const auto color=rgba(frame,i,j);
+             glScissor(xedge[i],yedge[j],xedge[i+1]-xedge[i],yedge[j+1]-yedge[j]);
+             glUniform4f(uniform,color[0]/255.f,color[1]/255.f,color[2]/255.f,color[3]/255.f);

@@ -1,0 +1,188 @@
+--- a/render.cpp
++++ b/render.cpp
+@@ -27,8 +27,8 @@
+ namespace {
+ using U=unsigned long long;
+ constexpr int W=1920,H=1080;
+-enum Mode {full,nodiv,unit,nonorm,both,flat,modes};
+-constexpr const char* label[]={"full","nodiv","unit","nonorm","both","flat"};
++enum Mode {full,mulw,unit,nonorm,rawmul,flat,modes};
++constexpr const char* label[]={"full","mulw","unit","nonorm","rawmul","flat"};
+ [[noreturn]] void fail(const char* s,int line) {
+     std::fprintf(stderr,"RENDER_REFUSED %d %s\n",line,s);
+     std::exit(2);
+@@ -69,14 +69,14 @@
+     CHECK(p!=s.npos&&s.find(from,p+1)==s.npos);
+     s.replace(p,from.size(),to);
+ }
+-GLuint program(unsigned mode) {
++GLuint program(unsigned mode, float w) {
+     std::string vs="precision highp float;\n";
+     std::string fs=vs+"const vec4 MaterialDiffuse=vec4(0.,0.,1.,1.);\n"+fragment;
+     vs+=vertex;
+     change(fs,"$DO_LIGHTS$","gl_FragColor=vec4(0.);\n gl_FragColor+=compute_color(vec4(0.,1.,0.,1.),vec4(.8,.8,.8,1.));");
+-    if(mode==nodiv||mode==both)change(fs,"/vertex_position.w","");
++    if(mode==mulw||mode==rawmul)change(fs,"/vertex_position.w","*vertex_position.w");
+     if(mode==unit)change(fs,"normalize(vertex_normal)","vertex_normal");
+-    if(mode==nonorm||mode==both) {
++    if(mode==nonorm||mode==rawmul) {
+         for(int k=0;k<3;++k) {
+             auto pos=fs.find("normalize(");
+             CHECK(pos!=fs.npos);
+@@ -112,23 +112,30 @@
+     for(auto name:{"ModelViewProjectionMatrix","NormalMatrix","ModelViewMatrix"}){
+         const GLint u=glGetUniformLocation(p,name);
+         if(u<0) { CHECK(mode==flat&&std::strcmp(name,"ModelViewProjectionMatrix"));continue; }
+-        if(!std::strcmp(name,"ModelViewMatrix"))matrix[14]=-.75f;
++        if(!std::strcmp(name,"ModelViewMatrix")){matrix[14]=-.75f; matrix[15]=w;}
+         glUniformMatrix4fv(u,1,GL_FALSE,matrix);
+     }
+     return p;
+ }
+-void validate(unsigned mode,const unsigned char* image) {
+-    // Constant +Z normals. Model view is affine, so w is exactly 1.
++// The timed path uses w=1 and constant +Z normals. Software-only
++// witness draws perturb one input at a time to show that each path is live.
++void validate(unsigned mode,const unsigned char* image,double w,bool tilted) {
+     for(int j=0;j<9;++j)for(int i=0;i<16;++i) {
+         int px=60+120*i,py=60+120*j;
+         double x=(2*px+1.)/W-1,y=(2*py+1.)/H-1,z=.75;
+-        bool raw=mode==both||mode==nonorm;
++        bool raw=mode==rawmul||mode==nonorm;
+         double eye=raw?1.:std::sqrt(x*x+y*y+z*z);
+-        double light=raw?1.:std::sqrt(x*x+(1-y)*(1-y)+z*z);
+-        double r=(z*z-x*x+y*(1-y))/(eye*light);
++        double k=(mode==mulw||mode==rawmul)?w:1./w;
++        double lx=-k*x,ly=1-k*y,lz=k*z;
++        double light=raw?1.:std::sqrt(lx*lx+ly*ly+lz*lz);
++        double ny=tilted?(1+y)/4:0,nz=1-ny;
++        double normal=(mode==unit||raw)?1.:std::sqrt(ny*ny+nz*nz);
++        ny/=normal; nz/=normal;
++        double cosine=(ny*ly+nz*lz)/light;
++        double r=((x*lx+y*ly-z*lz)/light+2*cosine*(nz*z-ny*y))/eye;
+         double grey=.02+.8*std::pow(std::max(0.,r),100.);
+         for(int c=0;c<4;++c) {
+-            double v=(mode==flat||c==3)?1.:grey+(c==2?.8*z/light:0.);
++            double v=(mode==flat||c==3)?1.:grey+(c==2?.8*std::max(0.,cosine):0.);
+             long ideal=std::lround(255.*std::min(1.,v));
+             CHECK(std::abs(ideal-int(image[(py*W+px)*4+c]))<=1);
+         }
+@@ -142,18 +149,24 @@
+ unsigned variant(unsigned draw) {
+     if(draw==1)return full;
+     unsigned k=draw-2,r=k/modes,c=k%modes;
+-    return (r%6+(r/6%2?5-c:c))%6;
++    const unsigned f=(r+c)%modes;
++    return r/6%2?5-f:f;
+ }
+ }
+ int main(int argc,char**argv) {
+-    std::setvbuf(stdout,nullptr,_IONBF,0);
++    CHECK(std::setvbuf(stdout,nullptr,_IONBF,0)==0);
++    float w=1.f;
++    bool tilted=false;
+ #ifdef DEVICE
+     CHECK(argc==1&&argv&&alarm(40)==0);
+     auto d=headless_v3d::initialize();
+     EGLConfig cfg=EGL_NO_CONFIG_KHR;
+     EGLSurface surface=EGL_NO_SURFACE;
+ #else
+-    CHECK(argc==1||(argc==2&&!std::strcmp(argv[1],"corrupt")));
++    std::string test=argc==2?argv[1]:"";
++    CHECK(argc==1||(argc==2&&(test=="corrupt"||test=="sample"||test=="w2"||test=="tilt")));
++    if(test=="w2")w=2.f;
++    tilted=test=="tilt";
+     const EGLint angle[]={0x3203,0x3450,0x3209,0x3487,EGL_NONE}; // Vulkan SwiftShader
+     auto d=eglGetPlatformDisplayEXT(0x3202,nullptr,angle);
+     CHECK(d!=EGL_NO_DISPLAY&&eglInitialize(d,nullptr,nullptr));
+@@ -196,7 +209,8 @@
+     glViewport(0,0,W,H);
+     glDisable(GL_DITHER);
+     glClearColor(1,0,1,0);
+-    constexpr GLfloat v[]={-1,-1,0, 0,0,1, 3,-1,0, 0,0,1, -1,3,0, 0,0,1};
++    GLfloat v[]={-1,-1,0, 0,0,1, 3,-1,0, 0,0,1, -1,3,0, 0,0,1};
++    if(tilted){v[16]=1; v[17]=0;}
+     glGenBuffers(1,&buf);glBindBuffer(GL_ARRAY_BUFFER,buf);
+     glBufferData(GL_ARRAY_BUFFER,sizeof(v),v,GL_STATIC_DRAW);
+     for(unsigned i=0;i<2;++i) {
+@@ -204,16 +218,30 @@
+         glVertexAttribPointer(i,3,GL_FLOAT,GL_FALSE,6*sizeof(GLfloat),reinterpret_cast<void*>(i*3*sizeof(GLfloat)));
+     }
+     std::array<GLuint,modes> p{};
+-    for(unsigned m=0;m<modes;++m)p[m]=program(m);
++    for(unsigned m=0;m<modes;++m)p[m]=program(m,w);
+     std::vector<unsigned char> pixels(W*H*4);
+     std::array<U,modes> hashes{};
++    constexpr int px=900,py=540;
++    std::array<std::array<unsigned char,4>,modes> samples{};
+     glFinish();
+     CHECK(glGetError()==GL_NO_ERROR);
++    std::puts("LIVE_W");
+     std::puts("READY");
+ #ifdef DEVICE
+-    CHECK(!sleep(2));
++    char go=0;
++    CHECK(read(STDIN_FILENO,&go,1)==1&&go=='G');
+ #endif
+     for(unsigned i=1;i<=121;++i) {
++#ifdef REFERENCE
++        if(i==8&&(w!=1||tilted)) {
++            CHECK(hashes[full]!=hashes[flat]&&hashes[full]!=hashes[nonorm]);
++            CHECK((hashes[full]!=hashes[mulw])==(w!=1));
++            CHECK((hashes[nonorm]!=hashes[rawmul])==(w!=1));
++            CHECK((hashes[full]!=hashes[unit])==tilted);
++            std::puts("WITNESS_PASS");
++            break;
++        }
++#endif
+         unsigned m=variant(i);
+         glUseProgram(p[m]);
+         point(i,0);
+@@ -232,25 +260,31 @@
+         if(read_all) {
+             glReadPixels(0,0,W,H,GL_RGBA,GL_UNSIGNED_BYTE,pixels.data());
+ #ifdef REFERENCE
+-            if(argc==2&&i==2)pixels[(60*W+60)*4+3]=0;
++            if(test=="corrupt"&&i==2)pixels[(60*W+60)*4+3]=0;
+ #endif
+-            validate(m,pixels.data());
++            validate(m,pixels.data(),w,tilted);
++            std::copy_n(pixels.data()+4*(py*W+px),4,samples[m].begin());
+             U h=digest(pixels);
+             CHECK(h&&(!hashes[m]||hashes[m]==h));
+             hashes[m]=h;
+         } else {
+-            unsigned char center[4]{};
+-            glReadPixels(W/2,H/2,1,1,GL_RGBA,GL_UNSIGNED_BYTE,center);
+-            CHECK(center[3]==255);
++            std::array<unsigned char,4> pixel{};
++            glReadPixels(px,py,1,1,GL_RGBA,GL_UNSIGNED_BYTE,pixel.data());
++#ifdef REFERENCE
++            if(test=="sample"&&i==44)pixel[2]^=1;
++#endif
++            CHECK(pixel==samples[m]);
+         }
+         point(i,2);
+         std::printf("DRAW %u hash=%016llx mode=%s complete=%d wall=%llu render=%llu\n",
+             i,hashes[m],label[m],int(read_all),U(std::chrono::duration_cast<std::chrono::nanoseconds>(dt).count()),after-before);
+     }
+-    CHECK(hashes[full]==hashes[nodiv]&&hashes[full]==hashes[unit]);
+-    CHECK(hashes[nonorm]==hashes[both]&&hashes[nonorm]!=hashes[full]);
+-    CHECK(hashes[flat]!=hashes[full]&&hashes[flat]!=hashes[nonorm]);
+-    glFinish();point(121,3);
++    if(w==1&&!tilted) {
++        CHECK(hashes[full]==hashes[mulw]&&hashes[full]==hashes[unit]);
++        CHECK(hashes[nonorm]==hashes[rawmul]&&hashes[nonorm]!=hashes[full]);
++        CHECK(hashes[flat]!=hashes[full]&&hashes[flat]!=hashes[nonorm]);
++        glFinish();point(121,3);
++    }
+ #ifdef DEVICE
+     CHECK(!sleep(2));
+ #endif
+@@ -264,5 +298,5 @@
+     CHECK(eglDestroySurface(d,surface));
+ #endif
+     CHECK(eglTerminate(d)&&eglReleaseThread());
+-    std::puts("OFFSCREEN_PASS 121");
++    if(w==1&&!tilted)std::puts("OFFSCREEN_PASS 121");
+ }

@@ -1,0 +1,16 @@
+--- a/src/gallium/auxiliary/draw/draw_pt.c
++++ b/src/gallium/auxiliary/draw/draw_pt.c
+@@ -423,8 +423,12 @@
+ 
+    if (draw->pt.user.eltSize) {
+       /* indexed prims (draw_elements) */
+-      for (unsigned i = 0; i < num_draws; i++)
++      for (unsigned i = 0; i < num_draws; i++) {
+          prim_restart_loop(draw, info, &draw_info[i], draw->pt.user.elts);
++         /* All spans of one draw share its ID, including across restarts. */
++         if (num_draws > 1 && draw->pt.user.increment_draw_id)
++            draw->pt.user.drawid++;
++      }
+    } else {
+       /* Non-indexed prims (draw_arrays).
+        * Primitive restart should have been handled in gallium frontends.

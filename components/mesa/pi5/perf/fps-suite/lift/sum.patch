@@ -1,0 +1,123 @@
+--- a/dense.rs
++++ b/dense.rs
+@@ -52,10 +52,50 @@
+     (result, assisted)
+ }
+ 
++/// Exact unsigned sum modulo 2^64. Split only dense, read-only slices.
++pub fn sum(words: &[u64], spare_core: bool) -> (u64, bool) {
++    fn part(data: &[u64]) -> u64 {
++        data.iter().copied().fold(0, u64::wrapping_add)
++    }
++    if spare_core && size_of_val(words) >= MIN_BYTES {
++        let (a, b) = words.split_at(words.len() / 2);
++        if let Some(v) = thread::scope(|s| {
++            let other = thread::Builder::new().spawn_scoped(s, || part(b)).ok()?;
++            let first = part(a);
++            let second = other
++                .join()
++                .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
++            Some(first.wrapping_add(second))
++        }) {
++            return (v, true);
++        }
++    }
++    (part(words), false)
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+     #[test]
++    fn wrapping_sum() {
++        for n in [
++            0,
++            1,
++            17,
++            MIN_BYTES / 8 - 1,
++            MIN_BYTES / 8,
++            MIN_BYTES / 8 + 1,
++        ] {
++            let bytes = vec![u64::MAX; n];
++            for get_help in [true, false] {
++                assert_eq!(
++                    sum(&bytes, get_help),
++                    (0u64.wrapping_sub(n as u64), get_help && n >= MIN_BYTES / 8)
++                );
++            }
++        }
++    }
++    #[test]
+     fn edges() {
+         for n in [
+             0,
+--- a/cold.rs
++++ b/cold.rs
+@@ -43,19 +43,26 @@
+     assert_eq!(v.len(), N);
+     assert!(new.0 > old.0 && new.1 > old.1 && new.2 == old.2);
+     assert!(v.iter().enumerate().all(|(i, &v)| i as u64 == v));
++    let mut cpu = [0u128; 4];
+     let mut ns = [[0u128; 4]; 2];
+     for r in 0..4 {
+         for j in 0..2 {
+             let k = (r + j) % 2;
+             let a = black_box(v);
++            let time = stats().0;
+             let begin = Instant::now();
+             let sum: u64 = if k == 0 {
+-                a.iter().sum()
++                let (value, active) = dense::sum(a, split);
++                assert_eq!(active, split);
++                value
+             } else {
+                 (0..N).map(|i| a[(i * 4051) & (N - 1)]).sum()
+             };
+             black_box(sum);
+             ns[k][r] = begin.elapsed().as_nanos();
++            if k == 0 {
++                cpu[r] = (stats().0 - time).try_into().unwrap();
++            }
+             assert_eq!(sum, SUM);
+             assert_ne!(ns[k][r], 0);
+         }
+@@ -67,7 +74,7 @@
+         (samples[1] + samples[2]) / 2
+     };
+     println!(
+-        "{} {} {} {} {} {} {} {} {}",
++        "{} {} {} {} {} {} {} {} {} {}",
+         args[0],
+         avail,
+         fill,
+@@ -75,6 +82,7 @@
+         new.1 - old.1,
+         med(ns[0]),
+         med(ns[1]),
++        med(cpu),
+         N,
+         SUM
+     );
+--- a/cold_report.rs
++++ b/cold_report.rs
+@@ -1,9 +1,9 @@
+ // SPDX-License-Identifier: GPL-2.0
+ use std::io::{self, Read};
+ 
+-fn parse(s: &str) -> Option<[[Vec<u64>; 5]; 2]> {
++fn parse(s: &str) -> Option<[[Vec<u64>; 6]; 2]> {
+     let mut lines = s.lines();
+-    let mut rows: [[Vec<u64>; 5]; 2] = Default::default();
++    let mut rows: [[Vec<u64>; 6]; 2] = Default::default();
+     for arm in [0, 1, 1, 0, 1, 0, 0, 1] {
+         let mut fields = lines.next()?.split(' ');
+         if fields.next()? != ["serial", "split"][arm] || fields.next()? != "2" {
+@@ -49,7 +49,7 @@
+     let good = [
+         "serial", "split", "split", "serial", "split", "serial", "serial", "split",
+     ]
+-    .map(|m| format!("{m} 2 100 190 32 78 310 2097152 2199022206976\n"))
++    .map(|m| format!("{m} 2 100 190 32 78 310 200 2097152 2199022206976\n"))
+     .concat();
+     assert!(parse(&good).is_some());
+     for bad in [

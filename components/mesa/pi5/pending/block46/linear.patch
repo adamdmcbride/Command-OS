@@ -1,0 +1,45 @@
+--- a/src/broadcom/compiler/nir_to_vir.c
++++ b/src/broadcom/compiler/nir_to_vir.c
+@@ -1084,6 +1084,9 @@
+ }
+ 
+ static struct qreg
++ntq_linear_centroid(struct v3d_compile *c, struct qreg vary, struct qreg coeff);
++
++static struct qreg
+ emit_noperspective_varying(struct v3d_compile *c,
+                            struct qreg vary, struct qreg c_reg)
+ {
+@@ -1162,7 +1165,14 @@
+ 
+         case INTERP_MODE_NOPERSPECTIVE:
+                 BITSET_SET(c->noperspective_flags, i);
+-                result = emit_noperspective_varying(c, vary, c_reg);
++                /* Hardware supplies a center-based plane here. Only adjust
++                 * the ordinary input, keeping vp and C unchanged for
++                 * explicit sample and offset interpolation.
++                 */
++                if (var->data.centroid && c->fs_key->msaa)
++                        result = ntq_linear_centroid(c, vary, c->interp[input_idx].C);
++                else
++                        result = emit_noperspective_varying(c, vary, c_reg);
+                 break;
+ 
+         case INTERP_MODE_FLAT:
+@@ -3493,6 +3503,16 @@
+         }
+ 
+         return vir_FADD(c, vir_FMUL(c, pInterp, *weight), C);
++}
++
++static struct qreg
++ntq_linear_centroid(struct v3d_compile *c, struct qreg vary, struct qreg coeff)
++{
++        struct qreg x, y;
++        ntq_get_barycentric_centroid(c, &x, &y);
++        return ntq_emit_load_interpolated_input(c, vary, coeff, x, y,
++                                                 INTERP_MODE_NOPERSPECTIVE,
++                                                 NULL, NULL);
+ }
+ 
+ static void

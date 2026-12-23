@@ -1,0 +1,19 @@
+--- a/src/mesa/state_tracker/st_glsl_to_nir.cpp
++++ b/src/mesa/state_tracker/st_glsl_to_nir.cpp
+@@ -797,9 +797,15 @@
+                  st_packed_uniforms_type_size,
+                  (nir_lower_io_options)0);
+    } else {
++      /* The V3D FP64 helpers operate on pairs of 32-bit words. Split
++       * unpacked uniform loads here, while offsets are still vec4 slots.
++       * Keep the ordinary uniform layout and array element stride. */
++      const bool pairs = st->ctx->screen->load_fp64_library &&
++         (nir->options->lower_doubles_options & nir_lower_fp64_full_software);
+       NIR_PASS(_, nir, nir_lower_io, nir_var_uniform,
+                  st_unpacked_uniforms_type_size,
+-                 (nir_lower_io_options)0);
++                 pairs ? nir_lower_io_lower_64bit_to_32 :
++                         (nir_lower_io_options)0);
+    }
+ 
+    if (nir->options->lower_uniforms_to_ubo)

@@ -1,0 +1,33 @@
+--- a/src/gallium/drivers/v3d/patches/binary32.hpp
++++ b/src/gallium/drivers/v3d/patches/binary32.hpp
+@@ -81,14 +81,27 @@
+     W quotient_estimate(W initial,W error,W inverse) const {
+         return initial+floor_shift(signed24(floor_shift(error,15),inverse>>c(10)),22);
+     }
++    // The denominator is in [2^23,2^24). With an estimate within
++    // 31 encoding units of the rounded reciprocal, subtracting 32
++    // keeps both inputs of the first multiply below 2^24.
++    W reciprocal_guess(W b, W raw) const {
++        const W r=raw-c((125u<<23)+32u);
++        return quotient_estimate(r,c(0)-product24(r,b),r);
++    }
+     W reciprocal(W x, bool positive_bounded=false) const {
+         // Normalize once for both exact powers of two and the open
+         // interval. The carry at b = 2^23 adjusts the packed exponent.
+         const W sign=x & c(0x80000000), ax=x & c(0x7fffffff);
+         const W zero=c(0), unit=c(0x800000), inf=c(0x7f800000);
+-        const W b=mantissa(x), r=seed(b);
+-        const W err=zero-product24(r,b);
+-        W q=(r<<c(8))+floor_shift(floor_shift(err,11)*r,20);
++        const W b=mantissa(x);
++        W q;
++        if (compact || vertex) {
++            q=reciprocal_guess(b,estimate(b|c(0x3f000000),false));
++        } else {
++            const W r=seed(b);
++            const W err=zero-product24(r,b);
++            q=(r<<c(8))+floor_shift(floor_shift(err,11)*r,20);
++        }
+         const W residual=zero-product24(q,b);
+         q=q+(((b>>c(1))-residual)>>c(31));
+         W result=(c(252u<<23)-(ax & c(0x7f800000)))+q;

@@ -1,0 +1,13 @@
+--- a/src/gallium/drivers/v3d/patches/route.hpp
++++ b/src/gallium/drivers/v3d/patches/route.hpp
+@@ -68,6 +68,10 @@
+         }
+         Capture scope(state);
+         state.calls++;
++        if (args && args->count_from_stream_output)
++            fprintf(stderr,"TES_REPLAY commands=%u instances=%u offset=%u buffer=%u\n",
++                    args->draw_count,info->instance_count,args->count_from_stream_output->buffer_offset,
++                    unsigned(args->buffer!=nullptr));
+         if (!n || (!args && !info->instance_count)) {state.last=PATCH_EMPTY;return;}
+         if (n!=1 || !range || info->has_user_indices ||
+             (info->index_size && info->index_size!=1 && info->index_size!=2 && info->index_size!=4)) {

@@ -1,0 +1,122 @@
+--- a/first_touch.cpp
++++ b/first_touch.cpp
+@@ -1,6 +1,8 @@
+ // SPDX-License-Identifier: MIT
+ // Linux process-local diagnostic. No changes to the system page policy.
+ #include <algorithm>
++#include "stream.hpp"
++static bool bulk=false;
+ #include <cerrno>
+ #include <chrono>
+ #include <cstdio>
+@@ -18,7 +20,7 @@
+ static_assert((n & (n - 1)) == 0);
+ static void require(bool ok, const char* what) {
+     if (!ok) {
+-        std::fprintf(stderr,"FIRST_TOUCH_HOLD %s errno=%d\n",what,errno);
++        std::fprintf(stderr,"STREAM_AB_HOLD %s errno=%d\n",what,errno);
+         std::exit(1);
+     }
+ }
+@@ -42,7 +44,7 @@
+ }
+ static void record(unsigned round, bool small, const char* op, Sample s) {
+     std::printf("TOUCH %u %s %s ns=%lld minor=%ld major=%ld switches=%ld\n",
+-                round, small?"nohuge":"default",op,s.ns,s.minor,s.major,s.switches);
++                round, small?(bulk?"populate":"prefetch"):"default",op,s.ns,s.minor,s.major,s.switches);
+ }
+ [[gnu::noinline]] static void write_series(Word* v, Word bias) {
+     for (size_t i=0;i<n;++i) v[i]=i+bias;
+@@ -56,9 +58,11 @@
+     require(raw!=MAP_FAILED,"map");
+     auto address=(reinterpret_cast<uintptr_t>(raw)+align-1)&~uintptr_t(align-1);
+     auto* v=reinterpret_cast<Word*>(address);
+-    if (small) require(madvise(v,bytes,MADV_NOHUGEPAGE)==0,"nohuge");
+-    auto cold=measure([&]{write_series(v,0);});
+-    require(cold.minor>0 && check(v,0),"cold fill");
++    auto cold=measure([&]{
++        if(small && bulk) require(stream::prepare(v,bytes)==0,"populate");
++        write_series(v,0);
++    });
++    require((cold.minor>0 || (small && bulk)) && check(v,0),"cold fill");
+     auto warm=measure([&]{write_series(v,1);});
+     if(inject) std::swap(v[1],v[n-1]);
+     require(check(v,1),"warm fill");
+@@ -68,6 +72,7 @@
+         Word sum=0;
+         reads[index]=measure([&]{
+             if(index) for (size_t i=0;i<n;++i) sum+=v[(i*4051)&(n-1)];
++            else if(small && !bulk) sum=stream::read(v,n);
+             else for(size_t i=0;i<n;++i) sum+=v[i];
+         });
+         require(sum==n*(n+1)/2,"read sum");
+@@ -79,16 +84,24 @@
+     record(r,small,"stride4051",reads[1]);
+ }
+ int main(int argc,char** argv) {
++    bulk=argc==2 && std::strcmp(argv[1],"--populate")==0;
++    require(stream::prepare(nullptr,0)==EINVAL,"empty mapping");
++    Word tail[526]{};
++    Word total=0;
++    for(size_t i=0;i<526;i++) {
++        tail[i]=Word(i)*0xbeef0000beef1234ull;total+=tail[i];
++        require(stream::read(tail,i+1)==total,"tail");
++    }
+     bool inject=argc==2 && std::strcmp(argv[1],"--reject-swap")==0;
+-    require(argc==2 && (inject || std::strcmp(argv[1],"--bounded")==0),"arguments");
++    require(argc==2 && (inject || bulk || std::strcmp(argv[1],"--prefetch")==0),"arguments");
+     const auto deadline=Clock::now()+std::chrono::seconds(8);
+     auto page=sysconf(_SC_PAGESIZE);
+     require(page>0 && align%page==0,"page size");
+-    std::printf("FIRST_TOUCH bytes=%zu page=%ld rounds=8\n",bytes,page);
++    std::printf("STREAM_AB bytes=%zu page=%ld rounds=8\n",bytes,page);
+     for (unsigned i=0;i<8;++i) {
+         trial(i,(i%4==1 || i%4==2),inject);
+         require(Clock::now()<deadline,"deadline");
+     }
+     require(!inject,"negative control");
+-    std::puts("FIRST_TOUCH_PASS");
++    std::puts("STREAM_AB_PASS");
+ }
+--- a/summary.cpp
++++ b/summary.cpp
+@@ -20,18 +20,21 @@
+     need(!digits.empty() && digits.size()<=12 && digits.find_first_not_of("0123456789")==std::string::npos);
+     return std::stoull(digits);
+ }
+-int main() {
++int main(int argc,char **argv) {
++    need(argc==2);
++    bool bulk=std::string(argv[1])=="--populate";
++    need(bulk || std::string(argv[1])=="--prefetch");
+     std::istringstream first(line());
+     std::string tag;
+     first>>tag;
+-    need(tag=="FIRST_TOUCH" && field(first,"bytes=")==16777216);
++    need(tag=="STREAM_AB" && field(first,"bytes=")==16777216);
+     auto page=field(first,"page=");
+     need((page==4096 || page==16384 || page==65536) && field(first,"rounds=")==8 && first.eof());
+     struct Group {
+         std::array<V,4> ns{},faults{};
+         V switches=0;
+     } groups[2][4];
+-    const char *modes[]={"default","nohuge"};
++    const char *modes[]={"default",bulk?"populate":"prefetch"};
+     const char *ops[]={"cold","warm","linear","stride4051"};
+     for(unsigned i=0;i<8;++i) for(unsigned j=0;j<4;++j) {
+         unsigned choice=i%4==1 || i%4==2;
+@@ -41,12 +44,12 @@
+         need(row.compare(0,head.size(),head)==0);
+         std::istringstream fields(row.substr(head.size()));
+         const auto t=field(fields,"ns="),f=field(fields,"minor=");
+-        need(t>0 && t<8000000000ULL && (j || f) && field(fields,"major=")==0);
++        need(t>0 && t<8000000000ULL && (j || f || (bulk && choice)) && field(fields,"major=")==0);
+         g.switches+=field(fields,"switches=");
+         need(fields.eof());
+         g.ns[i/2]=t;g.faults[i/2]=f;
+     }
+-    need(line()=="FIRST_TOUCH_PASS" && std::cin.peek()==EOF);
++    need(line()=="STREAM_AB_PASS" && std::cin.peek()==EOF);
+     auto median=[](auto v){std::sort(v.begin(),v.end());return (v[1]+v[2])/2.0;};
+     for(unsigned c=0;c<2;++c) for(unsigned j=0;j<4;++j) {
+         const auto& g=groups[c][j];

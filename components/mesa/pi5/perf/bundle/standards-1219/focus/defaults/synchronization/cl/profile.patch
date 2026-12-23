@@ -1,0 +1,106 @@
+--- a/src/gallium/frontends/rusticl/api/event.rs
++++ b/src/gallium/frontends/rusticl/api/event.rs
+@@ -235,6 +235,18 @@
+     event: *mut cl_event,
+     block: bool,
+     work: Option<EventSig>,
++    cleanup: Option<CleanupSig>,
++) -> CLResult<()> {
++    create_and_queue_lazy(q, cmd_type, deps, event, block, |_| work, cleanup)
++}
++
++pub(super) fn create_and_queue_lazy(
++    q: Arc<Queue>,
++    cmd_type: cl_command_type,
++    deps: Vec<Arc<Event>>,
++    event: *mut cl_event,
++    block: bool,
++    make_work: impl FnOnce(&Arc<Queue>) -> Option<EventSig>,
+     cleanup: Option<CleanupSig>,
+ ) -> CLResult<()> {
+     // A nonblocking command still needs an event when a dependency has
+@@ -243,7 +255,7 @@
+         return Err(CL_EXEC_STATUS_ERROR_FOR_EVENTS_IN_WAIT_LIST);
+     }
+ 
+-    let e = Event::new(&q, cmd_type, deps, work, cleanup)?;
++    let e = Event::new_lazy(&q, cmd_type, deps, make_work, cleanup)?;
+     if block {
+         q.queue(Arc::clone(&e));
+         q.flush(true)?;
+--- a/src/gallium/frontends/rusticl/api/semaphore.rs
++++ b/src/gallium/frontends/rusticl/api/semaphore.rs
+@@ -4,7 +4,7 @@
+ use {
+     crate::{
+         api::{
+-            event::create_and_queue,
++            event::create_and_queue_lazy,
+             icd::{ArcedCLObject, BaseCLObject, CLResult, ReferenceCountedAPIPointer},
+             util::{event_list_from_cl, CLInfo, CLInfoRes, CLInfoValue},
+         },
+@@ -248,8 +248,15 @@
+         }
+     }
+ 
+-    let work = Some(Semaphore::gpu_action(semas, &q, true));
+-    create_and_queue(q, CL_COMMAND_SEMAPHORE_SIGNAL_KHR, evs, event, false, work)
++    create_and_queue_lazy(
++        q,
++        CL_COMMAND_SEMAPHORE_SIGNAL_KHR,
++        evs,
++        event,
++        false,
++        |queue| Some(Semaphore::gpu_action(semas, queue, true)),
++        None,
++    )
+ 
+     // CL_INVALID_VALUE if any of the semaphore objects specified by sema_objects requires a semaphore payload and sema_payload_list is NULL.
+ }
+@@ -292,8 +299,15 @@
+         }
+     }
+ 
+-    let work = Some(Semaphore::gpu_action(semas, &q, false));
+-    create_and_queue(q, CL_COMMAND_SEMAPHORE_WAIT_KHR, evs, event, false, work)
++    create_and_queue_lazy(
++        q,
++        CL_COMMAND_SEMAPHORE_WAIT_KHR,
++        evs,
++        event,
++        false,
++        |queue| Some(Semaphore::gpu_action(semas, queue, false)),
++        None,
++    )
+ 
+     // CL_INVALID_VALUE if any of the semaphore objects specified by sema_objects requires a semaphore payload and sema_payload_list is NULL.
+ }
+--- a/src/gallium/frontends/rusticl/core/event.rs
++++ b/src/gallium/frontends/rusticl/core/event.rs
+@@ -278,6 +278,17 @@
+         work: Option<EventSig>,
+         cleanup: Option<CleanupSig>,
+     ) -> CLResult<Arc<Event>> {
++        Self::new_lazy(queue, cmd_type, deps, |_| work, cleanup)
++    }
++
++    // Construct cancellable work only after fallible profiling setup.
++    pub fn new_lazy(
++        queue: &Arc<Queue>,
++        cmd_type: cl_command_type,
++        deps: Vec<Arc<Event>>,
++        make_work: impl FnOnce(&Arc<Queue>) -> Option<EventSig>,
++        cleanup: Option<CleanupSig>,
++    ) -> CLResult<Arc<Event>> {
+         let profiler: Box<dyn Profiler> = if queue.is_profiling_enabled() {
+             if queue.device.screen().caps().query_buffer_object {
+                 Box::new(GPUProfiler::new(queue.device)?)
+@@ -293,7 +304,7 @@
+             context: Arc::clone(&queue.context),
+             state: Mutex::new(EventMutState {
+                 status: CL_QUEUED as cl_int,
+-                work: work,
++                work: make_work(queue),
+                 cleanup: cleanup,
+                 ..Default::default()
+             }),

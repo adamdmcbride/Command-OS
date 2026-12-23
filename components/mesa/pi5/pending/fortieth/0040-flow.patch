@@ -1,0 +1,185 @@
+--- a/src/gallium/drivers/v3d/patches/primitive_ids.hpp
++++ b/src/gallium/drivers/v3d/patches/primitive_ids.hpp
+@@ -42,10 +42,10 @@
+ inline Program variant(const nir_shader &orig,unsigned slot){
+     if(orig.info.stage!=MESA_SHADER_GEOMETRY||orig.info.io_lowered||
+        slot<VARYING_SLOT_VAR0||slot>=64||!orig.info.gs.vertices_in||
+-       orig.info.gs.vertices_in>3||(orig.info.inputs_read&BITFIELD64_BIT(slot)))return {};
++       orig.info.gs.vertices_in>3||(orig.info.inputs_read&BITFIELD64_BIT(slot))){fprintf(stderr,"EMPTY %s:%u\n",__FILE__,__LINE__);return {};}
+     Program p(nir_shader_clone(nullptr,&orig));
+     auto s=p.get();
+-    if(!s)return {};
++    if(!s){fprintf(stderr,"EMPTY %s:%u\n",__FILE__,__LINE__);return {};}
+     auto impl=nir_shader_get_entrypoint(s);
+     auto type=glsl_array_type(glsl_uint_type(),s->info.gs.vertices_in,0);
+     auto input=nir_variable_create(s,nir_var_shader_in,type,"patch_primitive");
+@@ -56,24 +56,25 @@
+     auto id=nir_load_deref(&b,nir_build_deref_array_imm(&b,nir_build_deref_var(&b,input),0));
+     bool changed=false;
+     nir_foreach_function_impl(fn,s){
+-        if(fn!=impl)return {};
++        if(fn!=impl){fprintf(stderr,"EMPTY %s:%u\n",__FILE__,__LINE__);return {};}
+         nir_foreach_block(block,fn)nir_foreach_instr_safe(ins,block){
+             if(ins->type!=nir_instr_type_intrinsic)continue;
+             auto op=nir_instr_as_intrinsic(ins);
+             if(!reads_id(op))continue;
+-            if(op->def.num_components!=1||op->def.bit_size!=32)return {};
++            if(op->def.num_components!=1||op->def.bit_size!=32){fprintf(stderr,"EMPTY %s:%u\n",__FILE__,__LINE__);return {};}
+             nir_def_rewrite_uses(&op->def,id);
+             nir_instr_remove(ins);
+             changed=true;
+         }
+     }
+-    if(!changed)return {};
++    if(!changed){fprintf(stderr,"EMPTY %s:%u\n",__FILE__,__LINE__);return {};}
+     nir_progress(true,impl,nir_metadata_control_flow);
+     nir_opt_dce(s);
+     nir_remove_dead_variables(s,nir_var_shader_in|nir_var_system_value,nullptr);
+     nir_shader_gather_info(s,impl);
++    fprintf(stderr,"VARIANT slot=%u raw=%u in=%llx out=%llx expected=%llx\n",slot,uses(s),(unsigned long long)s->info.inputs_read,(unsigned long long)s->info.outputs_written,(unsigned long long)orig.info.outputs_written);
+     if(uses(s)||!(s->info.inputs_read&BITFIELD64_BIT(slot))||
+-       s->info.outputs_written!=orig.info.outputs_written)return {};
++       s->info.outputs_written!=orig.info.outputs_written){fprintf(stderr,"EMPTY %s:%u\n",__FILE__,__LINE__);return {};}
+     return p;
+ }
+ 
+@@ -83,7 +84,7 @@
+ // have a separate marker. Nothing is inferred from GPU execution order.
+ inline Program prefix(const nir_shader_compiler_options *opts,const control::Grid &g,unsigned width){
+     if(g.id_slot<VARYING_SLOT_VAR0||g.id_slot>=64||!width||width>3||!g.patches||!g.instances||
+-       uint64_t(g.patches)*g.instances>16)return {};
++       uint64_t(g.patches)*g.instances>16){fprintf(stderr,"EMPTY %s:%u\n",__FILE__,__LINE__);return {};}
+     auto b=nir_builder_init_simple_shader(MESA_SHADER_COMPUTE,opts,"patch_id_prefix");
+     auto c=[&](unsigned v){return nir_imm_int(&b,v);};
+     auto &info=b.shader->info;
+@@ -152,9 +153,10 @@
+         }
+         Program program=numbered?variant(*b.original_gs,slot):
+             Program(nir_shader_clone(nullptr,b.original_gs));
+-        if(!program||!geometry::compatible(tes,*program,slot))return PATCH_BAD_STAGE;
++        if(!program||!geometry::compatible(tes,*program,slot))return (fprintf(stderr,"REFUSED %s:%u\n",__FILE__,__LINE__),PATCH_BAD_STAGE);
++        if(output.scatter)fprintf(stderr,"CHECK packed pre linked=%d clone=%d original=%d\n",int(feedback::linked(*program,output.linked)),int(program->xfb_info!=b.original_gs->xfb_info),int(feedback::linked(*b.original_gs,output.linked)));
+         if(output.scatter&&(!program->xfb_info||
+-           program->xfb_info==b.original_gs->xfb_info||!output.repack(*program)))return PATCH_BAD_STAGE;
++           program->xfb_info==b.original_gs->xfb_info||!output.repack(*program)))return (fprintf(stderr,"REFUSED %s:%u\n",__FILE__,__LINE__),PATCH_BAD_STAGE);
+         if(numbered){
+             if(util_bitcount64(tes.info.outputs_written)+1u>dev->shader_caps[MESA_SHADER_VERTEX].max_outputs||
+                program->num_inputs>dev->shader_caps[MESA_SHADER_GEOMETRY].max_inputs||
+--- a/src/gallium/drivers/v3d/patches/dispatch.cpp
++++ b/src/gallium/drivers/v3d/patches/dispatch.cpp
+@@ -123,12 +123,12 @@
+ static Program passthrough(const patch_state &state,const nir_shader &source) {
+     auto mask=source.info.outputs_written;
+     if(!(mask&VARYING_BIT_POS)||(mask&~(VARYING_BIT_POS|control::Grid::generic)))
+-        return {};
++        {fprintf(stderr,"EMPTY %s:%u\n",__FILE__,__LINE__);return {};}
+     unsigned slots[MAX_VARYING+1],n=0;
+     while(mask)slots[n++]=u_bit_scan64(&mask);
+     Program s(nir_create_passthrough_tcs_impl(v3d_patch_control_options(source.options),
+                                                slots,n,state.width));
+-    if(!s)return {};
++    if(!s){fprintf(stderr,"EMPTY %s:%u\n",__FILE__,__LINE__);return {};}
+     auto impl=nir_shader_get_entrypoint(s.get());
+     nir_variable *outer=nullptr,*inner=nullptr;
+     nir_foreach_block(block,impl) nir_foreach_instr_safe(ins,block) {
+@@ -136,13 +136,13 @@
+         auto op=nir_instr_as_intrinsic(ins);
+         if(op->intrinsic!=nir_intrinsic_store_deref)continue;
+         auto var=nir_intrinsic_get_var(op,0);
+-        if(!var)return {};
++        if(!var){fprintf(stderr,"EMPTY %s:%u\n",__FILE__,__LINE__);return {};}
+         if(var->data.location==VARYING_SLOT_TESS_LEVEL_OUTER)outer=var;
+         else if(var->data.location==VARYING_SLOT_TESS_LEVEL_INNER)inner=var;
+         else continue;
+         nir_instr_remove(ins);
+     }
+-    if(!outer||!inner)return {};
++    if(!outer||!inner){fprintf(stderr,"EMPTY %s:%u\n",__FILE__,__LINE__);return {};}
+     auto b=nir_builder_at(nir_after_impl(impl));
+     auto first=nir_push_if(&b,nir_ieq_imm(&b,nir_load_invocation_id(&b),0));
+     const auto &v=state.outer;
+@@ -231,7 +231,7 @@
+         ctx=c;g=grid;input_count=fetch.slots;
+         auto dev=c->screen;
+         auto pre=fetch.lower(orig,g);
+-        if(!pre) return PATCH_BAD_STAGE;
++        if(!pre) return (fprintf(stderr,"REFUSED %s:%u\n",__FILE__,__LINE__),PATCH_BAD_STAGE);
+         auto status=scratch.acquire(dev,g,private_data);
+         if(status!=PATCH_OK)return status;
+         for(unsigned i=0;i<input_count;++i)
+@@ -239,7 +239,7 @@
+         input[1]=private_data[0];
+         if(index) input[2]={index,0,index->width0};
+         auto program=Stages::prepare(dev,g,private_data,st.control,st.evaluation,saved.generated!=nullptr);
+-        if(!program) return PATCH_BAD_STAGE;
++        if(!program) return (fprintf(stderr,"REFUSED %s:%u\n",__FILE__,__LINE__),PATCH_BAD_STAGE);
+         if(!supports_textures(dev,saved.tex[MESA_SHADER_VERTEX],pre.get(),0)||
+            !supports_textures(dev,saved.tex[MESA_SHADER_TESS_CTRL],program->controls.get(),0)||
+            !supports_textures(dev,saved.tex[MESA_SHADER_TESS_EVAL],program->vertices.get(),internal_views))
+@@ -276,7 +276,7 @@
+         if(g.id_slot){
+             const unsigned width=points?1:domain==Domain::Isoline?2:3;
+             auto kernel=mesh::ids::prefix(dev->nir_options[MESA_SHADER_COMPUTE],g,width);
+-            if(!kernel||!ids.carry)return PATCH_BAD_STAGE;
++            if(!kernel||!ids.carry)return (fprintf(stderr,"REFUSED %s:%u\n",__FILE__,__LINE__),PATCH_BAD_STAGE);
+             cs[3]=compile(kernel);
+             if(!cs[3])return PATCH_COMPILE;
+             carry=ids.carry;
+@@ -288,6 +288,7 @@
+             stride[i]=saved.geometry&&saved.target_count?saved.geometry_output->stride[i]:
+                       desc.stream_output.stride[i];
+         auto layout=desc.stream_output;
++        fprintf(stderr,"BATCH scatter=%d stride=%u packed=%u\n",int(ids.output.scatter),ids.output.linked.stride[0],ids.output.dense.stride[0]);
+         if(ids.output.scatter){
+             const unsigned max_rows=ids.output.rows(saved,grid.patches*grid.instances);
+             if(!max_rows)return PATCH_CAPACITY;
+@@ -391,8 +392,9 @@
+         return PATCH_BAD_BINDING;
+     ids::Numbering ids;
+     if(b.geometry){
+-        if(!state.evaluation)return PATCH_BAD_STAGE;
++        if(!state.evaluation)return (fprintf(stderr,"REFUSED %s:%u\n",__FILE__,__LINE__),PATCH_BAD_STAGE);
+         auto result=ids.prepare(ctx,b,*state.evaluation);
++        fprintf(stderr,"SAVED result=%u sparse=%u\n",result,ids.output.scatter);
+         if(result!=PATCH_OK)return result;
+         // GL_PRIMITIVES_GENERATED counts the last active stage. Gallium
+         // counts GS output, so do not add the tessellator's input there.
+@@ -472,18 +474,18 @@
+         if(status!=PATCH_OK)return status;
+     }
+     Program source(normalize(nir_shader_clone(nullptr,b.source)));
+-    if(!source) return PATCH_BAD_STAGE;
++    if(!source) return (fprintf(stderr,"REFUSED %s:%u\n",__FILE__,__LINE__),PATCH_BAD_STAGE);
+     // Specialize the implicit stage once per draw. Never install it on the
+     // context, so a change to widths, levels or explicit stages takes effect.
+     patch_state draw=state;
+     Program implicit;
+     if(!draw.control) {
+         implicit=passthrough(state,*source);
+-        if(!implicit)return PATCH_BAD_STAGE;
++        if(!implicit)return (fprintf(stderr,"REFUSED %s:%u\n",__FILE__,__LINE__),PATCH_BAD_STAGE);
+         draw.control=implicit.get();
+     }
+     auto width=draw.control->info.tess.tcs_vertices_out;
+-    if(!width||width>32) return PATCH_BAD_STAGE;
++    if(!width||width>32) return (fprintf(stderr,"REFUSED %s:%u\n",__FILE__,__LINE__),PATCH_BAD_STAGE);
+     auto count=patches>per_batch ? ((patches+per_batch-1)/per_batch)*draws :
+                                  (draws+per_batch/patches-1)/(per_batch/patches);
+     if(count>1&&!b.submit_readers&&!ctx->flush)return PATCH_BAD_BINDING;
+@@ -494,7 +496,7 @@
+     // Size through the last occupied location, including any explicit
+     // holes. The generator, control and evaluation stages share this grid.
+     const unsigned slots=std::max(1u,unsigned(util_last_bit(draw.control->info.patch_outputs_written)));
+-    if(slots>MAX_VARYING)return PATCH_BAD_STAGE;
++    if(slots>MAX_VARYING)return (fprintf(stderr,"REFUSED %s:%u\n",__FILE__,__LINE__),PATCH_BAD_STAGE);
+     Constants used;
+     unsigned pos=0;
+     for(unsigned instance=0;instance<draws;) {
+@@ -510,6 +512,7 @@
+             grid.mask=VARYING_BIT_POS|(draw.control->info.outputs_written&control::Grid::generic);
+             if(pos>=count) return PATCH_CAPACITY;
+             auto status=batches[pos++].setup(ctx,draw,grid,b,used,source.get(),f,idx,scratch,scatter,ids);
++            fprintf(stderr,"SETUP %u status=%u physical=%u logical=%u dense=%u slot=%u\n",pos,status,scatter.stride[0],ids.output.linked.stride[0],ids.output.dense.stride[0],ids.slot);
+             if(status!=PATCH_OK) return status;
+         }
+         instance+=instances;

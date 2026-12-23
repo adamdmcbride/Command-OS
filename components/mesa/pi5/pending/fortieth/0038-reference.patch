@@ -1,0 +1,52 @@
+--- a/src/gallium/drivers/softpipe/sp_context.c
++++ b/src/gallium/drivers/softpipe/sp_context.c
+@@ -375,7 +375,11 @@
+             b->targets[i].bytes = t->target.buffer_size;
+          }
+       }
+-      b->unsupported = v->gs || v->render_cond_query || !v->fs;
++      if (v->gs) {
++         b->geometry = v->gs->patch_source;
++         b->geometry_output = &v->gs->shader.stream_output;
++      }
++      b->unsupported = (v->gs && !b->geometry) || v->render_cond_query || !v->fs;
+       b->elements = v->velems ? v->velems->count : 0;
+       if (b->elements && b->elements <= PATCH_ATTRIBUTES && b->elements <= ARRAY_SIZE(v->velems->velem))
+          memcpy(b->input, v->velems->velem, b->elements * sizeof(*b->input));
+--- a/src/gallium/drivers/softpipe/sp_state.h
++++ b/src/gallium/drivers/softpipe/sp_state.h
+@@ -117,6 +117,7 @@
+ 
+ /** Subclass of pipe_shader_state */
+ struct sp_geometry_shader {
++   struct nir_shader *patch_source;
+    struct pipe_shader_state shader;
+    struct draw_geometry_shader *draw_data;
+    int max_sampler;
+--- a/src/gallium/drivers/softpipe/sp_state_shader.c
++++ b/src/gallium/drivers/softpipe/sp_state_shader.c
+@@ -304,6 +304,8 @@
+    if (!state)
+       goto fail;
+ 
++   if (templ->type == PIPE_SHADER_IR_NIR)
++      state->patch_source = nir_shader_clone(NULL, templ->ir.nir);
+    softpipe_create_shader_state(pipe, &state->shader, templ,
+                                 sp_debug & SP_DBG_GS);
+ 
+@@ -318,6 +320,7 @@
+ 
+ fail:
+    if (state) {
++      ralloc_free(state->patch_source);
+       tgsi_free_tokens(state->shader.tokens);
+       FREE( state->draw_data );
+       FREE( state );
+@@ -351,6 +354,7 @@
+    draw_delete_geometry_shader(softpipe->draw,
+                                (state) ? state->draw_data : 0);
+ 
++   ralloc_free(state->patch_source);
+    tgsi_free_tokens(state->shader.tokens);
+    FREE(state);
+ }

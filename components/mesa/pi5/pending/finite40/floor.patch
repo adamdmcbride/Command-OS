@@ -1,0 +1,44 @@
+--- a/src/gallium/drivers/v3d/patches/binary32.hpp
++++ b/src/gallium/drivers/v3d/patches/binary32.hpp
+@@ -21,7 +21,8 @@
+         const W sign=(x^y) & c(0x80000000);
+         const W ax=x & c(0x7fffffff), ay=y & c(0x7fffffff);
+         const W a=mantissa(ax), b=mantissa(ay);
+-        const W less=choose(a<b, one, zero);
++        const W difference=a-b;
++        const W less=difference>>c(31);
+         // Seed reciprocal at 16 fractional bits. Two fixed-point Newton
+         // refinements use only 32-bit products. The host proof checks
+         // every denominator and bounds the truncated remainder below.
+@@ -34,15 +35,15 @@
+         const W err=(n<<c(14))-initial*b;
+         // Floor the signed residual directly. The discarded fraction is
+         // strictly below one in magnitude even for a negative residual.
+-        // The signed multiply plus bias stays within +/- 736 million.
+-        const W delta=floor_shift(floor_shift(err,12)*recip+c(1<<17),18);
++        // The signed product stays within +/- 736 million.
++        const W delta=floor_shift(floor_shift(err,12)*recip,18);
+         W q=(initial<<c(9))+delta;
+         const W residual=(n<<c(23))-q*b;
+-        // The estimate differs by < 1.5 units. Each high bit is the
+-        // sign of a small difference. Halfway is impossible since b
+-        // cannot absorb the 24 factors of two in twice the numerator.
+-        const W half=b>>one;
+-        q=q+((half-residual)>>c(31))-((half+residual)>>c(31));
++        // Before flooring, the correction error is strictly below 1/2.
++        // Its floor can only be nearest or one below. A tie is impossible
++        // since b has fewer than 24 factors of two. Increment for
++        // residual > floor(b/2) using the sign of the small difference.
++        q=q+(((b>>one)-residual)>>c(31));
+         // Subtracting packed magnitudes borrows exactly when a < b.
+         // Thus code / 2^23 (floor) already has the normalized exponent.
+         // Before unsigned wrap it lies in [-127,380] for normal inputs.
+@@ -54,7 +55,7 @@
+         // At exponent 0 only a=0xffffff and b=0x800000 can
+         // round up to min-normal. A borrowed exponent has a smaller
+         // exact quotient even when code ends in 0x7fffff.
+-        const W edge=choose(a==c(0xffffff),choose(b==unit,unit,zero),zero);
++        const W edge=choose(difference==c(0x7fffff),unit,zero);
+         result=choose(code<unit,edge,result);
+         // Signed FTZ, infinities and invalid operations.
+         result=choose(ay<unit,inf,choose(ay<inf,result,zero));

@@ -1,0 +1,43 @@
+--- a/src/gallium/drivers/v3d/v3d_context.c
++++ b/src/gallium/drivers/v3d/v3d_context.c
+@@ -21,6 +21,7 @@
+  * IN THE SOFTWARE.
+  */
+ 
++#include <unistd.h>
+ #include <inttypes.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+@@ -70,20 +71,23 @@
+ 
+         if (fence) {
+                 int fd = -1;
+-                /* Snapshot the last V3D rendering's out fence.  We'd rather
+-                 * have another syncobj instead of a sync file, but this is all
+-                 * we get. (HandleToFD/FDToHandle just gives you another syncobj
+-                 * ID for the same syncobj).
+-                 */
+-                drmSyncobjExportSyncFile(v3d->fd, v3d->out_sync, &fd);
+-                if (fd == -1) {
++                /* Include an external wait even when flushing submitted no job.
++                 * Leave it pending for the next draw or compute submission. */
++                uint32_t ready = v3d->out_sync;
++                struct pipe_screen *screen = pctx->screen;
++                if (!v3d_input_sync(v3d->fd, v3d->in_fence_fd, v3d->in_syncobj,
++                                    &ready) ||
++                    drmSyncobjExportSyncFile(v3d->fd, ready, &fd) || fd < 0) {
+                         mesa_loge("Export failed");
+-                        *fence = NULL;
++                        screen->fence_reference(screen, fence, NULL);
+                         return;
+                 }
+ 
+-                struct pipe_screen *screen = pctx->screen;
+                 struct v3d_fence *f = v3d_fence_create(v3d, fd);
++                if (!f) {
++                        close(fd);
++                        mesa_loge("Could not allocate the exported fence");
++                }
+                 screen->fence_reference(screen, fence, NULL);
+                 *fence = (struct pipe_fence_handle *)f;
+         }

@@ -1,0 +1,19 @@
+--- a/src/gallium/drivers/v3d/patches/binary32_nir.hpp
++++ b/src/gallium/drivers/v3d/patches/binary32_nir.hpp
+@@ -245,6 +245,16 @@
+         unsigned lane = arg.swizzle[den.swizzle[i]];
+         out[i]=integer_root(b,arg,den.swizzle[i],true,scale[i],true);
+         if (out[i]) continue;
++        // pair_root runs before rewrite. Emitting the full correction here
++        // would feed its internal frsq back through rewrite. For a scalar
++        // unit numerator let rewrite perform both roundings exactly once.
++        const auto stage=b->shader->info.stage;
++        if (n==1 && !scale[i] && root->def.num_components==1 &&
++            arg.src.ssa->num_components==1 && !lane &&
++            (stage==MESA_SHADER_VERTEX || stage==MESA_SHADER_FRAGMENT)) {
++            out[i]=shader5::estimate({b,arg.src.ssa},true).v;
++            continue;
++        }
+         out[i] = math.root({b, nir_channel(b, arg.src.ssa, lane)},true,scale[i],
+                            root_domain(arg,den.swizzle[i],b->shader->info.stage)).v;
+     }

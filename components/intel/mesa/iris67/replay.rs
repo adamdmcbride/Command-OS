@@ -145,7 +145,7 @@ fn vk_plan(mode: &str) -> Option<Vec<Patch>> {
         return Some(series);
     }
 
-    // Iris78-82 extend only the runtime variant. Robust is its sibling.
+    // The dispatch and fill experiments extend only the runtime variant.
     if mode == "--export-iris77-robust" {
         series.push((
             "--export-iris77-robust",
@@ -155,7 +155,7 @@ fn vk_plan(mode: &str) -> Option<Vec<Patch>> {
         ));
         return Some(series);
     }
-    let runtime: [Patch; 6] = [
+    let runtime: [Patch; 9] = [
         (
             "--export-iris77-runtime",
             RUNTIME_GRID,
@@ -192,6 +192,24 @@ fn vk_plan(mode: &str) -> Option<Vec<Patch>> {
             "039b18f39086e01a9754a4be2b9b00a1a43441c0b29f2270d1f2efd0302d3f82",
             "88ae56069308747dc3244fade0f89356ceb6ccec",
         ),
+        (
+            "--export-iris86-fill",
+            "components/intel/mesa/iris86/fill.patch",
+            "61942644f4fa2af407a24bbe940b00e515dd9948049eb27a58d03fff3c33d162",
+            "5b1f4357916725988aedc6bcf7570e76f7696166",
+        ),
+        (
+            "--export-iris87-bindings",
+            "components/intel/mesa/iris87/bindings.patch",
+            "4b708f95bef8f055ac10649f13cdec802387e79752857f7a0dc52becd98b7f46",
+            "a5fc23d576002fb632a8467203efd701bca2ef13",
+        ),
+        (
+            "--export-iris88-spans",
+            "components/intel/mesa/iris88/spans.patch",
+            "5a5ee7a028d4966846c860b9dea57f87b3a9acbe055eb233ed130afb27d5e6e8",
+            "2b516e7d6f8f56fd0e51cd40491568c1b260bf8d",
+        ),
     ];
     let last = runtime.iter().position(|row| row.0 == mode)?;
     series.extend_from_slice(&runtime[..=last]);
@@ -201,7 +219,7 @@ fn vk_plan(mode: &str) -> Option<Vec<Patch>> {
 fn main() -> io::Result<()> {
     let usage = || {
         io::Error::other(
-            "usage: replay MESA_REPO [--export|--export-extra|--export-byte|--export-highwater|--export-iris68-vk|--export-iris68|--export-iris68-cl|--export-iris68-rt|--export-iris69|--export-iris69-omm|--export-iris69-address|--export-iris69-legacy|--export-iris69-heap|--export-iris69-stencil|--export-iris69-sweep|--export-iris73-regions|--export-iris74-resident|--export-iris75-paging|--export-iris76-va64|--export-iris76-grid|--export-iris77-runtime|--export-iris77-robust|--export-iris78-logical|--export-iris79-paged|--export-iris80-windows|--export-iris81-proof|--export-iris82-dispatch NEW_DIRECTORY]",
+            "usage: replay MESA_REPO [--export|--export-extra|--export-byte|--export-highwater|--export-iris68-vk|--export-iris68|--export-iris68-cl|--export-iris68-rt|--export-iris69|--export-iris69-omm|--export-iris69-address|--export-iris69-legacy|--export-iris69-heap|--export-iris69-stencil|--export-iris69-sweep|--export-iris73-regions|--export-iris74-resident|--export-iris75-paging|--export-iris76-va64|--export-iris76-grid|--export-iris77-runtime|--export-iris77-robust|--export-iris78-logical|--export-iris79-paged|--export-iris80-windows|--export-iris81-proof|--export-iris82-dispatch|--export-iris86-fill|--export-iris87-bindings|--export-iris88-spans NEW_DIRECTORY]",
         )
     };
     let mut args = env::args_os().skip(1);
@@ -367,6 +385,30 @@ fn main() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn host_spans_are_opt_in_only() {
+        let mut plan = vk_plan("--export-iris88-spans").unwrap();
+        assert_eq!(plan.pop().unwrap().1, "components/intel/mesa/iris88/spans.patch");
+        assert_eq!(plan, vk_plan("--export-iris87-bindings").unwrap());
+    }
+    #[test]
+    fn empty_bindings_extend_only_the_fill_experiment() {
+        let mut plan = vk_plan("--export-iris87-bindings").unwrap();
+        assert_eq!(
+            plan.pop().unwrap().1,
+            "components/intel/mesa/iris87/bindings.patch"
+        );
+        assert_eq!(plan, vk_plan("--export-iris86-fill").unwrap());
+    }
+    #[test]
+    fn adjacent_fills_are_opt_in_after_dispatch() {
+        let mut fill = vk_plan("--export-iris86-fill").unwrap();
+        assert_eq!(
+            fill.pop().unwrap().1,
+            "components/intel/mesa/iris86/fill.patch"
+        );
+        assert_eq!(fill, vk_plan("--export-iris82-dispatch").unwrap());
+    }
 
     #[test]
     fn automatic_dispatch_extends_only_runtime() {

@@ -1,0 +1,12 @@
+--- ../verify-coverage/coverage.cpp	2026-12-16 18:58:16
++++ stream.cpp	2026-12-16 19:11:14
+@@ -153,7 +153,8 @@
+         "NotSupported", "ResourceError", "InternalError",  "Crash",
+         "Timeout",      "Waiver",        "DeviceLost",     "CapabilityWarning"};
+     map<string, size_t> tally;
+-    auto f = file(log);
++    require(log == "-", "expected stdin");
++    auto &f = cin;
+     enum { header, session, body, timing, finished } state = header;
+     string line, current, xml;
+     size_t seen = 0;

@@ -1,0 +1,332 @@
+--- a/src/gallium/drivers/v3d/v3d_program.c
++++ b/src/gallium/drivers/v3d/v3d_program.c
+@@ -864,14 +864,9 @@
+                v3d_polygon_mode(v3d, prim_mode) == PIPE_POLYGON_MODE_LINE;
+ }
+ 
+-static void
+-v3d_update_compiled_fs(struct v3d_context *v3d, enum mesa_prim prim_mode)
++static inline bool
++v3d_divisor_changed(struct v3d_context *v3d)
+ {
+-        struct v3d_job *job = v3d->job;
+-        struct v3d_fs_key local_key;
+-        struct v3d_fs_key *key = &local_key;
+-        nir_shader *s = v3d->prog.bind_fs->base.ir.nir;
+-
+         /* Value changes can cross the arithmetic guard without a sampler
+          * or shader rebind. Never map a resource to decide eligibility. */
+         unsigned slot = v3d->prog.bind_fs->divisor_slot;
+@@ -884,9 +879,67 @@
+                 if (use != v3d->bounded_divisor) {
+                         v3d->bounded_divisor = use;
+                         v3d->dirty |= V3D_DIRTY_UNCOMPILED_FS;
++                        return true;
+                 }
+         }
+ 
++        return false;
++}
++
++static inline void
++v3d_select_fs(struct v3d_context *v3d, struct v3d_compiled_shader *next)
++{
++        struct v3d_compiled_shader *old_fs = v3d->prog.fs;
++        v3d->prog.fs = next;
++        if (v3d->prog.fs == old_fs)
++                return;
++
++        v3d->dirty |= V3D_DIRTY_COMPILED_FS;
++
++        if (old_fs) {
++                if (v3d->prog.fs->prog_data.fs->flat_shade_flags !=
++                    old_fs->prog_data.fs->flat_shade_flags) {
++                        v3d->dirty |= V3D_DIRTY_FLAT_SHADE_FLAGS;
++                }
++
++                if (v3d->prog.fs->prog_data.fs->noperspective_flags !=
++                    old_fs->prog_data.fs->noperspective_flags) {
++                        v3d->dirty |= V3D_DIRTY_NOPERSPECTIVE_FLAGS;
++                }
++
++                if (v3d->prog.fs->prog_data.fs->centroid_flags !=
++                    old_fs->prog_data.fs->centroid_flags) {
++                        v3d->dirty |= V3D_DIRTY_CENTROID_FLAGS;
++                }
++                if (v3d->prog.fs->prog_data.fs->disable_ez !=
++                    old_fs->prog_data.fs->disable_ez) {
++                   v3d->dirty |= V3D_DIRTY_ZSA;
++                }
++        } else {
++                /* A relink can retire the old FS while leaving a producer bound.
++                 * Emit all fragment state without the previous variant.
++                 */
++                v3d->dirty |= V3D_DIRTY_FLAT_SHADE_FLAGS |
++                              V3D_DIRTY_NOPERSPECTIVE_FLAGS |
++                              V3D_DIRTY_CENTROID_FLAGS | V3D_DIRTY_ZSA;
++        }
++
++        const struct v3d_fs_prog_data *fs = v3d->prog.fs->prog_data.fs;
++        if (!old_fs || fs->num_inputs != old_fs->prog_data.fs->num_inputs ||
++            memcmp(fs->input_slots, old_fs->prog_data.fs->input_slots,
++                   fs->num_inputs * sizeof(fs->input_slots[0]))) {
++                v3d->dirty |= V3D_DIRTY_FS_INPUTS;
++        }
++}
++
++static void
++v3d_update_compiled_fs(struct v3d_context *v3d, enum mesa_prim prim_mode)
++{
++        struct v3d_job *job = v3d->job;
++        struct v3d_fs_key local_key;
++        struct v3d_fs_key *key = &local_key;
++        nir_shader *s = v3d->prog.bind_fs->base.ir.nir;
++
+         if (!(v3d->dirty & (V3D_DIRTY_PRIM_MODE |
+                             V3D_DIRTY_BLEND |
+                             V3D_DIRTY_FRAMEBUFFER |
+@@ -1020,48 +1073,8 @@
+                          PIPE_SPRITE_COORD_UPPER_LEFT);
+         }
+ 
+-        struct v3d_compiled_shader *old_fs = v3d->prog.fs;
+-        v3d->prog.fs = v3d_get_compiled_shader(v3d, &key->base, sizeof(*key),
+-                                               v3d->prog.bind_fs);
+-        if (v3d->prog.fs == old_fs)
+-                return;
+-
+-        v3d->dirty |= V3D_DIRTY_COMPILED_FS;
+-
+-        if (old_fs) {
+-                if (v3d->prog.fs->prog_data.fs->flat_shade_flags !=
+-                    old_fs->prog_data.fs->flat_shade_flags) {
+-                        v3d->dirty |= V3D_DIRTY_FLAT_SHADE_FLAGS;
+-                }
+-
+-                if (v3d->prog.fs->prog_data.fs->noperspective_flags !=
+-                    old_fs->prog_data.fs->noperspective_flags) {
+-                        v3d->dirty |= V3D_DIRTY_NOPERSPECTIVE_FLAGS;
+-                }
+-
+-                if (v3d->prog.fs->prog_data.fs->centroid_flags !=
+-                    old_fs->prog_data.fs->centroid_flags) {
+-                        v3d->dirty |= V3D_DIRTY_CENTROID_FLAGS;
+-                }
+-                if (v3d->prog.fs->prog_data.fs->disable_ez !=
+-                    old_fs->prog_data.fs->disable_ez) {
+-                   v3d->dirty |= V3D_DIRTY_ZSA;
+-                }
+-        } else {
+-                /* A relink can retire the old FS while leaving a producer bound.
+-                 * Emit all fragment state without the previous variant.
+-                 */
+-                v3d->dirty |= V3D_DIRTY_FLAT_SHADE_FLAGS |
+-                              V3D_DIRTY_NOPERSPECTIVE_FLAGS |
+-                              V3D_DIRTY_CENTROID_FLAGS | V3D_DIRTY_ZSA;
+-        }
+-
+-        const struct v3d_fs_prog_data *fs = v3d->prog.fs->prog_data.fs;
+-        if (!old_fs || fs->num_inputs != old_fs->prog_data.fs->num_inputs ||
+-            memcmp(fs->input_slots, old_fs->prog_data.fs->input_slots,
+-                   fs->num_inputs * sizeof(fs->input_slots[0]))) {
+-                v3d->dirty |= V3D_DIRTY_FS_INPUTS;
+-        }
++        v3d_select_fs(v3d, v3d_get_compiled_shader(v3d, &key->base, sizeof(*key),
++                                                     v3d->prog.bind_fs));
+ }
+ 
+ static void
+@@ -1260,6 +1273,31 @@
+ void
+ v3d_update_compiled_shaders(struct v3d_context *v3d, enum mesa_prim prim_mode)
+ {
++        /* Only a scalar value changed on an otherwise identical draw.
++         * Read it again even when the caller reused its user buffer.
++         * Never memoize a CB address or the result of a prior validation.
++         */
++        const uint64_t other = v3d->dirty & ~(V3D_DIRTY_UNCOMPILED_COMPUTE |
++                                              V3D_DIRTY_COMPTEX | V3D_DIRTY_CONSTBUF);
++        bool changed = v3d_divisor_changed(v3d);
++        if (likely(!other && !v3d->prog.bind_gs && !v3d->views.active)) {
++                if (!changed)
++                        return;
++                struct v3d_compiled_shader *prev = v3d->prog.fs;
++                struct v3d_compiled_shader *alt = v3d->prog.alternate_fs;
++                if (alt) {
++                        v3d_select_fs(v3d, alt);
++                } else {
++                        v3d_update_compiled_fs(v3d, prim_mode);
++                }
++                v3d->prog.alternate_fs = prev;
++                if (v3d->dirty & V3D_DIRTY_FS_INPUTS)
++                        v3d_update_compiled_vs(v3d, prim_mode);
++                return;
++        }
++        /* Drop the pair on every other graphics transition, including
++         * shader rebind, framebuffer, query, view or texture changes. */
++        v3d->prog.alternate_fs = NULL;
+         bool indexed = v3d->screen->base.caps.max_viewports == V3D_VIEW_COUNT &&
+                 v3d->prog.bind_gs &&
+                 (v3d->prog.bind_gs->base.ir.nir->info.outputs_written & VARYING_BIT_VIEWPORT);
+@@ -1415,8 +1453,10 @@
+                 if (v3d->prog.compute == shader)
+                         v3d->prog.compute = NULL;
+ 
+-                if (s->info.stage == MESA_SHADER_FRAGMENT)
++                if (s->info.stage == MESA_SHADER_FRAGMENT) {
++                        v3d->prog.alternate_fs = NULL;
+                         memset(v3d->prog.recent_fs, 0, sizeof(v3d->prog.recent_fs));
++                }
+                 _mesa_hash_table_remove(v3d->prog.cache[s->info.stage], entry);
+                 v3d_free_compiled_shader(shader);
+         }
+@@ -1522,6 +1562,7 @@
+ {
+         struct v3d_context *v3d = v3d_context(pctx);
+ 
++        v3d->prog.alternate_fs = NULL;
+         memset(v3d->prog.recent_fs, 0, sizeof(v3d->prog.recent_fs));
+         for (int i = 0; i < MESA_SHADER_STAGES; i++) {
+                 struct hash_table *cache = v3d->prog.cache[i];
+--- a/src/gallium/drivers/v3d/v3d_context.h
++++ b/src/gallium/drivers/v3d/v3d_context.h
+@@ -298,6 +298,8 @@
+                 const struct v3d_cache_key *key;
+                 struct v3d_compiled_shader *shader;
+         } recent_fs[2];
++        /* The previous divisor class, valid only for unchanged graphics state. */
++        struct v3d_compiled_shader *alternate_fs;
+ 
+         struct v3d_bo *spill_bo;
+         int spill_size_per_thread;
+--- a/src/gallium/drivers/v3d/v3dx_draw.c
++++ b/src/gallium/drivers/v3d/v3dx_draw.c
+@@ -1204,54 +1204,66 @@
+ 
+         unsigned point = POINT_NORMAL;
+         uint32_t point_extent = 0;
+-        for (unsigned stage = 0; stage < MESA_SHADER_COMPUTE; ++stage) {
+-                struct v3d_texture_stateobj *tex = &v3d->tex[stage];
+-                for (unsigned i = 0; i < tex->num_textures; ++i) {
+-                        if (!tex->textures[i])
+-                                continue;
+-                        struct v3d_sampler_view *sv = v3d_sampler_view(tex->textures[i]);
+-                        if (!sv->point_mode)
+-                                continue;
+-                        if (stage != MESA_SHADER_FRAGMENT || !v3d->prog.bind_fs ||
+-                            i || tex->num_textures != 1 || sv->point_mode == POINT_DENY) {
+-                                mesa_loge("Unsupported V3D graphics view");
+-                                return;
+-                        }
+-                        struct v3d_resource *image = v3d_resource(sv->texture);
+-                        struct v3d_point_shape shape;
+-                        if (!image->bo || !image->bo->private ||
+-                            sv->texture != sv->base.texture || sv->serial_id != image->serial_id ||
+-                            v3d_point_layout(image, &sv->base, image->bo->offset,
+-                                             image->bo->size, &shape) != sv->point_mode) {
+-                                mesa_loge("Invalid V3D fragment view layout");
+-                                return;
+-                        }
+-                        for (unsigned k = 0; k < v3d->framebuffer.nr_cbufs; ++k) {
+-                                if (v3d->framebuffer.cbufs[k].texture == sv->texture) {
+-                                        mesa_loge("Unsupported V3D fragment feedback");
++        /* Fast proof for ordinary draws. Check all graphics slots and
++         * the actual view every time, including after blitter restores. */
++        const struct v3d_texture_stateobj *fs_tex = &v3d->tex[MESA_SHADER_FRAGMENT];
++        STATIC_ASSERT(MESA_SHADER_COMPUTE == 5);
++        unsigned others = v3d->tex[MESA_SHADER_VERTEX].num_textures |
++                          v3d->tex[MESA_SHADER_TESS_CTRL].num_textures |
++                          v3d->tex[MESA_SHADER_TESS_EVAL].num_textures |
++                          v3d->tex[MESA_SHADER_GEOMETRY].num_textures;
++        if (unlikely(others || fs_tex->num_textures > 1 ||
++                     (fs_tex->num_textures && fs_tex->textures[0] &&
++                      v3d_sampler_view(fs_tex->textures[0])->point_mode))) {
++                for (unsigned stage = 0; stage < MESA_SHADER_COMPUTE; ++stage) {
++                        struct v3d_texture_stateobj *tex = &v3d->tex[stage];
++                        for (unsigned i = 0; i < tex->num_textures; ++i) {
++                                if (!tex->textures[i])
++                                        continue;
++                                struct v3d_sampler_view *sv = v3d_sampler_view(tex->textures[i]);
++                                if (!sv->point_mode)
++                                        continue;
++                                if (stage != MESA_SHADER_FRAGMENT || !v3d->prog.bind_fs ||
++                                    i || tex->num_textures != 1 || sv->point_mode == POINT_DENY) {
++                                        mesa_loge("Unsupported V3D graphics view");
+                                         return;
+                                 }
+-                        }
+-                        point = v3d_point_variant(v3d->prog.bind_fs->base.ir.nir,
+-                                                  sv->point_mode,
+-                                                  tex->num_samplers ? tex->samplers[0] : NULL);
+-                        if (point & POINT_RECT)
+-                                point_extent = image->base.width0 | ((uint32_t)image->base.height0 << 16);
+-                        if (point == POINT_DENY ||
+-                            ((point & POINT_LINEAR) && tex->num_samplers != 1)) {
+-                                mesa_loge("Unsupported V3D fragment sampler or operation");
+-                                return;
+-                        }
+-                        if (v3d_point_needs_tail_sampler(point)) {
+-                                struct v3d_sampler_state *so = v3d_sampler_state(tex->samplers[0]);
+-                                if (!so->point_tail) {
+-                                        struct pipe_sampler_state tail = so->base;
+-                                        tail.mag_img_filter = tail.min_img_filter;
+-                                        tail.max_lod = 13.0f;
+-                                        so->point_tail = pctx->create_sampler_state(pctx, &tail);
+-                                        if (!so->point_tail) {
+-                                                mesa_loge("V3D mip tail sampler allocation failed");
++                                struct v3d_resource *image = v3d_resource(sv->texture);
++                                struct v3d_point_shape shape;
++                                if (!image->bo || !image->bo->private ||
++                                    sv->texture != sv->base.texture || sv->serial_id != image->serial_id ||
++                                    v3d_point_layout(image, &sv->base, image->bo->offset,
++                                                     image->bo->size, &shape) != sv->point_mode) {
++                                        mesa_loge("Invalid V3D fragment view layout");
++                                        return;
++                                }
++                                for (unsigned k = 0; k < v3d->framebuffer.nr_cbufs; ++k) {
++                                        if (v3d->framebuffer.cbufs[k].texture == sv->texture) {
++                                                mesa_loge("Unsupported V3D fragment feedback");
+                                                 return;
++                                        }
++                                }
++                                point = v3d_point_variant(v3d->prog.bind_fs->base.ir.nir,
++                                                          sv->point_mode,
++                                                          tex->num_samplers ? tex->samplers[0] : NULL);
++                                if (point & POINT_RECT)
++                                        point_extent = image->base.width0 | ((uint32_t)image->base.height0 << 16);
++                                if (point == POINT_DENY ||
++                                    ((point & POINT_LINEAR) && tex->num_samplers != 1)) {
++                                        mesa_loge("Unsupported V3D fragment sampler or operation");
++                                        return;
++                                }
++                                if (v3d_point_needs_tail_sampler(point)) {
++                                        struct v3d_sampler_state *so = v3d_sampler_state(tex->samplers[0]);
++                                        if (!so->point_tail) {
++                                                struct pipe_sampler_state tail = so->base;
++                                                tail.mag_img_filter = tail.min_img_filter;
++                                                tail.max_lod = 13.0f;
++                                                so->point_tail = pctx->create_sampler_state(pctx, &tail);
++                                                if (!so->point_tail) {
++                                                        mesa_loge("V3D mip tail sampler allocation failed");
++                                                        return;
++                                                }
+                                         }
+                                 }
+                         }
+@@ -1465,7 +1477,15 @@
+                 job->invalidated_load &= ~PIPE_CLEAR_COLOR0;
+                 v3d->dirty |= V3D_DIRTY_SCISSOR;
+         }
+-        v3dX(emit_state)(pctx);
++#if V3D_VERSION == 71
++        /* Uniform and shader records are emitted separately below. The
++         * fixed-function emitter consumes none of these five bits. Keep
++         * the V3D 4.2 FIFO workaround and all unknown dirty bits intact. */
++        if (v3d->dirty & ~(V3D_DIRTY_UNCOMPILED_COMPUTE | V3D_DIRTY_COMPTEX |
++                           V3D_DIRTY_CONSTBUF | V3D_DIRTY_UNCOMPILED_FS |
++                           V3D_DIRTY_COMPILED_FS))
++#endif
++                v3dX(emit_state)(pctx);
+ 
+         if (record_bytes || (v3d->dirty & (V3D_DIRTY_VTXBUF |
+                           V3D_DIRTY_VTXSTATE |

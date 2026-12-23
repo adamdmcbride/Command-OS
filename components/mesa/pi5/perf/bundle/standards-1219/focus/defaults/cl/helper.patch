@@ -1,0 +1,363 @@
+--- a/src/gallium/frontends/rusticl/core/context.rs
++++ b/src/gallium/frontends/rusticl/core/context.rs
+@@ -191,13 +191,10 @@
+         if !user_ptr.is_null() {
+             res.iter()
+                 .filter(|(_, r)| copy || !r.is_user())
+-                .map(|(d, r)| {
++                .try_for_each(|(d, r)| {
+                     d.helper_ctx()
+-                        .exec(|ctx| ctx.buffer_subdata(r, 0, user_ptr, size.try_into().unwrap()))
+-                })
+-                .for_each(|f| {
+-                    f.wait();
+-                });
++                        .exec(|ctx| ctx.buffer_subdata(r, 0, user_ptr, adj_size))
++                })?;
+         }
+ 
+         Ok(res)
+@@ -266,13 +263,10 @@
+ 
+             res.iter()
+                 .filter(|(_, r)| copy || !r.is_user())
+-                .map(|(d, r)| {
++                .try_for_each(|(d, r)| {
+                     d.helper_ctx()
+                         .exec(|ctx| ctx.texture_subdata(r, &bx, user_ptr, stride, layer_stride))
+-                })
+-                .for_each(|f| {
+-                    f.wait();
+-                });
++                })?;
+         }
+ 
+         Ok(res)
+--- a/src/gallium/frontends/rusticl/core/device.rs
++++ b/src/gallium/frontends/rusticl/core/device.rs
+@@ -132,8 +132,7 @@
+ }
+ 
+ pub trait HelperContextWrapper {
+-    #[must_use]
+-    fn exec<F>(&self, func: F) -> PipeFence
++    fn exec<F>(&self, func: F) -> CLResult<()>
+     where
+         F: Fn(&HelperContext);
+ 
+@@ -196,12 +195,15 @@
+ }
+ 
+ impl HelperContextWrapper for HelperContext<'_> {
+-    fn exec<F>(&self, func: F) -> PipeFence
++    fn exec<F>(&self, func: F) -> CLResult<()>
+     where
+         F: Fn(&HelperContext),
+     {
+         func(self);
+-        self.lock.flush()
++        self.lock
++            .flush_and_wait()
++            .then_some(())
++            .ok_or(CL_OUT_OF_RESOURCES)
+     }
+ 
+     fn buffer_map(
+--- a/src/gallium/frontends/rusticl/core/kernel.rs
++++ b/src/gallium/frontends/rusticl/core/kernel.rs
+@@ -500,7 +500,7 @@
+ 
+     pub fn create_global_variables(&self, dev: &Device) -> Option<Arc<PipeResourceOwned>> {
+         let mut data = self.default_build.global_variables_init.clone();
+-        let len = data.len() as u32;
++        let len: u32 = data.len().try_into().ok()?;
+         if len == 0 {
+             return None;
+         }
+@@ -524,7 +524,7 @@
+         }
+         dev.helper_ctx()
+             .exec(|ctx| ctx.buffer_subdata(&res, 0, data.as_ptr().cast(), len))
+-            .wait();
++            .ok()?;
+         Some(Arc::new(res))
+     }
+ 
+@@ -572,8 +572,8 @@
+ unsafe impl Sync for NirKernelBuild {}
+ 
+ impl NirKernelBuild {
+-    fn new(dev: &'static Device, mut out: CompilationResult) -> Self {
+-        let cb = Self::create_nir_constant_buffer(dev, &out.nir);
++    fn new(dev: &'static Device, mut out: CompilationResult) -> Result<Self, &'static CStr> {
++        let cb = Self::create_nir_constant_buffer(dev, &out.nir)?;
+         let global_variables_init = out.nir.global_variables_init();
+         let global_variables_relocs = out.nir.global_variables_relocs();
+         let shared_size = out.nir.shared_size() as u64;
+@@ -590,7 +590,7 @@
+             KernelDevStateVariant::Nir(out.nir)
+         };
+ 
+-        NirKernelBuild {
++        Ok(NirKernelBuild {
+             nir_or_cso: nir_or_cso,
+             constant_buffer: cb,
+             global_variables_init: global_variables_init,
+@@ -600,27 +600,30 @@
+             printf_info: printf_info,
+             compiled_args: out.compiled_args,
+             address_bits: address_bits,
+-        }
++        })
+     }
+ 
+-    fn create_nir_constant_buffer(dev: &Device, nir: &NirShader) -> Option<PipeResourceOwned> {
++    fn create_nir_constant_buffer(
++        dev: &Device,
++        nir: &NirShader,
++    ) -> Result<Option<PipeResourceOwned>, &'static CStr> {
+         let buf = nir.get_constant_buffer();
+-        let len = buf.len() as u32;
++        let len: u32 = buf.len().try_into().map_err(|_| c"constant buffer too large")?;
+ 
+         if len > 0 {
+             // TODO bind as constant buffer
+             let res = dev
+                 .screen()
+                 .resource_create_buffer(len, ResourceType::Immutable, PIPE_BIND_GLOBAL, 0)
+-                .unwrap();
++                .ok_or(c"constant buffer allocation failed")?;
+ 
+             dev.helper_ctx()
+                 .exec(|ctx| ctx.buffer_subdata(&res, 0, buf.as_ptr().cast(), len))
+-                .wait();
++                .map_err(|_| c"constant buffer upload fence failed")?;
+ 
+-            Some(res)
++            Ok(Some(res))
+         } else {
+-            None
++            Ok(None)
+         }
+     }
+ 
+@@ -1323,7 +1326,7 @@
+         args: Vec<KernelArg>,
+         default_build: CompilationResult,
+         optimized: Option<CompilationResult>,
+-    ) -> Self {
++    ) -> Result<Self, &'static CStr> {
+         // TODO: we _should_ be able to parse them out of the SPIR-V, but clc doesn't handle
+         //       indirections yet.
+         let nir = &default_build.nir;
+@@ -1331,8 +1334,8 @@
+         let subgroup_size = nir.subgroup_size();
+         let num_subgroups = nir.num_subgroups();
+ 
+-        let default_build = NirKernelBuild::new(dev, default_build);
+-        let optimized = optimized.map(|opt| NirKernelBuild::new(dev, opt));
++        let default_build = NirKernelBuild::new(dev, default_build)?;
++        let optimized = optimized.map(|opt| NirKernelBuild::new(dev, opt)).transpose()?;
+ 
+         let kernel_info = KernelInfo {
+             args: args,
+@@ -1343,13 +1346,19 @@
+             num_subgroups: num_subgroups as usize,
+         };
+ 
+-        Self {
++        Ok(Self {
+             kernel_info: kernel_info,
+             nir_kernel_builds: NirKernelBuilds::new(default_build, optimized),
+-        }
++        })
+     }
+ 
+-    fn deserialize(bin: &[u8], d: &'static Device, kernel_info: &clc_kernel_info) -> Option<Self> {
++    // A malformed entry is a cache miss. A failed upload on a valid
++    // cache hit is a build error and must not be retried as a miss.
++    fn deserialize(
++        bin: &[u8],
++        d: &'static Device,
++        kernel_info: &clc_kernel_info,
++    ) -> Option<Result<Self, &'static CStr>> {
+         let mut reader = blob_reader::default();
+         unsafe {
+             blob_reader_init(&mut reader, bin.as_ptr().cast(), bin.len());
+@@ -1407,7 +1416,7 @@
+         .and_then(|cache| cache.get(&mut key?))
+         .and_then(|entry| SPIRVToNirResult::deserialize(&entry, dev, spirv_info))
+     {
+-        Some(entry) => Ok(entry),
++        Some(entry) => entry,
+         None => {
+             let nir = build.to_nir(name, dev)?;
+ 
+@@ -1442,13 +1451,13 @@
+                 }
+             }
+ 
+-            Ok(SPIRVToNirResult::new(
++            SPIRVToNirResult::new(
+                 dev,
+                 spirv_info,
+                 args,
+                 default_build,
+                 optimized,
+-            ))
++            )
+         }
+     }
+ }
+@@ -2297,8 +2306,9 @@
+                                         &bdas,
+                                     );
+ 
+-                                    if Platform::dbg().sync_every_event {
+-                                        ctx.flush().wait();
++                                    if Platform::dbg().sync_every_event && !ctx.flush_and_wait() {
++                                        ctx.clear_global_binding(globals.len() as u32);
++                                        return Err(CL_OUT_OF_RESOURCES);
+                                     }
+                                 }
+                             }
+@@ -2771,7 +2781,9 @@
+             }
+         }
+         // The child's records (and its block literals, read by address) must be final.
+-        ctx.flush().wait();
++        if !ctx.flush_and_wait() {
++            return Err(CL_OUT_OF_RESOURCES);
++        }
+         if event != 0 && event < DEVICE_ENQUEUE_EVENTS {
+             let exec = cmp::max(start.elapsed().as_nanos() as u64, 1);
+             let total = cmp::max(t0.elapsed().as_nanos() as u64 - queued, exec);
+--- a/src/gallium/frontends/rusticl/core/memory.rs
++++ b/src/gallium/frontends/rusticl/core/memory.rs
+@@ -319,8 +319,8 @@
+             // TODO: we really kinda need to figure out how we can make the compiler scream, that
+             //       temporarily mapped memory might be accessed at some random point in the future
+             //       by a GPU unless it's queues are flushed and processed.
+-            if flush {
+-                ctx.flush().wait();
++            if flush && !ctx.flush_and_wait() {
++                return Err(CL_OUT_OF_RESOURCES);
+             }
+         }
+ 
+--- a/src/gallium/frontends/rusticl/core/program.rs
++++ b/src/gallium/frontends/rusticl/core/program.rs
+@@ -130,7 +130,10 @@
+                 .filter_map(|d| self.args(d, kernel_name))
+                 .collect();
+ 
+-            let args = kernel_args.into_iter().next().unwrap();
++            let Some(args) = kernel_args.into_iter().next() else {
++                // A previous build on a device outside this request may own the name.
++                continue;
++            };
+             let mut kernel_info_set = HashSet::new();
+ 
+             // TODO: we could run this in parallel?
+@@ -147,17 +150,19 @@
+                 let mut build_result = match convert_spirv_to_nir(build, kernel_name, &args, dev) {
+                     Ok(build_result) => build_result,
+                     Err(err) => {
+-                        build.status = CL_BUILD_ERROR;
+-                        build.log = c"Internal compilation error: ".concat(err);
+-                        return;
++                        build.fail_kernel_build(err);
++                        continue;
+                     }
+                 };
+                 let init = build_result.nir_kernel_builds.global_variables_init();
+                 if !init.is_empty() {
+                     if build.global_variables.is_none() {
++                        let Some(globals) = build_result.nir_kernel_builds.create_global_variables(dev) else {
++                            build.fail_kernel_build(c"program global initialization failed");
++                            continue;
++                        };
+                         build.global_variables_size = init.len();
+-                        build.global_variables =
+-                            build_result.nir_kernel_builds.create_global_variables(dev);
++                        build.global_variables = Some(globals);
+                     }
+                     build_result
+                         .nir_kernel_builds
+@@ -171,9 +176,9 @@
+                 );
+             }
+ 
+-            // If all devices failed to rebuilt their kernels we simply return here.
++            // Keep building any executables on the remaining devices.
+             if kernel_info_set.is_empty() {
+-                return;
++                continue;
+             }
+ 
+             // we want the same (internal) args for every compiled kernel, for now
+@@ -189,6 +194,13 @@
+             self.kernel_info
+                 .insert(kernel_name.clone(), Arc::new(kernel_info));
+         }
++
++        // Kernel::new assumes every published name has complete metadata.
++        // A failure on a later kernel also invalidates earlier ones on that device.
++        let builds = &self.builds_by_device;
++        self.kernels.retain(|name| {
++            builds.values().any(|b| b.is_success() && b.kernels.contains_key(name))
++        });
+     }
+ 
+     fn dev_build(&self, dev: &Device) -> &DeviceProgramBuild {
+@@ -234,6 +246,14 @@
+ }
+ 
+ impl DeviceProgramBuild {
++    fn fail_kernel_build(&mut self, err: &CStr) {
++        self.status = CL_BUILD_ERROR;
++        self.log = c"Internal compilation error: ".concat(err);
++        self.kernels.clear();
++        self.global_variables = None;
++        self.global_variables_size = 0;
++    }
++
+     pub fn hash_key(
+         &self,
+         cache: Option<&DiskCacheBorrowed>,
+--- a/src/gallium/frontends/rusticl/mesa/pipe/context.rs
++++ b/src/gallium/frontends/rusticl/mesa/pipe/context.rs
+@@ -738,8 +738,17 @@
+         unsafe { self.pipe.as_ref().memory_barrier.unwrap()(self.pipe.as_ptr(), barriers) }
+     }
+ 
+-    pub fn flush(&self) -> PipeFence {
+-        self.try_flush().expect("missing helper context fence")
++    /// A synchronous transfer is valid only after a successful fence wait.
++    #[must_use]
++    pub fn flush_and_wait(&self) -> bool {
++        let fence = self.try_flush();
++        let Some(fence) = fence else {
++            return false;
++        };
++        if self.device_reset_status() != pipe_reset_status::PIPE_NO_RESET {
++            return false;
++        }
++        fence.wait() && self.device_reset_status() == pipe_reset_status::PIPE_NO_RESET
+     }
+ 
+     pub fn try_flush(&self) -> Option<PipeFence> {
+@@ -803,7 +812,12 @@
+ 
+ impl Drop for PipeContext {
+     fn drop(&mut self) {
+-        self.flush().wait();
++        // Drop has no error channel. Always destroy the context and release
++        // its screen, including when flush could not supply a fence.
++        if !self.flush_and_wait() {
++            use std::io::Write;
++            let _ = writeln!(std::io::stderr(), "Rusticl: context teardown fence failed");
++        }
+         let screen = self.screen().pipe();
+         unsafe {
+             self.pipe.as_ref().destroy.unwrap()(self.pipe.as_ptr());

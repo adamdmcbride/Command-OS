@@ -1,0 +1,69 @@
+--- a/src/gallium/drivers/v3d/v3d_program.c
++++ b/src/gallium/drivers/v3d/v3d_program.c
+@@ -656,9 +656,30 @@
+         uint32_t instance_slot = participant ? v3d->command_instance_slot : 0;
+         if (instance_slot)
+                 command_geometry_key(cache_key.blake3, instance_slot);
+-        struct hash_entry *entry = _mesa_hash_table_search(ht, &cache_key);
+-        if (entry)
++        /* Cache only after every specialization, including draw-dependent
++         * bounds, formats and image metadata. Compare the whole stage key
++         * even when no GL state was marked dirty by the application.
++         */
++        bool recent = s->info.stage == MESA_SHADER_FRAGMENT &&
++                      key_size == sizeof(struct v3d_fs_key);
++        if (recent) {
++                for (unsigned i = 0; i < 2; ++i) {
++                        const struct v3d_cache_key *k = v3d->prog.recent_fs[i].key;
++                        if (k && !memcmp(k->blake3, cache_key.blake3, BLAKE3_KEY_LEN) &&
++                            !memcmp(k->key, key, sizeof(struct v3d_fs_key)))
++                                return v3d->prog.recent_fs[i].shader;
++                }
++        }
++
++        struct hash_entry *entry = _mesa_hash_table_search(ht, &cache_key);
++        if (entry) {
++                if (recent) {
++                        v3d->prog.recent_fs[1] = v3d->prog.recent_fs[0];
++                        v3d->prog.recent_fs[0].key = entry->key;
++                        v3d->prog.recent_fs[0].shader = entry->data;
++                }
+                 return entry->data;
++        }
+ 
+         if (key->sampler_buffer_rgb32)
+                 perf_debug("Sampling from RGB32 texture buffer");
+@@ -1394,6 +1415,8 @@
+                 if (v3d->prog.compute == shader)
+                         v3d->prog.compute = NULL;
+ 
++                if (s->info.stage == MESA_SHADER_FRAGMENT)
++                        memset(v3d->prog.recent_fs, 0, sizeof(v3d->prog.recent_fs));
+                 _mesa_hash_table_remove(v3d->prog.cache[s->info.stage], entry);
+                 v3d_free_compiled_shader(shader);
+         }
+@@ -1499,6 +1522,7 @@
+ {
+         struct v3d_context *v3d = v3d_context(pctx);
+ 
++        memset(v3d->prog.recent_fs, 0, sizeof(v3d->prog.recent_fs));
+         for (int i = 0; i < MESA_SHADER_STAGES; i++) {
+                 struct hash_table *cache = v3d->prog.cache[i];
+                 if (!cache)
+--- a/src/gallium/drivers/v3d/v3d_context.h
++++ b/src/gallium/drivers/v3d/v3d_context.h
+@@ -290,6 +290,14 @@
+         struct v3d_compiled_shader *cs, *vs, *gs_bin, *gs, *fs, *compute;
+ 
+         struct hash_table *cache[MESA_SHADER_STAGES];
++
++        /* Non-owning references into the fragment table, never bucket
++         * addresses. Discard both before retiring any fragment entry.
++         */
++        struct {
++                const struct v3d_cache_key *key;
++                struct v3d_compiled_shader *shader;
++        } recent_fs[2];
+ 
+         struct v3d_bo *spill_bo;
+         int spill_size_per_thread;

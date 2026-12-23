@@ -1,0 +1,37 @@
+--- a/src/compiler/nir/nir_lower_io_indirect_loads.c
++++ b/src/compiler/nir/nir_lower_io_indirect_loads.c
+@@ -33,6 +33,8 @@
+    unsigned first_comp;
+    unsigned last_comp;
+    bool declared;
++   uint8_t slots;
++   bool mixed_slots;
+ } var_info;
+ 
+ typedef struct {
+@@ -80,6 +82,13 @@
+ get_load_once_variable(nir_shader *shader, nir_intrinsic_instr *intr,
+                        lower_io_indir_loads_state *state)
+ {
++   /* Component-qualified arrays can start at the same location but have
++    * different extents. A temporary built for the first access cannot
++    * represent both. Lower these loads at their use sites, using only
++    * the components and slots declared by each access. */
++   if (get_load_var(intr, state)->mixed_slots)
++      return NULL;
++
+    if (intr->intrinsic == nir_intrinsic_load_interpolated_input) {
+       /* FS input arrays are reloaded at every interpolate_at_offset/at_sample
+        * because we assume that the same inputs can also be interpolated at
+@@ -157,9 +166,11 @@
+ 
+    if (!var->declared) {
+       var->declared = true;
++      var->slots = nir_intrinsic_io_semantics(intr).num_slots;
+       var->first_comp = first_comp;
+       var->last_comp = last_comp;
+    } else {
++      var->mixed_slots |= var->slots != nir_intrinsic_io_semantics(intr).num_slots;
+       var->first_comp = MIN2(var->first_comp, first_comp);
+       var->last_comp = MAX2(var->last_comp, last_comp);
+    }

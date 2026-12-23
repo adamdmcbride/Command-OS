@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: MIT
+#version 450
+layout(local_size_x=16) in;
+layout(set=0,binding=0,std430) buffer Out { uint a[]; };
+void main() {
+    uint g = gl_GlobalInvocationID.x;
+    uint l = gl_LocalInvocationID.x;
+    // Exact on all valid indices. Keep the recurrence dependent on its input.
+    precise float v = float(g);
+    float scale = float(1u + (g >> 16));
+    for (int i = 0; i < 256; ++i)
+        v = v * scale + float(l + 1u);
+    a[g] = floatBitsToUint(v);
+    a[g + 65536u] = (gl_WorkGroupID.x << 8) | l;
+    atomicAdd(a[g + 131072u], 1u);
+}

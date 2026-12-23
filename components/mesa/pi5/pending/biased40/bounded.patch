@@ -1,0 +1,110 @@
+--- a/src/gallium/drivers/v3d/patches/binary32.hpp
++++ b/src/gallium/drivers/v3d/patches/binary32.hpp
+@@ -100,7 +100,7 @@
+         return result | sign;
+     }
+ 
+-    W root(W x, bool reciprocal=false) const {
++    W root(W x, bool reciprocal=false, bool positive_finite=false) const {
+         const W zero=c(0), one=c(1), inf=c(0x7f800000), nan=c(0x7fc00000);
+         const W e=exponent(x);
+         // Q13 input on [1,4). A quadratic seed and two fixed-point
+@@ -141,9 +141,11 @@
+             const W residual=zero-g*q;
+             g=g+(((q>>one)-residual)>>c(31));
+             const W packed=(c(251u<<23)-power)+g;
++            if (positive_finite) return packed;
+             const W normal=choose(x==inf,zero,choose(inf<x,nan,packed));
+             return choose(e==zero,inf|(x & c(0x80000000)),normal);
+         }
++        if (positive_finite) return power+q;
+         const W result=choose(x==inf, inf, choose(inf<x, nan, power+q));
+         return choose(e==zero, x & c(0x80000000), result);
+     }
+--- a/src/gallium/drivers/v3d/patches/binary32_nir.hpp
++++ b/src/gallium/drivers/v3d/patches/binary32_nir.hpp
+@@ -57,6 +57,63 @@
+     return {1+(l.upper>r.upper ? l.upper : r.upper),l.positive || r.positive};
+ }
+ 
++// Bound |v| by 2^37. A source starts at most 2^32 in magnitude,
++// and each of at most five additions can double that. Only literals
++// with |v| >= 1/2 retain a nonzero bound through sign and moves.
++enum class DotTerm { unknown, bounded, anchor };
++inline DotTerm dot_term(const nir_alu_src &in, unsigned lane, unsigned depth)
++{
++    using T=DotTerm;
++    const unsigned i=in.swizzle[lane];
++    if (in.src.ssa->bit_size!=32 || i>=in.src.ssa->num_components) return T::unknown;
++    if (nir_src_is_const(in.src)) {
++        const auto a=nir_src_as_const_value(in.src)[i].u32 & 0x7fffffffu;
++        if (a>(159u<<23)) return T::unknown;
++        return a>=0x3f000000u ? T::anchor:T::bounded;
++    }
++    auto *instr=nir_def_instr(in.src.ssa);
++    if (!depth || instr->type!=nir_instr_type_alu) return T::unknown;
++    const auto *op=nir_instr_as_alu(instr);
++    switch (op->op) {
++    case nir_op_u2f32: case nir_op_i2f32:
++        return op->src[0].src.ssa->bit_size<=32 ? T::bounded:T::unknown;
++    case nir_op_vec2: case nir_op_vec3: case nir_op_vec4:
++        return dot_term(op->src[i],0,depth-1);
++    case nir_op_mov: case nir_op_fneg: case nir_op_fabs:
++        return dot_term(op->src[0],i,depth-1);
++    case nir_op_fadd: case nir_op_fsub:
++        if (dot_term(op->src[0],i,depth-1)==T::unknown ||
++            dot_term(op->src[1],i,depth-1)==T::unknown) return T::unknown;
++        return T::bounded;
++    default: return T::unknown;
++    }
++}
++// An anchored self-dot is in [1/4,2^76], even with fused products.
++inline bool anchored_dot(const nir_alu_src &src, unsigned lane)
++{
++    if (src.src.ssa->bit_size!=32 || src.swizzle[lane]!=0) return false;
++    auto *i=nir_def_instr(src.src.ssa);
++    if (i->type!=nir_instr_type_alu) return false;
++    const auto *dot=nir_instr_as_alu(i);
++    unsigned n;
++    switch(dot->op){
++    case nir_op_fdot2: n=2; break;
++    case nir_op_fdot3: n=3; break;
++    case nir_op_fdot4: n=4; break;
++    default: return false;
++    }
++    const auto &a=dot->src[0], &b=dot->src[1];
++    if(a.src.ssa!=b.src.ssa) return false;
++    bool anchor=false;
++    for(unsigned k=0;k<n;++k){
++        if(a.swizzle[k]!=b.swizzle[k]) return false;
++        auto d=dot_term(a,k,5);
++        if(d==DotTerm::unknown) return false;
++        anchor |= d==DotTerm::anchor;
++    }
++    return anchor;
++}
++
+ // The integer rsqrt implementation rounds sqrt and then the division.
+ // Recognize the explicit expression before lowering destroys that link.
+ // Resolve both source swizzles and require +1 in every consumed lane.
+@@ -85,7 +142,8 @@
+     const auto &arg = root->src[0];
+     for (unsigned i=0; i<n; ++i) {
+         unsigned lane = arg.swizzle[den.swizzle[i]];
+-        out[i] = math.rsqrt({b, nir_channel(b, arg.src.ssa, lane)}).v;
++        out[i] = math.root({b, nir_channel(b, arg.src.ssa, lane)},true,
++                           anchored_dot(arg,den.swizzle[i])).v;
+     }
+     nir_def_rewrite_uses(&alu->def, nir_vec(b, out, n));
+     nir_instr_remove(&alu->instr);
+@@ -155,8 +213,8 @@
+             out[i]=math.reciprocal(x,d.valid() && d.positive).v;
+             break;
+         }
+-        case nir_op_fsqrt: out[i] = math.root(x).v; break;
+-        case nir_op_frsq: out[i] = math.rsqrt(x).v; break;
++        case nir_op_fsqrt: out[i] = math.root(x,false,anchored_dot(alu->src[0],i)).v; break;
++        case nir_op_frsq: out[i] = math.root(x,true,anchored_dot(alu->src[0],i)).v; break;
+         default: return false;
+         }
+     }

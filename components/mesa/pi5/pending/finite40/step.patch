@@ -1,0 +1,28 @@
+--- a/src/gallium/drivers/v3d/patches/binary32.hpp
++++ b/src/gallium/drivers/v3d/patches/binary32.hpp
+@@ -92,16 +92,16 @@
+             W t=(rr*y)>>c(13);
+             r=(r*(c(49152)-t))>>c(15);
+         }
+-        const W h=(y*r)>>c(14);
+-        const W delta=(a<<c(3))-h*h;
+-        // The normalized inputs bound both signed products and residuals.
+-        // Round the correction once. The last unit is decided by exact
+-        // comparison against the squared half-integer boundaries.
+-        const W correction=floor_shift(delta*r+c(1<<17),18);
+-        W q=(h<<c(10))+correction;
++        // Keep two more fractional bits before squaring. The residual
++        // fits signed 32 bits after unsigned cancellation. Scale it back
++        // by four bits before the product. Over all normalized inputs
++        // the floor is the nearest root or its immediate predecessor.
++        const W h=(y*r)>>c(12);
++        const W delta=(a<<c(7))-h*h;
++        const W step=floor_shift(floor_shift(delta,4)*r,18);
++        W q=(h<<c(8))+step;
+         const W gap=(a<<c(23))-q*q;
+-        // Increment if gap > q. Decrement if gap <= -q.
+-        q=q+((q-gap)>>c(31))-((gap+q-one)>>c(31));
++        q=q+((q-gap)>>c(31));
+         W result=((((e+c(127))>>one)-one)<<c(23))+q;
+         if (reciprocal) {
+             // q is the rounded root significand. Reuse the Q14 estimate

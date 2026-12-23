@@ -1,0 +1,15 @@
+6672f80b028f03a27742fde58cd46e2c544457e5ce4002f265a6407272dfa468  ../relay/wait.patch
+b0c4e1c457dc3dbaf558fdc849e828e16250875d83912dad0868ef76de4a4a7a  ../relay/flush.patch
+17b0980dd1b5c1e32d213f98a80b8758c85f51f018c74e3b6ba5807e05c6dc48  ../synchronization/gl/failure.patch
+6e5a1b714bc2903a133b6437bd39ede7743f5b6ffb8829853b109e99c394263f  ../pitch/stride.patch
+8b3e4e66eed9492ec27e3944f76934db2a4a308edea4caf9947057745502d1d1  ../pitch/extended/host.patch
+319901519501161e87f403136cfac44815623e3ef5b1387d881ee0488ae9d6f4  ../pitch/extended/query.patch
+46524a35747ff6227da40a577fea434a608784af0687e1bfaa6bc99d7d663b2b  ../synchronization/cl/copy.patch
+3b70daecf1a0c204aacbe70ab3ac54ba28dc0ee2d214b6bd4b9ff68fe0d36074  ../synchronization/cl/copy2.patch
+24587ca4dab99ecc291df08211584fe0f5b69dd8ac49738918bc2e097add1143  ../synchronization/cl/write.patch
+3726abae8639df285d41daf78193f8251197234434514c48d4eefec28b1f3c6a  ../synchronization/cl/rusticl.patch
+8e4ccf496179486d43f05cd94dbb3f11c6b2e5f49b2f85fd11c3d5181b0266ca  ../synchronization/cl/profile.patch
+9fa3a145ef08c604f8f87e289808230c40fe308dab992a2318559f3ee95937c9  ../mixed-image/mixed.patch
+6befe7de48b9d6e603b2535ca8059b903ba07ec434576fb94ce5569127ca0c2c  ../coverage/cl/requirements.patch
+9a9e7078a201fadd623b20422b9a641379efa006faab39749d2c58b1725b074c  ../wide-interface/cl/limits.patch
+1346f740ac53bbe84bb5adb3ee735d5dd4e6b1335850767e2a343d0707351c0c  ../features-1221/cl/migrate.patch

@@ -1,0 +1,219 @@
+--- a/src/gallium/drivers/v3d/v3d_point.h
++++ b/src/gallium/drivers/v3d/v3d_point.h
+@@ -13,6 +13,7 @@
+                       POINT_SQUARE = 32, POINT_CUBE = 64, POINT_TAIL = 128,
+                       POINT_CHAIN = POINT_SQUARE | POINT_TAIL,
+                       POINT_CUBE_BASE = POINT_CUBE | POINT_SQUARE,
++                      POINT_CUBE_CHAIN = POINT_CUBE | POINT_CHAIN,
+                       POINT_MIN_NEAREST = 256, POINT_MAG_NEAREST = 512,
+                       POINT_MIP_NEAREST = 1024, POINT_RECT = 2048,
+                       POINT_MIRROR_S = 4096, POINT_MIRROR_T = 8192,
+@@ -31,8 +32,9 @@
+ {
+     return (mode & POINT_CHAIN) == POINT_CHAIN &&
+            !!(mode & POINT_MIN_NEAREST) != !!(mode & POINT_MAG_NEAREST) &&
+-           (mode & (POINT_MIN_NEAREST | POINT_MIP_NEAREST)) !=
+-               (POINT_MIN_NEAREST | POINT_MIP_NEAREST);
++           ((mode & POINT_CUBE) ||
++            (mode & (POINT_MIN_NEAREST | POINT_MIP_NEAREST)) !=
++                (POINT_MIN_NEAREST | POINT_MIP_NEAREST));
+ }
+ struct v3d_point_shape {
+     unsigned height, layers, stride64;
+--- a/src/gallium/drivers/v3d/v3d_point.cpp
++++ b/src/gallium/drivers/v3d/v3d_point.cpp
+@@ -103,11 +103,11 @@
+                 if (end>=4096)
+                     return POINT_DENY;
+                 if (!u.first_level) {
+-                    if (u.last_level || t.last_level != 14 ||
++                    if (t.last_level != 14 ||
+                         pitch != face_pitch || s.offset != base_start)
+                         return POINT_DENY;
+                     *shape = {8192, 2048, 16384};
+-                    return POINT_CUBE_BASE;
++                    return u.last_level ? POINT_CUBE_CHAIN : POINT_CUBE_BASE;
+                 }
+                 return static_cast<v3d_point_mode>(POINT_CUBE | POINT_TAIL);
+             }
+@@ -196,8 +196,9 @@
+ extern "C" v3d_point_mode
+ v3d_point_variant(nir_shader *s, v3d_point_mode shape, const pipe_sampler_state *sampler)
+ {
+-    const bool chain=shape==POINT_CHAIN;
+-    const bool cube_tail = shape==(POINT_CUBE | POINT_TAIL);
++    const bool cube_chain = shape == POINT_CUBE_CHAIN;
++    const bool chain = shape == POINT_CHAIN || cube_chain;
++    const bool cube_tail = cube_chain || shape==(POINT_CUBE | POINT_TAIL);
+     const bool cube=shape==POINT_CUBE || shape==POINT_CUBE_BASE || cube_tail, tail=shape==POINT_TAIL || chain || cube_tail;
+     if (cube_tail && s->info.stage!=MESA_SHADER_FRAGMENT)
+         return POINT_DENY;
+@@ -370,7 +371,7 @@
+     // Seamless filtering ignores wrap state. Nearest always clamps to this face.
+     if (cube)
+         return static_cast<v3d_point_mode>(shape | POINT_LINEAR | extra |
+-                                           (seamless && (!extra || gather) ? POINT_SEAMLESS : 0));
++                                           (seamless && (cube_chain || !extra || gather) ? POINT_SEAMLESS : 0));
+     return static_cast<v3d_point_mode>(shape | POINT_LINEAR | extra |
+         (sampler->wrap_s == PIPE_TEX_WRAP_MIRROR_REPEAT ? POINT_MIRROR_S : 0) |
+         (sampler->wrap_t == PIPE_TEX_WRAP_MIRROR_REPEAT ? POINT_MIRROR_T : 0) |
+@@ -540,7 +541,8 @@
+ }
+ 
+ static nir_def *
+-seamless_cube(nir_builder *b, nir_def *uv, nir_def *face, unsigned mode, int component)
++seamless_cube(nir_builder *b, nir_def *uv, nir_def *face, unsigned mode, int component,
++              nir_def **anchor=nullptr)
+ {
+     const auto s = cube_axis(b,nir_channel(b,uv,0));
+     const auto t = cube_axis(b,nir_channel(b,uv,1));
+@@ -582,6 +584,7 @@
+                           false,nir_bcsel(b,cross,f,face),mode);
+     };
+     auto *p = tap(false,false);
++    if (anchor) *anchor = p;
+     auto *q = tap(true,false);
+     auto *r = tap(false,true);
+     auto *d = tap(true,true);
+@@ -611,12 +614,12 @@
+ // The sampler can be reused across views. Read the bound logical level
+ // count at draw time, before choosing integer coordinates for the tail.
+ static nir_def *
+-chain_levels(nir_builder *b)
++chain_levels(nir_builder *b, bool cube=false)
+ {
+     auto *q = nir_tex_instr_create(b->shader,0);
+     q->op = nir_texop_query_levels;
+-    q->sampler_dim = GLSL_SAMPLER_DIM_2D;
+-    q->coord_components = 2;
++    q->sampler_dim = cube ? GLSL_SAMPLER_DIM_CUBE : GLSL_SAMPLER_DIM_2D;
++    q->coord_components = cube ? 3 : 2;
+     q->dest_type = nir_type_int32;
+     nir_def_init(&q->instr,&q->def,1,32);
+     nir_builder_instr_insert(b,&q->instr);
+@@ -651,9 +654,39 @@
+         const bool nearest = !gather && (mode & POINT_MIN_NEAREST);
+         if (nearest || (mode & POINT_SEAMLESS)) {
+             auto *full = nir_imm_int(b,16384);
+-            auto *value = !nearest ? seamless_cube(b,uv,face,mode,gather ? int(t->component) : -1)
++            const bool combined = (mode & POINT_CUBE_CHAIN) == POINT_CUBE_CHAIN;
++            const bool mixed = combined && nearest != bool(mode & POINT_MAG_NEAREST);
++            nir_def *anchor = nullptr;
++            auto *value = (!nearest || mixed)
++                ? seamless_cube(b,uv,face,mode,gather ? int(t->component) : -1,&anchor)
+                 : base_fetch(b,nearest_axis(b,nir_channel(b,uv,0),full,false),
+                              nearest_axis(b,nir_channel(b,uv,1),full,false),false,face,mode);
++            if (combined) {
++                // Keep the original direction on the native cube. Only
++                // level zero uses the projected array coordinates.
++                assert(t->op == nir_texop_txl && (mode & POINT_SEAMLESS));
++                auto &level = t->src[nir_tex_instr_src_index(t,nir_tex_src_lod)].src;
++                auto *last = nir_i2f32(b,nir_iadd_imm(b,chain_levels(b,true),-1));
++                auto *lod = nir_fmin(b,last,nir_fmax(b,level.ssa,nir_imm_float(b,0)));
++                // Magnification samples level zero. Reuse the primary tap
++                // of the seamless footprint for nearest, even at seams.
++                if (mixed) {
++                    auto *minify = nir_flt(b,nir_imm_float(b,0),lod);
++                    value = nir_bcsel(b,minify,nearest ? anchor : value,
++                                              nearest ? value : anchor);
++                }
++                const bool snap = mode & POINT_MIP_NEAREST;
++                auto *chosen = snap ? nir_fceil(b,nir_fadd_imm(b,lod,-0.5f)) : lod;
++                auto *tail = nir_fmax(b,nir_fadd_imm(b,chosen,-1.f),nir_imm_float(b,0));
++                nir_src_rewrite(&level,tail);
++                BITSET_SET(b->shader->info.textures_used,1);
++                b->cursor = nir_after_instr(&t->instr);
++                if (!snap)
++                    value = nir_fadd(b,value,nir_fmul(b,nir_fsub(b,&t->def,value),nir_fsat(b,lod)));
++                auto *out = nir_bcsel(b,nir_fge(b,chosen,nir_imm_float(b,1)),&t->def,value);
++                nir_def_rewrite_uses_after(&t->def,out);
++                return;
++            }
+             nir_def_rewrite_uses(&t->def,value);
+             nir_instr_remove(&t->instr);
+             return;
+@@ -851,7 +884,7 @@
+ {
+     blake3_hasher h;
+     _mesa_blake3_init(&h);
+-    constexpr char version[] = "v3d-71-point-fragment-fetch-v22";
++    constexpr char version[] = "v3d-71-point-fragment-fetch-v24";
+     _mesa_blake3_update(&h,version,sizeof version);
+     _mesa_blake3_update(&h,key,BLAKE3_KEY_LEN);
+     _mesa_blake3_update(&h,&mode,sizeof mode);
+--- a/src/gallium/drivers/v3d/v3dx_state.c
++++ b/src/gallium/drivers/v3d/v3dx_state.c
+@@ -1073,9 +1073,10 @@
+         }
+         const bool face_view = V3D_VERSION == 71 &&
+                                cso->target == PIPE_TEXTURE_CUBE_ARRAY;
++        const bool chain = so->point_mode == POINT_CHAIN || so->point_mode == POINT_CUBE_CHAIN;
+         u_upload_alloc_ref(v3d->state_uploader, 0,
+                            cl_packet_length(TEXTURE_SHADER_STATE) +
+-                           ((face_view || so->point_mode == POINT_CHAIN) ? 32 : 0), 32,
++                           ((face_view || chain) ? 32 : 0), 32,
+                            &so->tex_state_offset, &so->tex_state, &map);
+ 
+         v3dx_pack(map, TEXTURE_SHADER_STATE, tex) {
+@@ -1110,11 +1111,18 @@
+                 tex.texture_type = v3d_get_tex_format(&screen->devinfo,
+                                                       cso->format);
+ #if V3D_VERSION == 71
+-                if (so->point_mode == POINT_CHAIN) {
++                if (chain) {
+                         /* The two descriptors point into the same validated
+                          * storage. The second is used only by lowered TXFs. */
+                         struct V3D71_TEXTURE_SHADER_STATE base = tex;
+                         base.image_width = 32;
++                        if (so->point_mode == POINT_CUBE_CHAIN) {
++                                uint32_t start = rsc->bo->offset + (rsc->size - (1u << 31));
++                                base.texture_base_pointer = cl_address(NULL, start);
++                                base.texture_base_pointer_cb = start >> 6;
++                                base.texture_base_pointer_cr = start >> 6;
++                                base.image_width = 128;
++                        }
+                         base.image_height = shape.height;
+                         base.image_depth = shape.layers;
+                         base.array_stride_64_byte_aligned = shape.stride64;
+@@ -1122,7 +1130,7 @@
+                         V3D71_TEXTURE_SHADER_STATE_pack(NULL,
+                                                        (uint8_t *)map + 32, &base);
+                 }
+-                if (so->point_mode == POINT_TAIL || so->point_mode == POINT_CHAIN ||
++                if (so->point_mode == POINT_TAIL || chain ||
+                     so->point_mode == (POINT_CUBE | POINT_TAIL)) {
+                         /* The power-of-two levels 1..14 are a complete native
+                          * 8192 tree at their own page-aligned origin. */
+@@ -1133,7 +1141,7 @@
+                         tex.image_width = tex.image_height = 8192;
+                         /* Keep the native tree rooted at logical mip one.
+                          * A chain uses the other descriptor for mip zero. */
+-                        tex.base_level = so->point_mode == POINT_CHAIN ?
++                        tex.base_level = chain ?
+                                          0 : cso->u.tex.first_level - 1;
+                         tex.max_level = cso->u.tex.last_level - 1;
+                 } else if (so->point_mode != POINT_NORMAL && so->point_mode != POINT_DENY) {
+--- a/src/gallium/drivers/v3d/v3d_uniforms.c
++++ b/src/gallium/drivers/v3d/v3d_uniforms.c
+@@ -140,8 +140,9 @@
+                 texstate == &ctx->tex[MESA_SHADER_FRAGMENT] ? ctx->prog.fs : NULL;
+         const bool chain_base = unit == 1 && bound &&
+                 texstate->num_textures == 1 && texstate->textures[0] &&
+-                v3d_sampler_view(texstate->textures[0])->point_mode == POINT_CHAIN &&
+-                (bound->point_mode & POINT_CHAIN) == POINT_CHAIN;
++                (bound->point_mode & POINT_CHAIN) == POINT_CHAIN &&
++                v3d_sampler_view(texstate->textures[0])->point_mode ==
++                    (bound->point_mode & POINT_CUBE ? POINT_CUBE_CHAIN : POINT_CHAIN);
+         if (chain_base)
+                 unit = 0;
+         struct pipe_sampler_view *psview = texstate->textures[unit];
+@@ -224,7 +225,8 @@
+         struct v3d_context *ctx = job->v3d;
+         if (unit == 0 && texstate == &ctx->tex[MESA_SHADER_FRAGMENT] &&
+             texstate->num_textures == 1 && texstate->num_samplers == 1 &&
+-            sview->point_mode == POINT_CHAIN && ctx->prog.fs &&
++            (sview->point_mode == POINT_CHAIN || sview->point_mode == POINT_CUBE_CHAIN) &&
++            ctx->prog.fs &&
+             v3d_point_needs_tail_sampler(ctx->prog.fs->point_mode)) {
+                 assert(sampler->point_tail);
+                 sampler = sampler->point_tail;

@@ -1,0 +1,17 @@
+--- a/src/intel/vulkan_hasvk/anv_command_atomics.cpp
++++ b/src/intel/vulkan_hasvk/anv_command_atomics.cpp
+@@ -513,7 +513,13 @@
+    b->cursor = nir_before_instr(&in->instr);
+    nir_def *v;
+    if (bits == 64) {
+-      if (lower_split64(b, a, op)) {
++      // An unused return value says nothing about other observers. A
++      // competing 64-bit compare/exchange may otherwise see the carry
++      // before the upper half, or overwrite a half of a split addition.
++      // Keep the ordinary path when no lock table has been allocated.
++      static const bool strict =
++         debug_get_bool_option("HASVK_HSW_STRICT_RMW", false);
++      if ((!strict || st.lock_slot < 0) && lower_split64(b, a, op)) {
+          nir_instr_remove(&in->instr);
+          return true;
+       }

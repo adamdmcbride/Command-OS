@@ -1,0 +1,42 @@
+--- a/src/broadcom/common/v3d_limits.h
++++ b/src/broadcom/common/v3d_limits.h
+@@ -31,7 +31,11 @@
+ 
+ #define V3D_MAX_FS_INPUTS 64
+ #define V3D_MAX_GS_INPUTS 64
+-#define V3D_MAX_TS_INPUTS 64
++/* Per-vertex TCS and TES inputs. The adjacent shader keys, VPM output
++ * masks and input slot arrays must hold every scalar, including row 127.
++ * Keep the separate patch rows and FS interpolation limit unchanged.
++ */
++#define V3D_MAX_TS_INPUTS 128
+ #define V3D_MAX_VS_INPUTS 64
+ #define V3D_MAX_ANY_STAGE_INPUTS MAX4(V3D_MAX_VS_INPUTS,  \
+                                       V3D_MAX_TS_INPUTS, \
+--- a/src/gallium/drivers/v3d/patch_caps.cpp
++++ b/src/gallium/drivers/v3d/patch_caps.cpp
+@@ -1,5 +1,6 @@
+ // SPDX-License-Identifier: MIT
+ // Share the revision and feature checks used for installing patch callbacks.
++#include "common/v3d_limits.h"
+ #include "view_array.h"
+ #include "pipe/p_screen.h"
+ #include "patches/route.hpp"
+@@ -64,11 +65,12 @@
+         stage.max_tex_instructions = source.max_tex_instructions;
+         stage.max_control_flow_depth = source.max_control_flow_depth;
+         stage.max_temps = source.max_temps;
+-        // 64 components in and out of both stages. KHR max_in_out_attributes
+-        // needs TCS output == TES input, and its reference values are only right
+-        // when the TCS input limit equals the TCS output limit; the VS feeds 64.
+-        stage.max_inputs = 16;
+-        stage.max_outputs = 16;
++        // Use one per-vertex width for the hardware key and the compute
++        // path. The latter already uses one bit per vec4 and byte strides
++        // derived from the active mask, independent of fragment inputs.
++        static_assert(V3D_MAX_TS_INPUTS / 4 <= MAX_VARYING);
++        static_assert(V3D_MAX_TS_INPUTS % 4 == 0);
++        stage.max_inputs = stage.max_outputs = V3D_MAX_TS_INPUTS / 4;
+         stage.max_const_buffer0_size = source.max_const_buffer0_size;
+         stage.max_const_buffers = MIN2(PATCH_CONSTANT_SLOTS, source.max_const_buffers);
+         stage.indirect_const_addr = true;

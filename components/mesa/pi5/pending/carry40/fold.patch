@@ -1,0 +1,86 @@
+--- a/src/gallium/drivers/v3d/patches/binary32_nir.hpp
++++ b/src/gallium/drivers/v3d/patches/binary32_nir.hpp
+@@ -285,31 +285,53 @@
+ // The true quotient stays normal. The low 23 bits of the packed
+ // answer are the rounded significand modulo 2^23, including carries.
+ // Correct the multiply estimate in packed units. Only the signed
+-// low 12 bits matter since the residual is bounded by 4*63.
++// low 16 bits matter since the residual is bounded by 4*63.
+ inline nir_def *pixel_div(nir_builder *b,nir_def *x,ShortDivisor d)
+ {
+     float denom;
+     __builtin_memcpy(&denom,&d.bits,sizeof denom);
+     auto *q=nir_fmul(b,x,nir_imm_float(b,1.0f/denom));
+     auto *m=nir_iand_imm(b,x,0x7fffff);
+-    auto *less=nir_ushr_imm(b,nir_iadd_imm(b,m,-int(d.bits&0x7fffffu)),31);
+-    auto *scaled=nir_ishl(b,x,nir_iadd_imm(b,less,d.shift));
+-    auto *diff=nir_isub(b,scaled,nir_umul24(b,q,nir_imm_int(b,d.odd)));
+-    auto *rem=nir_ishr_imm(b,nir_ishl_imm(b,diff,20),20);
+-    // The exact fraction misses a half by >=1/(2*d.odd).
+-    const unsigned mul=((1u<<20)+d.odd/2)/d.odd;
+-    auto *delta=nir_ishr_imm(b,nir_iadd_imm(b,nir_imul24(b,rem,nir_imm_int(b,mul)),1<<19),20);
+-    return nir_iadd(b,q,delta);
++    // One subtraction encodes both the normalization borrow and
++    // a 16-bit pre-shift. The multiplier remains below 2^24.
++    unsigned bias=((17+d.shift)<<23)+(d.bits&0x7fffffu)-1;
++    auto *shift=nir_ushr_imm(b,nir_isub(b,nir_imm_int(b,bias),m),23);
++    auto *scaled=nir_ishl(b,x,shift);
++    auto *diff=nir_isub(b,scaled,nir_umul24(b,q,nir_imm_int(b,d.odd<<16)));
++    // diff is the signed residual times 65536, exactly representable.
++    // The true correction is >=1/126 away from any rounding boundary.
++    auto *factor=nir_imm_float(b,0x1p-16f/d.odd);
++    auto *delta=nir_fround_even(b,nir_fmul(b,nir_i2f32(b,diff),factor));
++    return nir_iadd(b,q,nir_f2i32(b,delta));
+ }
+ 
+ // For 1..17 the reciprocal numerator is a power of two divisible
+ // by 4096. With an estimate within 96 steps, |remainder| < 1641.
+ // Multiplying this remainder by the same estimate differs from the
+ // exact correction by <0.003. Half-integers are >=1/34 away.
+-inline nir_def *weight_rcp(nir_builder *b,nir_def *x)
++inline nir_def *weight_rcp(nir_builder *b,nir_def *x,const nir_alu_src &arg,unsigned lane)
+ {
+-    auto *q=nir_frcp(b,x);
+-    auto *prod=nir_umul24(b,nir_f2i32(b,x),q);
++    // Reuse the integer source. The bound above makes both the
++    // addition and conversion exact regardless of evaluation order.
++    auto v=Component::read(arg,lane);
++    auto *a=v.op();
++    unsigned off=0;
++    if (a && a->op==nir_op_fadd) {
++        auto l=Component::read(a->src[0],v.lane);
++        auto r=Component::read(a->src[1],v.lane);
++        if(l.bits()==0x3f800000u || l.bits()==0x40000000u) {
++            off=l.bits()==0x3f800000u?1:2;v=r;
++        } else if(r.bits()==0x3f800000u || r.bits()==0x40000000u) {
++            off=r.bits()==0x3f800000u?1:2;v=l;
++        } else return refined(b,x);
++        a=v.op();
++    }
++    if (!a || a->op!=nir_op_u2f32 || a->src[0].src.ssa->bit_size!=32)
++        return refined(b,x);
++    auto *n=nir_channel(b,a->src[0].src.ssa,a->src[0].swizzle[v.lane]);
++    if (off) n=nir_iadd_imm(b,n,off);
++    auto *q=nir_frcp(b,nir_u2f32(b,n));
++    auto *prod=nir_umul24(b,n,q);
+     auto *rem=nir_ishr_imm(b,nir_ishl_imm(b,prod,20),20);
+     auto *corr=nir_fround_even(b,nir_fmul(b,nir_i2f32(b,rem),q));
+     return nir_isub(b,q,nir_f2i32(b,corr));
+@@ -441,7 +463,7 @@
+                     if (integer_denominator(alu->src[1],i,b->shader->info.stage)) {
+                         auto *d=nir_channel(b,den,i);
+                         out[i]=integer_denominator(alu->src[1],i,b->shader->info.stage,17) ?
+-                            weight_rcp(b,d) : refined(b,d);
++                            weight_rcp(b,d,alu->src[1],i) : refined(b,d);
+                         break;
+                     }
+                     const Range d=dividend_range(alu->src[1],i);
+@@ -465,7 +487,7 @@
+         case nir_op_frcp: {
+             if (integer_denominator(alu->src[0],i,b->shader->info.stage)) {
+                 out[i]=integer_denominator(alu->src[0],i,b->shader->info.stage,17) ?
+-                    weight_rcp(b,x.v) : refined(b,x.v);
++                    weight_rcp(b,x.v,alu->src[0],i) : refined(b,x.v);
+                 break;
+             }
+             const Range d=dividend_range(alu->src[0],i);

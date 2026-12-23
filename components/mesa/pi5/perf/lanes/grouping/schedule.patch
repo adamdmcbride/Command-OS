@@ -1,0 +1,56 @@
+diff --git a/src/broadcom/compiler/v3d_compiler.h b/src/broadcom/compiler/v3d_compiler.h
+--- a/src/broadcom/compiler/v3d_compiler.h
++++ b/src/broadcom/compiler/v3d_compiler.h
+@@ -1300,6 +1300,7 @@
+ bool v3d_nir_lower_sampler_reduction(nir_shader *s);
+ bool v3d_nir_lower_pipeline_stats(nir_shader *s, struct v3d_compile *c);
++bool v3d_stats_after_subgroup_analysis(const nir_shader *s);
+ bool v3d_nir_lower_image_load_store(nir_shader *s, struct v3d_compile *c);
+ bool v3d_nir_lower_null_descriptors(nir_shader *s);
+ bool v3d_nir_lower_global_2x32(nir_shader *s);
+ bool v3d_nir_lower_subgroup64(nir_shader *s);
+diff --git a/src/broadcom/compiler/v3d_nir_lower_subgroup64.cpp b/src/broadcom/compiler/v3d_nir_lower_subgroup64.cpp
+--- a/src/broadcom/compiler/v3d_nir_lower_subgroup64.cpp
++++ b/src/broadcom/compiler/v3d_nir_lower_subgroup64.cpp
+@@ -105,3 +105,17 @@
+         return nir_shader_intrinsics_pass(s, lower, nir_metadata_control_flow,
+                                           nullptr);
+ }
++
++// A whole batch stays within one workgroup. The counter's own ballot
++// and election need no workgroup isolation beyond that. Keep partial
++// or variable groups on the conservative path.
++extern "C" bool
++v3d_stats_after_subgroup_analysis(const nir_shader *s)
++{
++        if (s->info.stage != MESA_SHADER_COMPUTE || s->info.workgroup_size_variable)
++                return false;
++
++        const auto &size = s->info.workgroup_size;
++        const uint64_t lanes = uint64_t(size[0]) * size[1] * size[2];
++        return lanes && lanes % 16 == 0;
++}
+diff --git a/src/broadcom/compiler/vir.c b/src/broadcom/compiler/vir.c
+--- a/src/broadcom/compiler/vir.c
++++ b/src/broadcom/compiler/vir.c
+@@ -3050,6 +3050,8 @@
+         }
+ 
+-        if (c->key->pipeline_stats) {
++        const bool late_stats = c->key->pipeline_stats &&
++                                v3d_stats_after_subgroup_analysis(c->s);
++        if (c->key->pipeline_stats && !late_stats) {
+                 bool stats = false;
+                 NIR_PASS(stats, c->s, v3d_nir_lower_pipeline_stats, c);
+                 if (stats)
+@@ -3196,6 +3198,10 @@
+         NIR_PASS(_, c->s, nir_lower_pack);
+ 
+         NIR_PASS(_, c->s, v3d_nir_lower_subgroup_intrinsics, c);
++        /* Analyze application subgroups first. The counter still runs at
++         * shader entry and counts active lanes, including any short tail. */
++        if (late_stats)
++                NIR_PASS(_, c->s, v3d_nir_lower_pipeline_stats, c);
+         NIR_PASS(_, c->s, v3d_nir_lower_subgroup64);
+ 
+         const nir_lower_subgroups_options subgroup_opts = {

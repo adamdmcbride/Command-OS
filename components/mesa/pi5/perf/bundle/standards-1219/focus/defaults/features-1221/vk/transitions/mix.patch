@@ -1,0 +1,113 @@
+--- a/matched.cpp
++++ b/matched.cpp
+@@ -265,6 +265,26 @@
+         require(pipeline, "null graphics pipeline");
+         return pipeline;
+     };
++    VkPipeline fixed{},plain{};
++    if(id==4) {
++        ci.pNext=nullptr;
++        ci.pDynamicState=nullptr;
++        ts.patchControlPoints=7;
++        fixed=create("static7");
++        ts.patchControlPoints=17;
++        ci.pDynamicState=&variable;
++        ci.pTessellationState=nullptr;
++        ia.topology=VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
++        const auto saved=stages[1];
++        stages[1]=stages[3];
++        ci.stageCount=2;
++        plain=create("triangles");
++        ci.stageCount=4;
++        stages[1]=saved;
++        ia.topology=VK_PRIMITIVE_TOPOLOGY_PATCH_LIST;
++        ci.pTessellationState=&ts;
++        ci.pNext=&capture;
++    }
+     auto original = create("capture");
+     auto direct = make_binary(t, original);
+     auto release = init<VkReleaseCapturedPipelineDataInfoKHR>(VK_STRUCTURE_TYPE_RELEASE_CAPTURED_PIPELINE_DATA_INFO_KHR);
+@@ -276,7 +296,9 @@
+     bi.pPipelineBinaries = &direct;
+     for (unsigned i=0;i<ci.stageCount;++i) stages[i].module=VK_NULL_HANDLE;
+     auto replay = create("direct");
+-    scene.record(original,replay,id);
++    scene.record(original,replay,id,fixed,plain);
++    if(plain)t.vkDestroyPipeline(t.dev,plain,nullptr);
++    if(fixed)t.vkDestroyPipeline(t.dev,fixed,nullptr);
+     t.vkDestroyPipeline(t.dev,replay,nullptr);
+     t.vkDestroyPipelineBinaryKHR(t.dev,direct,nullptr);
+     t.vkDestroyPipeline(t.dev,original,nullptr);
+--- a/scene.inc
++++ b/scene.inc
+@@ -93,14 +93,15 @@
+     }
+     void vertices() {
+         auto b = init<VkBufferCreateInfo>(VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO);
+-        b.size = 1024; b.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
++        b.size = 1280; b.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
++            VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
+         VK(FN(CreateBuffer)(d,&b,nullptr,&buffer));
+         VkMemoryRequirements req{};
+         FN(GetBufferMemoryRequirements)(d,buffer,&req);
+         allocate(req,3);
+         VK(FN(BindBufferMemory)(d,buffer,mem[3],0));
+         void *map=nullptr;
+-        VK(FN(MapMemory)(d,mem[3],0,1024,0,&map));
++        VK(FN(MapMemory)(d,mem[3],0,1280,0,&map));
+         float *values = static_cast<float *>(map);
+         constexpr float origin[4][2]={{-.25f,-.25f},{-1,-.25f},{-1,-1},{-.25f,-1}};
+         for (unsigned k=0;k<4;++k) for (unsigned v:{0u,1u,2u,1u,2u,3u}) {
+@@ -111,6 +112,12 @@
+         }
+         require(values-static_cast<float *>(map)==192,"24 vertices");
+         for (unsigned j=0;j<64;j++) values[j]=static_cast<float *>(map)[j];
++        auto *indices=static_cast<uint32_t *>(map)+256;
++        for(unsigned j=0;j<32;++j)indices[j]=31-j;
++        VkDrawIndirectCommand linear{5,1,0,0};
++        VkDrawIndexedIndirectCommand indexed{6,1,0,0,0};
++        memcpy(indices+32,&linear,sizeof(linear));
++        memcpy(indices+40,&indexed,sizeof(indexed));
+         FN(UnmapMemory)(d,mem[3]);
+     }
+     explicit Scene(const vkt &ctx) : t(ctx), d(ctx.dev) {
+@@ -118,7 +125,7 @@
+         for(unsigned i=0;i<3;++i) target(i);
+         for(unsigned i=0;i<2;++i) framebuffer(i);
+     }
+-    void record(VkPipeline first, VkPipeline second, unsigned id) {
++    void record(VkPipeline first, VkPipeline second, unsigned id, VkPipeline fixed, VkPipeline plain) {
+         auto pc = init<VkCommandPoolCreateInfo>(VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO);
+         VkCommandPool pool{};
+         VK(FN(CreateCommandPool)(d,&pc,nullptr,&pool));
+@@ -151,6 +158,30 @@
+                     set(cmd,n);
+                     FN(CmdDraw)(cmd,n,1,0,0);
+                 }
++                if(id==4) {
++                    auto bind=[&](VkPipeline pipeline){FN(CmdBindPipeline)(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,pipeline);};
++                    VkPipeline dynamic=i?second:first;
++                    fprintf(stderr,"TRANSITIONS %u\n",i);
++                    FN(CmdBindIndexBuffer)(cmd,buffer,1024,VK_INDEX_TYPE_UINT32);
++                    set(cmd,11);
++                    FN(CmdDrawIndexed)(cmd,11,1,0,0,0);
++                    bind(fixed);
++                    FN(CmdDraw)(cmd,7,1,0,0);
++                    set(cmd,31);
++                    bind(fixed);
++                    FN(CmdDrawIndexed)(cmd,7,1,0,0,0);
++                    bind(dynamic);
++                    set(cmd,5);
++                    FN(CmdDrawIndirect)(cmd,buffer,1152,1,sizeof(VkDrawIndirectCommand));
++                    set(cmd,6);
++                    FN(CmdDrawIndexedIndirect)(cmd,buffer,1184,1,sizeof(VkDrawIndexedIndirectCommand));
++                    set(cmd,19);
++                    bind(plain);
++                    FN(CmdDraw)(cmd,3,1,0,0);
++                    bind(dynamic);
++                    FN(CmdDraw)(cmd,19,1,0,0);
++                    fprintf(stderr,"TRANSITIONS_END\n");
++                }
+             }else FN(CmdDraw)(cmd,24,1,0,0);
+             FN(CmdEndRenderPass)(cmd);
+         }

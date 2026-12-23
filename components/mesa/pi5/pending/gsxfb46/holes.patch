@@ -1,0 +1,22 @@
+--- a/src/gallium/drivers/v3d/patches/geometry_stage.hpp	2026-12-17 15:41:35
++++ b/src/gallium/drivers/v3d/patches/geometry_stage.hpp	2026-12-17 15:49:07
+@@ -1,6 +1,6 @@
+ // SPDX-License-Identifier: MIT
+ #pragma once
+-#include "scatter.hpp"
++#include "interleave.hpp"
+ 
+ namespace mesh::geometry {
+ // The evaluation shader becomes a real VS. The linked GS remains bound
+@@ -56,6 +56,11 @@
+         if(!b.geometry||!b.geometry_output||!b.geometry_output->num_outputs||
+            !b.capture_count||!feedback::linked(*b.geometry,*b.geometry_output)||
+            !feedback::describe(*b.geometry,linked,false))return false;
++        // A trailing padding-only slot has a public stride even if
++        // no destination is bound there. The linked check above has
++        // already validated those strides against the shader.
++        for(unsigned i=b.target_count;i<PIPE_MAX_SO_BUFFERS;++i)
++            selected|=b.geometry_output->stride[i]!=0;
+         if(selected){
+             // The GS state was packed by v3d_shader_state_create. Retain
+             // its public descriptor for any numbered clone. Only scatter

@@ -1,0 +1,67 @@
+--- ../floor-c1/loop.hpp	2026-12-17 11:04:55
++++ loop.hpp	2026-12-17 11:30:45
+@@ -26,6 +26,16 @@
+     if(clock_gettime(CLOCK_MONOTONIC,&t)) _exit(89);
+     return Tick(t.tv_sec)*1000+t.tv_nsec/1000000;
+ }
++// One record per process. Do not let a repeated fault fill the receipt
++// or obscure the first cause while the worker is restoring automatic mode.
++static bool reject(const char *reason, long long detail=0){
++    static bool logged=false;
++    if(!logged){
++        logged=true;
++        std::printf("REFUSED %llu %d %s %lld\n",clockms(),int(getpid()),reason,detail);
++    }
++    return false;
++}
+ static bool valid_auto(const Reading& r){
+     return (r.temp>0 && r.temp<50000 && r.state==0 && r.duty==0)
+         || (r.temp>=45000 && r.temp<60000 && r.state==1 && r.duty==75);
+@@ -51,8 +61,14 @@
+         s.worker=clockms();
+         std::printf("SAMPLE %s %llu %d %d %d %d %d %llu\n",phase,end,r.trip,r.state,r.duty,r.temp,int(ok),gap);
+         const auto beat=s.supervisor.load();
+-        return ok && matched(r,target) && gap<=500 && !interrupted && !s.failed &&
+-               beat && clockms()-beat<=1000 && getppid()==supervisor && hw.operator_alive();
++        if(!ok)return reject("snapshot");
++        if(!matched(r,target))return reject("trip_or_heat",target);
++        if(gap>500)return reject("sample_gap",gap);
++        if(interrupted)return reject("signal");
++        if(s.failed)return reject("supervisor");
++        if(!beat || clockms()-beat>1000)return reject("heartbeat",beat);
++        if(getppid()!=supervisor)return reject("parent");
++        return hw.operator_alive() || reject("owner");
+     }
+     bool apply(){
+         Reading r;
+@@ -75,13 +91,15 @@
+         began=hw.ms();
+         unsigned held=0;
+         for(;;hw.delay(180)){
+-            if(!read(r,"FULL",20000) || r.state!=4 || r.duty!=255 || r.temp<25000) return false;
++            if(!read(r,"FULL",20000))return false;
++            if(r.state!=4 || r.duty!=255 || r.temp<25000)return reject("drive",r.duty);
+             if(!held) std::puts("MAX_CONFIRMED");
+             ++held;
+             const int phase=hw.phase();
+-            if(phase<0 || hw.ms()-began>=hw.limit()) return false;
++            if(phase<0)return reject("phase");
++            if(hw.ms()-began>=hw.limit())return reject("deadline");
+             if(phase==1){
+-                if(!s.started || !hw.empty()) return false;
++                if(!s.started || !hw.empty())return reject("busy_on_close");
+                 std::printf("MAX_END %llu %u\n",hw.ms()-began,held);
+                 return hw.binding();
+             }
+@@ -196,7 +214,10 @@
+         const Tick worker=s.worker.load();
+         const Tick now=clockms();
+         s.supervisor=now;
+-        if(interrupted || !hw.operator_alive()) s.failed=1;
++        if(interrupted || !hw.operator_alive()){
++            s.failed=1;
++            reject(interrupted?"signal":"owner");
++        }
+         if(!ended && (now-worker>1500 || now-start>hw.limit()+125000)){
+             s.failed=1;
+             std::puts("WORKER_TIMEOUT");

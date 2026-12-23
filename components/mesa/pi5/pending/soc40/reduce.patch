@@ -1,0 +1,73 @@
+--- a/src/broadcom/vulkan/v3dv_cmd_buffer.c
++++ b/src/broadcom/vulkan/v3dv_cmd_buffer.c
+@@ -4345,13 +4345,65 @@
+    V3DV_FROM_HANDLE(v3dv_cmd_buffer, cmd_buffer, commandBuffer);
+ 
+    assert(cmd_buffer->state.push_constants_data != NULL);
+-   if (!memcmp((uint8_t *) cmd_buffer->state.push_constants_data + offset,
+-               pValues, size)) {
+-      return;
++   /* A meta clear saves only the high-water mark. Equal data beyond
++    * it is a real update, including the first all-zero write.
++    */
++   uint8_t *dst = (uint8_t *) cmd_buffer->state.push_constants_data + offset;
++   const uint8_t *src = pValues;
++   /* vkCmdPushConstants requires a nonzero whole number of words. */
++   assert(size && size % 4 == 0);
++   if (offset + size <= cmd_buffer->state.push_constants_size &&
++       size >= 4 && !memcmp(dst, src, 4)) {
++      /* Only read within the active range. Source alignment is unknown. */
++      uint64_t diff = 0;
++      if (size == 128) {
++         /* A full matrix pair has a known length. Let the compiler
++          * reduce all lanes without a variable trip count. */
++         for (unsigned i = 0; i < 128; i += 8) {
++            uint64_t a, b;
++            memcpy(&a, dst + i, 8);
++            memcpy(&b, src + i, 8);
++            diff |= a ^ b;
++         }
++      } else {
++         unsigned i = 0;
++         for (; i + 8 <= size; i += 8) {
++            uint64_t a, b;
++            memcpy(&a, dst + i, 8);
++            memcpy(&b, src + i, 8);
++            diff |= a ^ b;
++         }
++         if (i != size)
++            diff |= memcmp(dst + size - 4, src + size - 4, 4) != 0;
++      }
++      if (!diff)
++         return;
+    }
+ 
+-   memcpy((uint8_t *) cmd_buffer->state.push_constants_data + offset,
+-           pValues, size);
++   /* Fixed-width copies keep the hot path free of variable-length calls.
++    * Use the original end offset when updating the valid extent below.
++    */
++   unsigned remaining = size;
++   while (remaining > 128) {
++      memcpy(dst, src, 128);
++      dst += 128;
++      src += 128;
++      remaining -= 128;
++   }
++   switch (remaining / 4) {
++#define PUSH_COPY(n) case n: memcpy(dst, src, (n) * 4); break
++   PUSH_COPY(1); PUSH_COPY(2); PUSH_COPY(3); PUSH_COPY(4);
++   PUSH_COPY(5); PUSH_COPY(6); PUSH_COPY(7); PUSH_COPY(8);
++   PUSH_COPY(9); PUSH_COPY(10); PUSH_COPY(11); PUSH_COPY(12);
++   PUSH_COPY(13); PUSH_COPY(14); PUSH_COPY(15); PUSH_COPY(16);
++   PUSH_COPY(17); PUSH_COPY(18); PUSH_COPY(19); PUSH_COPY(20);
++   PUSH_COPY(21); PUSH_COPY(22); PUSH_COPY(23); PUSH_COPY(24);
++   PUSH_COPY(25); PUSH_COPY(26); PUSH_COPY(27); PUSH_COPY(28);
++   PUSH_COPY(29); PUSH_COPY(30); PUSH_COPY(31); PUSH_COPY(32);
++#undef PUSH_COPY
++   default:
++      break;
++   }
+    cmd_buffer->state.push_constants_size =
+       MAX2(offset + size, cmd_buffer->state.push_constants_size);
+ 

@@ -1,0 +1,91 @@
+--- a/src/gallium/drivers/v3d/patches/binary32.hpp
++++ b/src/gallium/drivers/v3d/patches/binary32.hpp
+@@ -133,4 +133,10 @@
+         result=choose(ax<threshold,c(0),result);
+         return sign|choose(ax<inf,result,choose(inf<ax,c(0x7fc00000),inf));
++    }
++    // Match signed flush-to-zero and NaN canonicalization of div(x,+1).
++    W by_one(W x) const {
++        const W mag=x&c(0x7fffffff);
++        const W value=choose(mag<c(0x800000),c(0),mag);
++        return (x&c(0x80000000)) | choose(c(0x7f800000)<mag,c(0x7fc00000),value);
+     }
+     W div(W x, W y, bool positive_normal=false, bool both_bounded=false) const {
+--- a/src/gallium/drivers/v3d/patches/binary32_nir.hpp
++++ b/src/gallium/drivers/v3d/patches/binary32_nir.hpp
+@@ -883,5 +883,68 @@
+     nir_instr_remove(&a->instr);
+     return true;
++}
++// Only a cluster of scalar quotients with one identical dynamic channel.
++// Each numerator must already be available at the first instruction.
++// Moving the pure calculations must never move their dependencies.
++inline bool shared_three(nir_instr *first, nir_alu_instr *(&ops)[3])
++{
++    unsigned n=0;
++    nir_instr *cursor=first;
++    for (unsigned step=0; cursor && step<16; ++step,cursor=nir_instr_next(cursor)) {
++        if (cursor->type!=nir_instr_type_alu) return false;
++        auto *a=nir_instr_as_alu(cursor);
++        if (a->op!=nir_op_fdiv) {
++            if (step==0) return false;
++            continue;
++        }
++        if (a->def.num_components!=1 || a->def.bit_size!=32 ||
++            nir_src_is_const(a->src[0].src) || nir_src_is_const(a->src[1].src))
++            return false;
++        if (n && (a->src[1].src.ssa!=ops[0]->src[1].src.ssa ||
++                  a->src[1].swizzle[0]!=ops[0]->src[1].swizzle[0]))
++            return false;
++        for (auto *p=first; p!=cursor; p=nir_instr_next(p))
++            if (nir_def_instr(a->src[0].src.ssa)==p) return false;
++        ops[n++]=a;
++        if (n==3) return true;
++    }
++    return false;
+ }
++// One split at most, in the entry block. Keep the original divisions
++// on the general path so the following ordinary lowering handles them.
++// No conditional texture reads, derivatives or application side effects.
++inline bool split_shared_div(nir_shader *s)
++{
++    if (s->info.stage!=MESA_SHADER_FRAGMENT) return false;
++    auto *impl=nir_shader_get_entrypoint(s);
++    if (!impl) return false;
++    nir_foreach_instr(first,nir_start_block(impl)) {
++        nir_alu_instr *ops[3]{};
++        if (!shared_three(first,ops)) continue;
++        nir_builder builder=nir_builder_create(impl);
++        auto *b=&builder;
++        b->cursor=nir_before_instr(first);
++        auto *d=nir_ssa_for_alu_src(b,ops[0],1);
++        nir_def *fast[3], *slow[3];
++        auto *branch=nir_push_if(b,nir_ieq_imm(b,d,0x3f800000));
++        const Normal<shader5::Emit> math{{b},false,true};
++        for (unsigned i=0;i<3;++i)
++            fast[i]=math.by_one({b,nir_ssa_for_alu_src(b,ops[i],0)}).v;
++        nir_push_else(b,branch);
++        for (unsigned i=0;i<3;++i) {
++            auto *clone=nir_instr_clone(s,&ops[i]->instr);
++            nir_builder_instr_insert(b,clone);
++            slow[i]=&nir_instr_as_alu(clone)->def;
++        }
++        nir_pop_if(b,branch);
++        for (unsigned i=0;i<3;++i) {
++            nir_def_rewrite_uses(&ops[i]->def,nir_if_phi(b,fast[i],slow[i]));
++            nir_instr_remove(&ops[i]->instr);
++        }
++        return nir_progress(true,impl,nir_metadata_none);
++    }
++    return false;
++}
++
+ inline void lower(nir_shader *s,bool use_variant=false,unsigned *slot=nullptr)
+ {
+@@ -896,4 +959,6 @@
+     if (nir_shader_alu_pass(s, pair_root, nir_metadata_control_flow, &stats))
+         nir_validate_shader(s, "V3D reciprocal of rounded root");
++    if (split_shared_div(s))
++        nir_validate_shader(s, "V3D shared scalar division paths");
+     if (nir_shader_alu_pass(s, rewrite, nir_metadata_control_flow, &stats))
+         nir_validate_shader(s, "V3D binary32 quotient and square root");

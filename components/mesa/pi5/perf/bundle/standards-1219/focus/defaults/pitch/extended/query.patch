@@ -1,0 +1,18 @@
+--- a/src/gallium/frontends/rusticl/api/memory.rs
++++ b/src/gallium/frontends/rusticl/api/memory.rs
+@@ -1008,12 +1008,12 @@
+     fn query(&self, q: cl_image_info, v: CLInfoValue) -> CLResult<CLInfoRes> {
+         let mem = Image::ref_from_raw(*self)?;
+         match *q {
+-            CL_IMAGE_ARRAY_SIZE => v.write::<usize>(mem.image_desc.image_array_size),
++            CL_IMAGE_ARRAY_SIZE => v.write::<usize>(if mem.image_desc.is_array() { mem.image_desc.image_array_size } else { 0 }),
+             CL_IMAGE_BUFFER => v.write::<cl_mem>(unsafe { mem.image_desc.anon_1.buffer }),
+-            CL_IMAGE_DEPTH => v.write::<usize>(mem.image_desc.image_depth),
++            CL_IMAGE_DEPTH => v.write::<usize>(if mem.image_desc.dims() == 3 { mem.image_desc.image_depth } else { 0 }),
+             CL_IMAGE_ELEMENT_SIZE => v.write::<usize>(mem.image_elem_size.into()),
+             CL_IMAGE_FORMAT => v.write::<cl_image_format>(mem.image_format),
+-            CL_IMAGE_HEIGHT => v.write::<usize>(mem.image_desc.image_height),
++            CL_IMAGE_HEIGHT => v.write::<usize>(if mem.image_desc.dims() >= 2 { mem.image_desc.image_height } else { 0 }),
+             CL_IMAGE_NUM_MIP_LEVELS => v.write::<cl_uint>(mem.image_desc.num_mip_levels),
+             CL_IMAGE_NUM_SAMPLES => v.write::<cl_uint>(mem.image_desc.num_samples),
+             CL_IMAGE_ROW_PITCH => v.write::<usize>(mem.image_desc.image_row_pitch),

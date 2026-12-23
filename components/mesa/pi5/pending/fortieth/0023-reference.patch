@@ -1,0 +1,15 @@
+diff --git a/src/gallium/drivers/softpipe/sp_context.c b/src/gallium/drivers/softpipe/sp_context.c
+index e9a29be..2a121ed 100644
+--- a/src/gallium/drivers/softpipe/sp_context.c
++++ b/src/gallium/drivers/softpipe/sp_context.c
+@@ -360,8 +360,8 @@ reference_patch_access(struct pipe_context *ctx, struct patch_bindings *b)
+       b->source = v->vs ? v->vs->patch_source : NULL;
+       b->unsupported = v->gs || v->num_so_targets || v->render_cond_query || !v->fs;
+       b->elements = v->velems ? v->velems->count : 0;
+-      if (b->elements == 1)
+-         b->input = v->velems->velem[0];
++      if (b->elements && b->elements <= PATCH_ATTRIBUTES && b->elements <= ARRAY_SIZE(v->velems->velem))
++         memcpy(b->input, v->velems->velem, b->elements * sizeof(*b->input));
+       b->vb_count = v->num_vertex_buffers;
+       memcpy(b->vb, v->vertex_buffer, sizeof(b->vb));
+       memcpy(b->ssbo, v->tgsi.buffer[MESA_SHADER_COMPUTE]->sp_bview, sizeof(b->ssbo));

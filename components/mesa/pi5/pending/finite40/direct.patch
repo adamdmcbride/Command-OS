@@ -1,0 +1,11 @@
+--- a/src/gallium/drivers/v3d/patches/binary32.hpp
++++ b/src/gallium/drivers/v3d/patches/binary32.hpp
+@@ -20,7 +20,7 @@
+     W div(W x, W y, bool positive_normal=false, bool both_bounded=false) const {
+         const W zero=c(0), one=c(1), inf=c(0x7f800000), nan=c(0x7fc00000);
+         const W sign=(positive_normal ? y : x^y) & c(0x80000000);
+-        const W ax=positive_normal ? x : x & c(0x7fffffff), ay=y & c(0x7fffffff);
++        const W ax=positive_normal ? x : x & c(0x7fffffff), ay=(positive_normal && both_bounded) ? y : y & c(0x7fffffff);
+         const W a=mantissa(ax), b=mantissa(ay);
+         const W difference=a-b;
+         const W less=difference>>c(31);

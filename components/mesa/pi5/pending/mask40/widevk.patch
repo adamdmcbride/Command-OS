@@ -1,0 +1,73 @@
+--- a/src/broadcom/vulkan/v3dv_cmd_buffer.c
++++ b/src/broadcom/vulkan/v3dv_cmd_buffer.c
+@@ -4345,13 +4345,65 @@
+    V3DV_FROM_HANDLE(v3dv_cmd_buffer, cmd_buffer, commandBuffer);
+ 
+    assert(cmd_buffer->state.push_constants_data != NULL);
+-   if (!memcmp((uint8_t *) cmd_buffer->state.push_constants_data + offset,
+-               pValues, size)) {
+-      return;
++   /* A meta clear saves only the high-water mark. Equal data beyond
++    * it is a real update, including the first all-zero write.
++    */
++   uint8_t *dst = (uint8_t *) cmd_buffer->state.push_constants_data + offset;
++   if (offset + size > cmd_buffer->state.push_constants_size) {
++      memcpy(dst, pValues, size);
++   } else {
++      /* Specialize common scalar, vector and matrix sizes. The source
++       * may be unaligned, so use byte copies for every load.
++       */
++      switch (size) {
++#define V3DV_PUSH_FIXED(n)                       \
++      case n:                                    \
++         if (!memcmp(dst, pValues, n))           \
++            return;                              \
++         memcpy(dst, pValues, n);                \
++         break
++      V3DV_PUSH_FIXED(4);
++      V3DV_PUSH_FIXED(8);
++      V3DV_PUSH_FIXED(12);
++      V3DV_PUSH_FIXED(16);
++      V3DV_PUSH_FIXED(20);
++      V3DV_PUSH_FIXED(24);
++      V3DV_PUSH_FIXED(28);
++      V3DV_PUSH_FIXED(32);
++      V3DV_PUSH_FIXED(48);
++      V3DV_PUSH_FIXED(64);
++      V3DV_PUSH_FIXED(80);
++      V3DV_PUSH_FIXED(96);
++      V3DV_PUSH_FIXED(112);
++#undef V3DV_PUSH_FIXED
++      case 128: {
++         /* Changed leading data needs no full equality reduction. */
++         if (memcmp(dst, pValues, 8)) {
++            memcpy(dst, pValues, 128);
++            break;
++         }
++         uint64_t a[16], b[16];
++         memcpy(a, dst, sizeof(a));
++         memcpy(b, pValues, sizeof(b));
++         uint64_t diff = 0;
++         for (unsigned i = 0; i < ARRAY_SIZE(a); i++)
++            diff |= a[i] ^ b[i];
++         if (!diff)
++            return;
++         memcpy(dst, b, sizeof(b));
++         break;
++      }
++      default:
++         /* Other updates are word aligned in length. A change in
++          * the first word makes the rest of the comparison redundant.
++          */
++         if ((size < 4 || !memcmp(dst, pValues, 4)) &&
++             !memcmp(dst, pValues, size))
++            return;
++         memcpy(dst, pValues, size);
++         break;
++      }
+    }
+-
+-   memcpy((uint8_t *) cmd_buffer->state.push_constants_data + offset,
+-           pValues, size);
+    cmd_buffer->state.push_constants_size =
+       MAX2(offset + size, cmd_buffer->state.push_constants_size);

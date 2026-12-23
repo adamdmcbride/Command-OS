@@ -1,0 +1,17 @@
+--- a/report.rs
++++ b/report.rs
+@@ -89,12 +89,12 @@
+     let args: Vec<_> = env::args().collect();
+     assert!(
+         matches!(args.len(), 4..=6),
+-        "CONTROL_DIR CANDIDATE_DIR LABEL [stock|tile|root|compact|phase|joint|lift|installed] [overlay]"
++        "CONTROL_DIR CANDIDATE_DIR LABEL [stock|tile|root|rawfrac|compact|phase|joint|lift|installed] [overlay]"
+     );
+     let baseline = args.get(4).map(String::as_str).unwrap_or("tile");
+     assert!(matches!(
+         baseline,
+-        "stock" | "tile" | "root" | "installed" | "joint" | "compact" | "phase" | "lift"
++        "stock" | "tile" | "root" | "installed" | "joint" | "rawfrac" | "compact" | "phase" | "lift"
+     ));
+     let base = Path::new(&args[1]);
+     let other = Path::new(&args[2]);

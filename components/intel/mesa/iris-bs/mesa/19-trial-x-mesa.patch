@@ -1,0 +1,79 @@
+--- a/src/gallium/drivers/crocus/crocus_ms.cpp
++++ b/src/gallium/drivers/crocus/crocus_ms.cpp
+@@ -45,6 +45,59 @@
+    return true;
+ }
+ 
++// HSW RGBA32I is wider than the typed image port. For a 16-byte pixel
++// one Y-tile column is exactly one pixel wide and 32 rows high. Use the
++// physical array pitch, including any padding after each logical slice.
++// Avoid generic 3-D coordinate extraction with zero-width X and Z fields.
++static bool
++signed_y(nir_builder *b, nir_intrinsic_instr *in, nir_def *img, nir_def *stride,
++         nir_def *size, nir_def *xy, nir_def *slice, nir_def *valid)
++{
++   if (in->intrinsic != nir_intrinsic_image_deref_load &&
++       in->intrinsic != nir_intrinsic_image_deref_store)
++      return false;
++   auto *var = nir_deref_instr_get_variable(nir_src_as_deref(in->src[0]));
++   if (!var || var->data.image.format != PIPE_FORMAT_R32G32B32A32_SINT ||
++       (var->data.access & ACCESS_NON_READABLE))
++      return false; // Write-only uses the ordinary typed surface.
++
++   nir_def *off = nir_image_deref_load_param_intel(b, 2, 32, img,
++                                    .base = ISL_IMAGE_PARAM_OFFSET_OFFSET / 4);
++   nir_def *swz = nir_image_deref_load_param_intel(b, 2, 32, img,
++                                    .base = ISL_IMAGE_PARAM_SWIZZLING_OFFSET / 4);
++   nir_def *x = nir_channel(b, xy, 0);
++   nir_def *y = nir_channel(b, xy, 1);
++   valid = nir_iand(b, valid, nir_ult(b, x, nir_channel(b, size, 0)));
++   valid = nir_iand(b, valid, nir_ult(b, y, nir_channel(b, size, 1)));
++   valid = nir_iand(b, valid, nir_ieq_imm(b, nir_channel(b, stride, 0), 16));
++   x = nir_iadd(b, x, nir_channel(b, off, 0));
++   y = nir_iadd(b, y, nir_channel(b, off, 1));
++   y = nir_iadd(b, y, nir_imul(b, slice, nir_channel(b, stride, 3)));
++   nir_def *row = nir_imul(b, nir_ushr_imm(b, y, 5), nir_channel(b, stride, 1));
++   nir_def *addr = nir_ior(b, nir_ishl_imm(b, nir_iadd(b, row, x), 9),
++                             nir_ishl_imm(b, nir_iand_imm(b, y, 31), 4));
++   // ISL specifies bit 9 as the sole optional XOR source for Y0 on HSW.
++   nir_def *bit = nir_iand_imm(b, nir_ushr_imm(b, addr, 3), 64);
++   addr = nir_ixor(b, addr, nir_bcsel(b, nir_ieq_imm(b, nir_channel(b, swz, 0), 3),
++                                      bit, nir_imm_int(b, 0)));
++
++   nir_push_if(b, valid);
++   if (in->intrinsic == nir_intrinsic_image_deref_store) {
++      nir_image_deref_store_raw_intel(b, img, addr, in->src[3].ssa,
++                                      .access = nir_intrinsic_access(in));
++      nir_pop_if(b, nullptr);
++      nir_instr_remove(&in->instr);
++   } else {
++      nir_def *raw = nir_image_deref_load_raw_intel(b, 4, 32, img, addr,
++                                                    .access = nir_intrinsic_access(in));
++      nir_push_else(b, nullptr);
++      nir_def *zero = nir_imm_zero(b, 4, 32);
++      nir_pop_if(b, nullptr);
++      nir_def_replace(&in->def, nir_if_phi(b, raw, zero));
++   }
++   return true;
++}
++
+ static bool lower(nir_builder *b, nir_intrinsic_instr *in, void *) {
+    switch (in->intrinsic) {
+    case nir_intrinsic_image_deref_load:
+@@ -85,6 +138,9 @@
+    nir_def *layer = nir_intrinsic_image_array(in) ? nir_channel(b, pos, 2) : nir_imm_int(b, 0);
+    nir_def *ok = nir_iand(b, nir_ult(b, sample, n), nir_ult(b, layer, layers));
+    nir_def *slice = nir_iadd(b, nir_ishl(b, layer, shift), sample);
++   static const bool y_path = debug_get_bool_option("CROCUS_HSW_MS_Y128", false);
++   if (y_path && signed_y(b, in, img, strides, size, pos, slice, ok))
++      return true;
+    // Force an invalid index beyond the X bound rather than into a neighbour.
+    nir_def *x = nir_bcsel(b, ok, nir_channel(b, pos, 0), nir_channel(b, size, 0));
+    nir_def *coords = nir_vec4(b, x, nir_channel(b, pos, 1), slice, nir_imm_int(b, 0));
+@@ -96,5 +152,5 @@
+ }
+ 
+ extern "C" bool crocus_ms_lower(nir_shader *nir) {
+-   return nir_shader_intrinsics_pass(nir, lower, nir_metadata_control_flow, nullptr);
++   return nir_shader_intrinsics_pass(nir, lower, nir_metadata_none, nullptr);
+ }

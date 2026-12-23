@@ -1,0 +1,16 @@
+--- a/src/gallium/frontends/dri/loader_dri3_helper.c
++++ b/src/gallium/frontends/dri/loader_dri3_helper.c
+@@ -1684,6 +1684,13 @@
+    if (!check_xcb_error(cookie_fence, "xcb_dri3_fence_from_fd"))
+       goto no_buffer_attrib;
+ 
++   /* Diagnostic build only. Both XCB requests have succeeded. */
++   if (draw->type == LOADER_DRI3_DRAWABLE_WINDOW && !draw->is_protected_content)
++      fprintf(stderr, "DRI3_ACCEPT back=%d format=%08x depth=%d cpp=%u size=%dx%d planes=%d stride=%u offset=%u modifier=%016llx\n",
++              (int)back_buffer, (unsigned)fourcc, depth, (unsigned)buffer->cpp,
++              width, height, num_planes, (unsigned)buffer->strides[0],
++              (unsigned)buffer->offsets[0], (unsigned long long)buffer->modifier);
++
+    buffer->pixmap = pixmap;
+    buffer->own_pixmap = true;
+    buffer->sync_fence = sync_fence;

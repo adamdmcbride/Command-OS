@@ -1,0 +1,254 @@
+--- a/client.cpp
++++ b/client.cpp
+@@ -6,10 +6,6 @@
+ // Map generator adapted from deRandom.c, Copyright 2014 The Android Open
+ // Source Project. Both under Apache 2.0, see ../iris70/LICENSE-2.0.txt.
+ // Changes: fixed depth, raw float storage, bounded passes and a miss control.
+-#include "anv_hsw_dispatch.hpp"
+-#include "anv_hsw_paged.hpp"
+-#include <dlfcn.h>
+-static void *handle82;
+ #include <algorithm>
+ #include <cmath>
+ #include <cstring>
+@@ -134,7 +130,7 @@
+     VkDeviceCreateInfo di{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &core};
+     di.queueCreateInfoCount = 1;
+     di.pQueueCreateInfos = &qi;
+-    di.enabledExtensionCount = 5;
++    di.enabledExtensionCount = 4;
+     di.ppEnabledExtensionNames = ext;
+     VK(vkCreateDevice(gpu, &di, nullptr, &device));
+     vkGetDeviceQueue(device, family, 0, &queue);
+@@ -292,7 +288,7 @@
+     return m;
+   }
+   U maxLevel{};
+-  void run(bool full);
++  void run(bool render);
+   ~Lab() {
+     for (auto it = structures.rbegin(); it != structures.rend(); ++it)
+       DestroyAccelerationStructureKHR(device, *it, nullptr);
+@@ -345,7 +341,50 @@
+   }
+ }
+ 
+-void Lab::run(bool full) {
++void Lab::run(bool render) {
++  constexpr VkDeviceSize G=1ull<<30;
++  auto store=[&](VkDeviceSize bytes){
++    Buffer b{};b.size=bytes;
++    VkBufferCreateInfo ci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,nullptr,0,bytes,VK_BUFFER_USAGE_STORAGE_BUFFER_BIT};
++    VK(vkCreateBuffer(device,&ci,nullptr,&b.buffer));
++    VkMemoryRequirements req{};
++    vkGetBufferMemoryRequirements(device,b.buffer,&req);
++    require(req.size>=bytes,"short buffer");
++    b.memory=memory(req,true,false);
++    VK(vkBindBufferMemory(device,b.buffer,b.memory,0));
++    buffers.push_back(b);return b;
++  };
++  auto a=store(render?32*G:16*G), b=store(render?16*G:4*G);
++  for(auto &buf:{a,b}) {
++    void *ptr=nullptr;
++    if(sizeof(void*)==4)
++      require(vkMapMemory(device,buf.memory,0,VK_WHOLE_SIZE,0,&ptr)==VK_ERROR_MEMORY_MAP_FAILED,"whole mapping");
++    else {
++      VK(vkMapMemory(device,buf.memory,0,VK_WHOLE_SIZE,0,&ptr));
++      vkUnmapMemory(device,buf.memory);
++    }
++    auto off=buf.size-65536;
++    VK(vkMapMemory(device,buf.memory,off,65536,0,&ptr));
++    std::memset(ptr,0xa3,65536);
++    vkUnmapMemory(device,buf.memory);
++    VK(vkMapMemory(device,buf.memory,off,VK_WHOLE_SIZE,0,&ptr));
++    for(unsigned i=0;i<65536;i++)require(((uint8_t*)ptr)[i]==0xa3,"remap");
++    vkUnmapMemory(device,buf.memory);
++  }
++  std::cout<<"PASS mapped abi="<<sizeof(void*)*8<<" bytes="<<a.size<<","<<b.size<<" end_checks=2"<<std::endl;
++  if(!render)return;
++  constexpr U n=(1u<<20)+37;
++  constexpr VkDeviceSize src=16*G-65536,dst=4*G-65536;
++  auto code=[](U i){return (i*2654435761u+0x3fffffffu)&0x3fffffffu;};
++  void *view=nullptr;
++  VK(vkMapMemory(device,a.memory,src,n*16,0,&view));
++  auto *rays=static_cast<Origin*>(view);
++  for(U j=0;j<n;j++)rays[j]=origin(code(j));
++  vkUnmapMemory(device,a.memory);
++  VK(vkMapMemory(device,b.memory,dst-65536,65536+4*n+4,0,&view));
++  auto *result=(U*)view+16384;
++  std::fill(result-1,result+n+1,0xdeadbeef);
++  std::vector<uint8_t> states(n);
+   constexpr U level=15,total=1u<<30;
+   require(maxLevel >= level, "unsupported depth");
+   VkMicromapUsageEXT usage{1, level, VK_OPACITY_MICROMAP_FORMAT_4_STATE_EXT};
+@@ -382,6 +421,7 @@
+   auto *startOfData = static_cast<uint8_t *>(mapped) + delta;
+   std::memcpy(startOfData, &tri, sizeof(tri));
+   mapBytes(startOfData + 256, total / 4);
++  for (U j=0;j<n;j++){U ix=code(j);states[j]=(startOfData[256+ix/4]>>(2*(ix%4)))&3u;}
+   vkUnmapMemory(device, input.memory);
+   info.triangleArray.deviceAddress = input.address + delta;
+   info.triangleArrayStride = sizeof(tri);
+@@ -428,8 +468,6 @@
+   for (U axis=0; axis<3; ++axis)
+     inst.transform.matrix[axis][axis] = 1;
+   inst.mask = 255;
+-  inst.flags = VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR |
+-               VK_GEOMETRY_INSTANCE_DISABLE_OPACITY_MICROMAPS_BIT_EXT;
+   inst.accelerationStructureReference =
+       GetAccelerationStructureDeviceAddressKHR(device, &address);
+   VkAccelerationStructureGeometryKHR ig{
+@@ -440,93 +478,65 @@
+   ig.geometry.instances.data.deviceAddress =
+       buffer(sizeof(inst), buildInput, true, &inst).address;
+   auto top = build(ig, 1);
+-  auto module=shader("15.spv");
+-  hsw::Report report;
+-  constexpr uint64_t G=1ull<<30;
+-  auto dispatch=reinterpret_cast<hsw::Run>(dlsym(handle82,"hasvkDispatch82"));
+-  require(dispatch,"private dispatcher");
+-  if (!full) {
+-    // A caller writes one contiguous logical span, with both endpoints
+-    // above 32-bit addressing after the first part. No window callbacks.
+-    hsw::Paged a,b;
+-    require(!a.open(32*G,2,8<<20) && !b.open(16*G,2,2<<20),"logical stores");
+-    constexpr U n=131072+37;
+-    constexpr uint64_t start=16*G-65536, finish=4*G-65536;
+-    std::vector<Origin> inputs(n);
+-    std::vector<U> outputs(n+2,0xdeadbeef);
+-    auto miss=[](U i){return ((i^(i>>11)^(i>>16))&1)!=0;};
+-    for (U i=0;i<n;i++) {
+-      inputs[i]=origin(i);
+-      if (miss(i)) inputs[i].x+=2;
+-    }
+-    require(a.buffer().put(start,inputs.data(),n*16) &&
+-            b.buffer().put(finish-4,outputs.data(),(n+2)*4) && !a.flush() && !b.flush(),"prefill");
+-    hsw::Dispatch job{vkGetInstanceProcAddr,instance,gpu,device,queue,cb,top,module,
+-                      a.buffer(),b.buffer(),start,finish,n,20*65536,1024};
+-    auto wrong=job;
+-    wrong.lanes=512;
+-    require(dispatch(&wrong,&report)!=VK_SUCCESS && !report.submissions && !report.completed,"wrong stride");
+-    wrong=job;
+-    wrong.output=wrong.input;
+-    require(dispatch(&wrong,&report)!=VK_SUCCESS && !report.submissions,"alias");
+-    wrong=job;
+-    wrong.src=32*G-16;
+-    require(dispatch(&wrong,&report)!=VK_SUCCESS && !report.submissions,"extent");
+-    std::cout<<"PASS negative stride alias extent"<<std::endl;
+-    VK(dispatch(&job,&report));
+-    require(report.completed==n && report.submissions==3 && report.peak==job.budget &&
+-            report.limit==total && !b.flush(),"schedule");
+-    std::fill(outputs.begin(),outputs.end(),42);
+-    require(b.buffer().get(finish-4,outputs.data(),(n+2)*4),"readback");
+-    require(outputs.front()==0xdeadbeef && outputs.back()==0xdeadbeef,"sentinels");
+-    for (U i=0;i<n;i++) require(outputs[i+1]==(miss(i)?0u:2u),"persistent mismatch");
+-    require(a.restored() && b.restored() && a.evicted() && b.evicted(),"reload");
+-    std::cout<<"PASS stored abi="<<sizeof(void*)*8<<" calls=1 submits="<<report.submissions
+-             <<" checked="<<report.completed<<" peak="<<report.peak
+-             <<" tail=37 guards=2 input_cross_GiB=16 output_cross_GiB=4"<<std::endl;
+-  } else {
+-    // A regenerable source and a validating sink avoid materializing
+-    // 20 GiB on a small disk. Neither provider knows the GPU budget.
+-    uint64_t produced=0,consumed=0;
+-    hsw::Logical src{&produced,16*G,
+-      [](void *ctx,uint64_t pos,void *data,size_t bytes) {
+-        auto &index=*static_cast<uint64_t*>(ctx);
+-        if (pos!=index*16 || bytes%16) return 1;
+-        auto *out=static_cast<Origin*>(data);
+-        for (size_t k=0;k<bytes/16;k++) out[k]=origin(U(index+k));
+-        index+=bytes/16;
+-        return 0;
+-      },nullptr};
+-    hsw::Logical dst{&consumed,4*G,nullptr,
+-      [](void *ctx,uint64_t pos,const void *data,size_t bytes) {
+-        auto &index=*static_cast<uint64_t*>(ctx);
+-        if (pos!=index*4 || bytes%4) return 1;
+-        auto *in=static_cast<const U*>(data);
+-        for (size_t k=0;k<bytes/4;k++) if (in[k]!=2) return 2;
+-        index+=bytes/4;
+-        return 0;
+-      }};
+-    hsw::Dispatch job{vkGetInstanceProcAddr,instance,gpu,device,queue,cb,top,module,
+-                      src,dst,0,0,total,160<<20,1024};
+-    VK(dispatch(&job,&report));
+-    require(report.limit==total && report.completed==total && report.submissions==128 &&
+-            report.peak==job.budget && consumed==total && produced==total,"stream");
+-    std::cout<<"PASS stream abi="<<sizeof(void*)*8<<" calls=1 submits="<<report.submissions
+-             <<" checked="<<report.completed<<" peak="<<report.peak
+-             <<" input="<<produced*16<<" output="<<consumed*4<<std::endl;
+-  }
++  auto module=shader("states.spv");
++  VkDescriptorSetLayoutBinding slots[3]{};
++  for(U k=0;k<3;k++) slots[k]={k,k?VK_DESCRIPTOR_TYPE_STORAGE_BUFFER:VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR,1,VK_SHADER_STAGE_COMPUTE_BIT,nullptr};
++  VkDescriptorSetLayoutCreateInfo ci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,nullptr,0,3,slots};
++  VkDescriptorSetLayout desc{};
++  VK(vkCreateDescriptorSetLayout(device,&ci,nullptr,&desc));
++  VkDescriptorPoolSize sizes2[]={{slots[0].descriptorType,1},{slots[1].descriptorType,2}};
++  VkDescriptorPoolCreateInfo pci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,nullptr,0,1,2,sizes2};
++  VkDescriptorPool heap{};
++  VK(vkCreateDescriptorPool(device,&pci,nullptr,&heap));
++  VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,nullptr,heap,1,&desc};
++  VkDescriptorSet set{};
++  VK(vkAllocateDescriptorSets(device,&ai,&set));
++  VkWriteDescriptorSetAccelerationStructureKHR acc{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR,nullptr,1,&top};
++  VkDescriptorBufferInfo in{a.buffer,src,n*16},out{b.buffer,dst,n*4};
++  VkWriteDescriptorSet update[3]{};
++  for(U k=0;k<3;k++)
++    update[k]={VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,k?nullptr:&acc,set,k,0,1,slots[k].descriptorType,nullptr,k?(k==1?&in:&out):nullptr};
++  vkUpdateDescriptorSets(device,3,update,0,nullptr);
++  VkPipelineLayout layout{};
++  VkPipelineLayoutCreateInfo li{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,nullptr,0,1,&desc};
++  VK(vkCreatePipelineLayout(device,&li,nullptr,&layout));
++  VkComputePipelineCreateInfo compute{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
++  compute.stage={VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,nullptr,0,VK_SHADER_STAGE_COMPUTE_BIT,module,"main"};
++  compute.layout=layout;
++  VkPipeline pipe{};
++  VK(vkCreateComputePipelines(device,VK_NULL_HANDLE,1,&compute,nullptr,&pipe));
+   vkDestroyShaderModule(device,module,nullptr);
++  begin();
++  vkCmdBindPipeline(cb,VK_PIPELINE_BIND_POINT_COMPUTE,pipe);
++  vkCmdBindDescriptorSets(cb,VK_PIPELINE_BIND_POINT_COMPUTE,layout,0,1,&set,0,nullptr);
++  vkCmdDispatch(cb,8,1,1);
++  VkMemoryBarrier sync{VK_STRUCTURE_TYPE_MEMORY_BARRIER,nullptr,VK_ACCESS_SHADER_WRITE_BIT,VK_ACCESS_HOST_READ_BIT};
++  vkCmdPipelineBarrier(cb,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_HOST_BIT,0,1,&sync,0,nullptr,0,nullptr);
++  VK(vkEndCommandBuffer(cb));
++  VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
++  VkFence done{};
++  VK(vkCreateFence(device,&fi,nullptr,&done));
++  VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
++  submit.commandBufferCount=1;submit.pCommandBuffers=&cb;
++  VK(vkQueueSubmit(queue,1,&submit,done));
++  VK(vkWaitForFences(device,1,&done,true,15000000000ull));
++  require(result[-1]==0xdeadbeef&&result[n]==0xdeadbeef,"guard");
++  U hist[4]{};
++  for(U k=0;k<n;k++){
++    U state=states[k],expected=state<2?state*2:1;
++    if(result[k]!=expected){std::cerr<<"mismatch index "<<k<<" state "<<state<<" actual "<<result[k]<<std::endl;throw std::runtime_error("decode");}
++    hist[state]++;
++  }
++  for(auto count:hist)require(count>200000,"state coverage");
++  std::cout<<"PASS standard abi="<<8*sizeof(void*)<<" checked="<<n<<" states="<<hist[0]<<","<<hist[1]<<","<<hist[2]<<","<<hist[3]<<" guards=2 tail=37"<<std::endl;
++  vkUnmapMemory(device,b.memory);
++  vkDestroyFence(device,done,nullptr);
++  vkDestroyPipeline(device,pipe,nullptr);
++  vkDestroyPipelineLayout(device,layout,nullptr);
++  vkDestroyDescriptorPool(device,heap,nullptr);
++  vkDestroyDescriptorSetLayout(device,desc,nullptr);
+ }
+-
+-int main(int argc,char **argv) try {
+-  require(argc==3 && (string(argv[1])=="sample" || string(argv[1])=="full"),"mode driver");
+-  Lab lab;
+-  handle82=dlopen(argv[2],RTLD_NOW|RTLD_NOLOAD);
+-  require(handle82,"expected mapped driver");
+-  lab.run(string(argv[1])=="full");
+-  dlclose(handle82);
+-  return 0;
+-} catch (const std::exception &e) {
+-  std::cerr<<e.what()<<std::endl;
+-  return 1;
+-}
++int main(int argc,char**argv) try {
++ require(argc==2&&(string(argv[1])=="mapping"||string(argv[1])=="states"),"mode");
++ Lab lab;lab.run(string(argv[1])=="states");return 0;
++}catch(const std::exception&e){std::cerr<<e.what()<<std::endl;return 1;}

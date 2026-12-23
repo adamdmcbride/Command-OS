@@ -1,0 +1,66 @@
+--- a/src/broadcom/vulkan/v3dv_cmd_buffer.c
++++ b/src/broadcom/vulkan/v3dv_cmd_buffer.c
+@@ -3704,7 +3704,7 @@
+ #define V3DV_MAX_INDIRECT_COUNT_PACKETS 65536
+
+ static bool
+-needs_zero_patch(struct v3dv_cmd_buffer *cmd_buffer)
++may_need_zero_patch(struct v3dv_cmd_buffer *cmd_buffer)
+ {
+    if (!cmd_buffer->state.zero_draw.gpu_first)
+       return false;
+@@ -3735,13 +3735,52 @@
+    return false;
+ }
+
++/* Match the records emitted by cmd_buffer_emit_gl_shader_state. Binding
++ * declarations alone do not imply a fetch. In particular, a null binding or
++ * a range shorter than one complete element needs only the null record.
++ */
+ static bool
++zero_attributes_need_gpu(struct v3dv_cmd_buffer *cmd_buffer)
++{
++   const struct v3dv_pipeline *pipeline = cmd_buffer->state.gfx.pipeline;
++   const struct v3dv_pipeline_vertex_attrib *va = pipeline->va;
++   const struct v3dv_pipeline_vertex_binding *vb = pipeline->vb;
++   struct v3dv_dynamic_vertex_input packed;
++
++   if (pipeline->dynamic_vi) {
++      /* Preflight runs before emit_pre_draw refreshes vi_packed. Use the
++       * current shader's driver locations without consuming dirty state.
++       */
++      v3d_X((&cmd_buffer->device->devinfo), pack_dynamic_vertex_input)(
++         pipeline, cmd_buffer->vk.dynamic_graphics_state.vi, &packed);
++      va = packed.va;
++      vb = packed.vb;
++   }
++
++   for (unsigned i = 0; i < MAX_VERTEX_ATTRIBS; ++i) {
++      if (va[i].vk_format == VK_FORMAT_UNDEFINED || va[i].missing)
++         continue;
++      const uint32_t b = va[i].binding;
++      if (v3dv_is_zero_attribute(va[i].missing, vb[b].instance_rate,
++                                vb[b].instance_divisor) &&
++          v3dv_zero_attribute(cmd_buffer, &va[i]).kind == V3DV_ZERO_NEEDS_GPU)
++         return true;
++   }
++   return false;
++}
++
++static bool
+ prepare_zero_draws(struct v3dv_cmd_buffer *cmd_buffer, uint32_t draws,
+                    struct v3dv_buffer *count, VkDeviceSize offset)
+ {
+    struct v3dv_cmd_buffer_state *state = &cmd_buffer->state;
+-   state->zero_patch = needs_zero_patch(cmd_buffer);
+-   if (!state->zero_patch)
++   const bool candidate = may_need_zero_patch(cmd_buffer);
++   state->zero_patch = candidate && zero_attributes_need_gpu(cmd_buffer);
++   /* Even without a mutable attribute, counted draws can patch branches
++    * and packet counts. Preserve the previous scope and address checks
++    * for those candidates until count patching is independently safe.
++    */
++   if (!state->zero_patch && !(candidate && count))
+       return true;
+
+    /* The packets live in the primary's indirect list. Clones and concurrent

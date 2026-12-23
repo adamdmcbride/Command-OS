@@ -1,0 +1,13 @@
+diff --git a/src/compiler/nir/nir_divergence_analysis.c b/src/compiler/nir/nir_divergence_analysis.c
+--- a/src/compiler/nir/nir_divergence_analysis.c
++++ b/src/compiler/nir/nir_divergence_analysis.c
+@@ -292,6 +292,9 @@ visit_intrinsic(nir_intrinsic_instr *instr, struct divergence_state *state)
+    case nir_intrinsic_load_fep_w_v3d:
+    case nir_intrinsic_load_shared_size_v3d:
+    case nir_intrinsic_load_atomic_locks_v3d:
++   /* The counter address is one V3D uniform for the whole dispatch.
++    * The predicate selecting which lane updates it remains divergent. */
++   case nir_intrinsic_load_pipeline_stats_addr_v3d:
+    case nir_intrinsic_load_tcs_num_patches_amd:
+    case nir_intrinsic_load_tcs_tess_levels_to_tes_amd:
+    case nir_intrinsic_load_tcs_primitive_mode_amd:

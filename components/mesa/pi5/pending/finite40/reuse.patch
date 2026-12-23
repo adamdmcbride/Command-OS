@@ -1,0 +1,46 @@
+--- a/src/gallium/drivers/v3d/patches/binary32.hpp
++++ b/src/gallium/drivers/v3d/patches/binary32.hpp
+@@ -78,7 +78,7 @@
+         return result | sign;
+     }
+ 
+-    W root(W x, bool magnitude_only=false) const {
++    W root(W x, bool reciprocal=false) const {
+         const W zero=c(0), one=c(1), inf=c(0x7f800000), nan=c(0x7fc00000);
+         const W e=exponent(x);
+         // Q13 input on [1,4). A secant seed and three fixed-point
+@@ -102,18 +102,24 @@
+         // Increment if gap > q. Decrement if gap <= -q.
+         q=q+((q-gap)>>c(31))-((gap+q-one)>>c(31));
+         W result=((((e+c(127))>>one)-one)<<c(23))+q;
+-        if (magnitude_only) return result;
++        if (reciprocal) {
++            // q is the rounded root significand. Reuse the Q14 estimate
++            // to compute round(2^47/q), preserving the second rounding.
++            // Both high powers of two vanish in unsigned word arithmetic.
++            const W err=zero-r*q;
++            const W step=floor_shift(floor_shift(err,11)*r,16);
++            W g=(r<<c(10))+step;
++            // The exhaustive normalized domain gives g equal to the
++            // nearest quotient or one below. No exact half is possible.
++            const W residual=zero-g*q;
++            g=g+(((q>>one)-residual)>>c(31));
++            const W packed=((c(252)-((e+c(127))>>one))<<c(23))+g;
++            const W normal=choose(x==inf,zero,choose(inf<x,nan,packed));
++            return choose(e==zero,inf|(x & c(0x80000000)),normal);
++        }
+         result=choose(x==inf, inf, choose(inf<x, nan, result));
+         return choose(e==zero, x & c(0x80000000), result);
+     }
+-    W rsqrt(W x) const {
+-        // A positive normal x has a root between 2^-63 and 2^64.
+-        // Its reciprocal is normal. Preserve the two original roundings
+-        // while handling input classes once, after the bounded arithmetic.
+-        const W zero=c(0), inf=c(0x7f800000), nan=c(0x7fc00000);
+-        const W q=div(c(0x3f800000),root(x,true),true,true);
+-        const W normal=choose(x==inf,zero,choose(inf<x,nan,q));
+-        return choose(exponent(x)==zero,inf|(x & c(0x80000000)),normal);
+-    }
++    W rsqrt(W x) const { return root(x,true); }
+ };
+ } // namespace binary32

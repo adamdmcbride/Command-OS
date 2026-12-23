@@ -1,0 +1,74 @@
+--- a/src/gallium/frontends/rusticl/core/memory.rs
++++ b/src/gallium/frontends/rusticl/core/memory.rs
+@@ -1920,6 +1920,22 @@
+             dst.image_desc.slice_pitch(),
+         ];
+ 
++        // Buffer/texture transfers take a packed byte range. Split a mixed
++        // copy only when the backing image has gaps between the copied rows.
++        let spans = |row_pitch: usize| {
++            let mut extent = *region;
++            if row_pitch != region[0] * bpp {
++                extent[1] = 1;
++            }
++            (0..region[1]).step_by(extent[1].max(1)).map(move |row| {
++                let mut from = src_origin;
++                let mut to = dst_origin;
++                from[1] += row;
++                to[1] += row;
++                (from, to, extent)
++            })
++        };
++
+         // We lower this operation depending on the parent object. Only if both the src and dst are
+         // images we use the resource_copy_texture path.
+         match (src_parent, dst_parent) {
+@@ -1942,22 +1958,32 @@
+                     dst_pitch[2],
+                 )
+             }
+-            (Some(Mem::Buffer(src)), _) => src.copy_to_image(
+-                ctx,
+-                dst,
+-                CLVec::calc_offset(src_origin, src_pitch),
+-                dst_origin,
+-                region,
+-                dst_level,
+-            ),
+-            (_, Some(Mem::Buffer(dst))) => self.copy_to_buffer(
+-                ctx,
+-                dst,
+-                src_origin,
+-                CLVec::calc_offset(dst_origin, dst_pitch),
+-                region,
+-                src_level,
+-            ),
++            (Some(Mem::Buffer(src)), _) => {
++                for (from, to, extent) in spans(src_pitch[1]) {
++                    src.copy_to_image(
++                        ctx,
++                        dst,
++                        CLVec::calc_offset(from, src_pitch),
++                        to,
++                        &extent,
++                        dst_level,
++                    )?;
++                }
++                Ok(())
++            }
++            (_, Some(Mem::Buffer(dst))) => {
++                for (from, to, extent) in spans(dst_pitch[1]) {
++                    self.copy_to_buffer(
++                        ctx,
++                        dst,
++                        from,
++                        CLVec::calc_offset(to, dst_pitch),
++                        &extent,
++                        src_level,
++                    )?;
++                }
++                Ok(())
++            }
+             _ => {
+                 let src_res = self.get_res_for_access(ctx, RWFlags::RD)?;
+                 let dst_res = dst.get_res_for_access(ctx, RWFlags::WR)?;

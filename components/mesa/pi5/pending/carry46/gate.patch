@@ -1,0 +1,11 @@
+--- a/src/broadcom/vulkan/v3dv_cmd_buffer.c
++++ b/src/broadcom/vulkan/v3dv_cmd_buffer.c
+@@ -2011,7 +2011,7 @@
+                 !(pending_barrier.dst_mask & V3DV_BARRIER_GRAPHICS_BIT) &&
+                 (pending_barrier.bcl_buffer_access ||
+                  pending_barrier.bcl_image_access)) {
+-               job->needs_bcl_sync = true;
++               job->needs_bcl_sync = job->serialize != 0;
+                pending_barrier.bcl_buffer_access = 0;
+                pending_barrier.bcl_image_access = 0;
+             }

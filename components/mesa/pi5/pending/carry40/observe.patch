@@ -1,0 +1,40 @@
+--- a/src/gallium/drivers/v3d/v3d_program.c
++++ b/src/gallium/drivers/v3d/v3d_program.c
+@@ -1186,9 +1186,37 @@
+                         v3d->dirty |= V3D_DIRTY_VIEWPORT | V3D_DIRTY_SCISSOR |
+                                       V3D_DIRTY_CONSTBUF;
+         }
++        const bool had_fragment = v3d->prog.fs != NULL;
+         v3d_update_compiled_fs(v3d, prim_mode);
+         v3d_update_compiled_gs(v3d, prim_mode);
+         v3d_update_compiled_vs(v3d, prim_mode);
++        /* Offline observer only. Compare the actual cached producer key with
++         * the current fragment inputs. Never dereference a retired shader. */
++        if (!v3d->prog.bind_gs && v3d->prog.fs && v3d->prog.vs) {
++                const struct v3d_fs_prog_data *f = v3d->prog.fs->prog_data.fs;
++                unsigned found = 0;
++                hash_table_foreach(v3d->prog.cache[MESA_SHADER_VERTEX], entry) {
++                        if (entry->data != v3d->prog.vs)
++                                continue;
++                        const struct v3d_cache_key *ck = entry->key;
++                        const struct v3d_vs_key *v = (const struct v3d_vs_key *)ck->key;
++                        bool match = v->num_used_outputs == f->num_inputs &&
++                                !memcmp(v->used_outputs, f->input_slots,
++                                        f->num_inputs * sizeof(*v->used_outputs));
++                        fprintf(stderr, "ROUTING old=%u dirty=%u fs=%u vs=%u fc=%u vc=%u fl=%u vl=%u match=%u\n",
++                                (unsigned)had_fragment,
++                                (unsigned)!!(v3d->dirty & V3D_DIRTY_FS_INPUTS),
++                                (unsigned)f->num_inputs, (unsigned)v->num_used_outputs,
++                                f->num_inputs ? (unsigned)v3d_slot_get_component(f->input_slots[0]) : 99u,
++                                v->num_used_outputs ? (unsigned)v3d_slot_get_component(v->used_outputs[0]) : 99u,
++                                f->num_inputs ? (unsigned)v3d_slot_get_slot(f->input_slots[0]) : 99u,
++                                v->num_used_outputs ? (unsigned)v3d_slot_get_slot(v->used_outputs[0]) : 99u,
++                                (unsigned)match);
++                        ++found;
++                }
++                if (found != 1)
++                        fprintf(stderr, "ROUTING_MISSING count=%u\n", found);
++        }
+ }
+ 
+ void

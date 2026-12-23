@@ -1,0 +1,33 @@
+--- a/src/gallium/drivers/v3d/patches/binary32.hpp
++++ b/src/gallium/drivers/v3d/patches/binary32.hpp
+@@ -201,10 +201,17 @@
+         const bool finite=domain!=RootDomain::general;
+         const W e=finite ? x>>c(23) : exponent(x);
+         const W biased=vertex ? e+c(125) : e+one;
+-        // All exponent and implicit significand bits vanish from the
+-        // low word after shifting left by 23 or 24 places.
+-        const W low=x << (c(23)+(biased&one));
+-        const W t=((x&c(0xffffff))^c(0x800000))+c(127u<<23);
++        // All but the low bits of x vanish when aligning the residual.
++        // Keep the vertex layout. Other stages already need x rebased
++        // by 127 exponent units. The low 24 bits include the inverted
++        // parity, so share them with the seed and the shift count.
++        const W offset=c(127u<<23);
++        const W rebased=x+offset;
++        const W mant=vertex ? ((x&c(0xffffff))^c(0x800000))
++                            : rebased&c(0xffffff);
++        const W odd=vertex ? biased&one : mant>>c(23);
++        const W low=x << (c(23)+odd);
++        const W t=mant+offset;
+         const W s=estimate(t,true);
+         const W r=upper_clamp(s-c(125u<<23),c(0xffffff));
+         const W h=upper_clamp(times(t,s)-c(126u<<23),c(0xffffff));
+@@ -214,7 +221,7 @@
+         q=q+((q-gap)>>c(31));
+         // Shift before masking. The 22 low mantissa bits cannot carry
+         // past the 23-bit field after adding a half exponent.
+-        const W field=((x+c(127u<<23))>>one)&c(0x7f800000);
++        const W field=(rebased>>one)&c(0x7f800000);
+         const W power=vertex ? (biased>>one)<<c(23)
+                              : field-c(1u<<23);
+         W result=power+q;

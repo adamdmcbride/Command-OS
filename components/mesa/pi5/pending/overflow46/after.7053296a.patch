@@ -1,0 +1,237 @@
+--- a/src/gallium/drivers/v3d/patches/dispatch.cpp
++++ b/src/gallium/drivers/v3d/patches/dispatch.cpp
+@@ -419,29 +419,32 @@
+             const auto previous=st.guarded_control;
+             if(stage==1 && g.restart) st.guarded_control=&info;
++            const auto accepted=st.accepted_grids;
+             ctx->launch_grid(ctx,&info);
+             st.guarded_control=previous;
++            if(saved.target_count && st.accepted_grids!=accepted+1)return false;
+             if(ctx->memory_barrier) ctx->memory_barrier(ctx,PIPE_BARRIER_SHADER_BUFFER|PIPE_BARRIER_TEXTURE|
+                 PIPE_BARRIER_INDEX_BUFFER|PIPE_BARRIER_INDIRECT_BUFFER);
+             else ctx->flush(ctx,nullptr,0);
+             st.dispatched++;
++            return true;
+         };
+         auto &v=private_data;
+         Constants::bind(ctx,saved,MESA_SHADER_VERTEX,MESA_SHADER_COMPUTE,used.mask[MESA_SHADER_VERTEX]);
+         restore.compute.bind(MESA_SHADER_COMPUTE,saved.tex[MESA_SHADER_VERTEX]);
+-        dispatch(0,g.in,input,input_count,2);
++        if(!dispatch(0,g.in,input,input_count,2))return false;
+         Constants::bind(ctx,saved,MESA_SHADER_TESS_CTRL,MESA_SHADER_COMPUTE,used.mask[MESA_SHADER_TESS_CTRL]);
+         restore.compute.bind(MESA_SHADER_COMPUTE,saved.tex[MESA_SHADER_TESS_CTRL]);
+         if(g.restart){
+             pipe_shader_buffer control[]={v[0],v[1],input[input_count-1]};
+-            dispatch(1,g.out,control,3,2);
+-        }else dispatch(1,g.out,v.data(),2,2);
++            if(!dispatch(1,g.out,control,3,2))return false;
++        }else if(!dispatch(1,g.out,v.data(),2,2))return false;
+         pipe_shader_buffer mesh[]={v[2],v[1],v[3],v[4],{}};
+         if(saved.generated)mesh[4]={saved.generated->buffer,0,8};
+         restore.compute.bind(MESA_SHADER_COMPUTE,{});
+-        dispatch(2,64,mesh,saved.generated?5:4,saved.generated?29:13);
++        if(!dispatch(2,64,mesh,saved.generated?5:4,saved.generated?29:13))return false;
+         if(carry){
+             pipe_shader_buffer list[]={v[4],v[1],v[2],{carry,0,4}};
+             list[0].buffer_size=20*rows*g.instances;
+-            dispatch(3,1,list,4,12);
++            if(!dispatch(3,1,list,4,12))return false;
+         }
+         Constants::bind(ctx,saved,MESA_SHADER_TESS_EVAL,MESA_SHADER_VERTEX,used.mask[MESA_SHADER_TESS_EVAL]);
+@@ -635,5 +638,7 @@
+             if(page)scratch.before_reuse(ctx,b);
+             restore.compute.bind(MESA_SHADER_COMPUTE,{});
++            const auto accepted=state.accepted_grids;
+             window.launch(state,split?idx:nullptr,page!=0);
++            if(b.target_count && state.accepted_grids!=accepted+1)return PATCH_NO_REPLY;
+             if(!batches[0].launch(state,b,used,restore))return PATCH_NO_REPLY;
+         }
+@@ -646,5 +651,7 @@
+         for(;;){
+             restore.compute.bind(MESA_SHADER_COMPUTE,{});
++            const auto accepted=state.accepted_grids;
+             restart.launch(idx,state,cmd,split);
++            if(b.target_count && state.accepted_grids!=accepted+1)return PATCH_NO_REPLY;
+             if(initial&&!batches[0].launch(state,b,used,restore))return PATCH_NO_REPLY;
+             const auto result=restart.reply();
+@@ -661,5 +668,7 @@
+     if(split){
+         restore.compute.bind(MESA_SHADER_COMPUTE,{});
++        const auto accepted=state.accepted_grids;
+         restart.launch(idx,state,nullptr,true);
++        if(b.target_count && state.accepted_grids!=accepted+1)return PATCH_NO_REPLY;
+     }
+     for(unsigned i=0;i<count;++i){
+--- a/src/gallium/drivers/v3d/patches/dispatch.h
++++ b/src/gallium/drivers/v3d/patches/dispatch.h
+@@ -19,4 +19,5 @@
+ };
+ struct patch_bindings {
++    const struct patch_state *owner;
+     struct patch_counter *generated;
+     void (*submit_readers)(struct pipe_context *,struct pipe_resource *);
+@@ -52,4 +53,9 @@
+                                          struct pipe_stream_output_info *);
+ struct patch_state {
++    /* Owned by the pipe context. A successful CSD ioctl acknowledges
++     * submission only, not execution or completion. */
++    uint64_t accepted_grids;
++    uint64_t *capture_errors;
++    const unsigned *capture_targets;
+     /* Only meaningful during the synchronous guarded control launch. */
+     const struct pipe_grid_info *guarded_control;
+--- a/src/gallium/drivers/v3d/patches/route.hpp
++++ b/src/gallium/drivers/v3d/patches/route.hpp
+@@ -16,4 +16,19 @@
+ template<patch_state *(*lookup)(pipe_context *,patch_bindings *)>
+ struct Route {
++    // A failed packed draw can return before a TF job even exists.
++    // Never inspect a previous draw's status on the void forwarding path.
++    struct Capture {
++        patch_state &state;
++        uint64_t *errors;
++        uint64_t before;
++        explicit Capture(patch_state &s): state(s),
++            errors(s.capture_targets && *s.capture_targets ? s.capture_errors : nullptr),
++            before(errors ? *errors : 0) {}
++        ~Capture() {
++            if (errors && *errors == before && state.last != PATCH_OK &&
++                state.last != PATCH_EMPTY)
++                ++*errors;
++        }
++    };
+     template<mesa_shader_stage stage>
+     static void *create(pipe_context *,const pipe_shader_state *state) {
+@@ -45,4 +60,5 @@
+         if (info->mode!=MESA_PRIM_PATCHES) {
+             if(!state.in_capture && state.capture && state.capture(c,nullptr)){
++                Capture scope(state);
+                 state.last=feedback::draw(c,state,info,id,args,range,n);
+                 return;
+@@ -51,4 +67,5 @@
+             return;
+         }
++        Capture scope(state);
+         state.calls++;
+         if (!n || (!args && !info->instance_count)) {state.last=PATCH_EMPTY;return;}
+--- a/src/gallium/drivers/v3d/patches/scatter.hpp
++++ b/src/gallium/drivers/v3d/patches/scatter.hpp
+@@ -63,4 +63,5 @@
+     unsigned packed[PIPE_MAX_SO_BUFFERS]{}, stride[PIPE_MAX_SO_BUFFERS]{};
+     unsigned limit{},available{};
++    uint64_t initial_errors{};
+     Scatter()=default;
+     Scatter(const Scatter&)=delete;
+@@ -125,4 +126,6 @@
+         unsigned rows=available;
+         const unsigned before=b.capture_count(ctx);
++        if(b.owner && b.owner->capture_errors)
++            initial_errors=*b.owner->capture_errors;
+         for(unsigned i=0;i<b.target_count;++i){
+             const auto &t=b.targets[i];
+@@ -146,4 +149,6 @@
+     }
+     bool store(const patch_bindings &b,uint64_t rows){
++        if(b.owner && b.owner->capture_errors &&
++           *b.owner->capture_errors!=initial_errors)return false;
+         if(!rows)return true;
+         for(unsigned i=0;i<b.target_count;++i)
+@@ -158,4 +163,5 @@
+             const unsigned chunk=std::min<uint64_t>(16u*index_stride,
+                 ctx->screen->caps.max_shader_buffer_size/(4*stride[i]));
++            if(!chunk)return false;
+             ctx->bind_compute_state(ctx,code[i]);
+             for(unsigned first=0;first<rows;){
+@@ -170,7 +176,14 @@
+                 grid.block[0]=lanes;grid.block[1]=grid.block[2]=1;
+                 grid.grid[0]=(count+lanes-1)/lanes;grid.grid[1]=grid.grid[2]=1;
++                const auto accepted=b.owner?b.owner->accepted_grids:0;
+                 ctx->launch_grid(ctx,&grid);
++                if(b.owner && b.owner->accepted_grids!=accepted+1)return false;
+                 first+=count;
+             }
++        }
++        // Publish the replay length only after every destination was
++        // submitted. No promise to undo previously submitted writes.
++        for(unsigned i=0;i<b.target_count;++i){
++            auto &cursor=*b.targets[i].offset;
+             cursor+=unsigned(rows);
+             *b.targets[i].recorded=cursor;
+--- a/src/gallium/drivers/v3d/v3d_blit.c
++++ b/src/gallium/drivers/v3d/v3d_blit.c
+@@ -57,5 +57,7 @@
+         }
+         util_blitter_save_so_targets(v3d->blitter, v3d->streamout.num_targets,
+-                                     v3d->streamout.targets, MESA_PRIM_UNKNOWN);
++                                     v3d->streamout.targets,
++                                     v3d->streamout.num_targets ?
++                                     v3d->patches.capture_mode : MESA_PRIM_UNKNOWN);
+         util_blitter_save_rasterizer(v3d->blitter, v3d->rasterizer);
+         if (op & V3D_SAVE_FRAGMENT_STATE) {
+--- a/src/gallium/drivers/v3d/v3d_context.c
++++ b/src/gallium/drivers/v3d/v3d_context.c
+@@ -493,4 +493,6 @@
+                         goto fail;
+                 v3d->patches.capture = v3d_linked_capture;
++                v3d->patches.capture_errors = &v3d->feedback_totals.errors;
++                v3d->patches.capture_targets = &v3d->streamout.num_targets;
+         }
+         return &v3d->base;
+@@ -527,4 +529,5 @@
+                 return NULL;
+         if (b) {
++                b->owner = &v->patches;
+                 b->cs = v->prog.bind_compute;
+                 b->bound_gs = v->prog.bind_gs;
+@@ -552,4 +555,5 @@
+         struct v3d_context *v = v3d_context(ctx);
+         if (b) {
++                b->owner = &v->patches;
+                 b->submit_readers = v3d_patch_submit_readers;
+                 b->vs = v->prog.bind_vs;
+--- a/src/gallium/drivers/v3d/v3d_job.c
++++ b/src/gallium/drivers/v3d/v3d_job.c
+@@ -623,4 +623,7 @@
+         MESA_TRACE_FUNC();
+ 
++        /* A skipped submission has no TF report. It must not be
++         * indistinguishable from successful capture without overflow. */
++        bool feedback_pending = job->tf_draw_calls_queued != 0;
+         if (!job->needs_flush)
+                 goto done;
+@@ -628,6 +631,12 @@
+         /* The draw selected the counter source, independently of state
+          * at submit time. */
+-        if (job->needs_primitives_generated)
++        if (job->needs_primitives_generated || job->tf_enabled) {
+                 v3d_ensure_prim_counts_allocated(v3d);
++                if (!v3d->prim_counts) {
++                        ++v3d->cl_failures;
++                        mesa_loge("Could not allocate V3D primitive counters");
++                        goto done;
++                }
++        }
+ 
+         enable_double_buffer_mode(job);
+@@ -736,4 +745,6 @@
+                                                          written, overflow))
+                                         mesa_loge("V3D failed to retire transform feedback");
++                                /* commit also consumes a failed read exactly once. */
++                                feedback_pending = false;
+                         }
+                 }
+@@ -741,4 +752,6 @@
+ 
+ done:
++        if (feedback_pending)
++                v3d_feedback_event(&v3d->feedback_totals, true, 1, false, 0);
+         if (v3d->job == job)
+                 v3d->submitted_any_jobs_for_current_fbo = true;
+--- a/src/gallium/drivers/v3d/v3dx_draw.c
++++ b/src/gallium/drivers/v3d/v3dx_draw.c
+@@ -1890,4 +1890,5 @@
+                         goto release_uniforms;
+                 } else {
++                        ++v3d->patches.accepted_grids;
+                         v3d_sync_submitted(&v3d->compute_writes, &v3d->in_fence_fd,
+                                            false);

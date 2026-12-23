@@ -1,0 +1,15 @@
+diff --git a/src/gallium/drivers/v3d/v3d_context.c b/src/gallium/drivers/v3d/v3d_context.c
+index 0177fe3..331eec9 100644
+--- a/src/gallium/drivers/v3d/v3d_context.c
++++ b/src/gallium/drivers/v3d/v3d_context.c
+@@ -104,7 +104,9 @@ v3d_memory_barrier(struct pipe_context *pctx, unsigned int flags)
+          * else we flush the job automatically when we needed.
+          */
+         const unsigned int flush_flags = PIPE_BARRIER_SHADER_BUFFER |
+-                                         PIPE_BARRIER_IMAGE;
++                                         PIPE_BARRIER_IMAGE |
++                                         (pctx->screen->caps.query_buffer_object ?
++                                          PIPE_BARRIER_QUERY_BUFFER : 0);
+ 
+ 	if (!(flags & flush_flags))
+ 		return;

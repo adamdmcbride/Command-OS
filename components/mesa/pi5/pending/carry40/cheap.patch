@@ -1,0 +1,31 @@
+--- a/src/gallium/drivers/v3d/patches/binary32_nir.hpp
++++ b/src/gallium/drivers/v3d/patches/binary32_nir.hpp
+@@ -333,7 +333,7 @@
+     auto *q=nir_frcp(b,nir_u2f32(b,n));
+     auto *prod=nir_umul24(b,n,q);
+     auto *rem=nir_ishl_imm(b,prod,20);
+-    auto *small=nir_fmul(b,q,nir_imm_float(b,0x1p-20f));
++    auto *small=nir_iadd_imm(b,q,-(20<<23));
+     auto *corr=nir_fround_even(b,nir_fmul(b,nir_i2f32(b,rem),small));
+     return nir_isub(b,q,nir_f2i32(b,corr));
+ }
+@@ -530,8 +530,8 @@
+     for (unsigned i=0;i<n;++i) {
+         unsigned s=shifts[i],d=5u<<s;
+         auto *x=nir_channel(b,a->src[0].src.ssa,a->src[0].swizzle[i]);
+-        auto *sign=nir_ishr_imm(b,x,31);
+-        auto *mag=nir_isub(b,nir_ixor(b,x,sign),sign);
++        auto *negative=nir_ilt_imm(b,x,0);
++        auto *mag=nir_iabs(b,x);
+         auto *hi=nir_ushr_imm(b,mag,s+12);
+         auto *lo=nir_iand_imm(b,nir_ushr_imm(b,mag,s),4095);
+         auto *t=nir_iadd(b,hi,lo);
+@@ -539,7 +539,7 @@
+         auto *q=nir_iadd(b,small,nir_umul24(b,hi,nir_imm_int(b,819)));
+         if (a->op!=nir_op_idiv)
+             q=nir_isub(b,mag,nir_umul24(b,q,nir_imm_int(b,d)));
+-        v[i]=nir_isub(b,nir_ixor(b,q,sign),sign);
++        v[i]=nir_bcsel(b,negative,nir_ineg(b,q),q);
+         if (a->op==nir_op_imod)
+             v[i]=nir_iadd(b,v[i],nir_iand_imm(b,nir_ishr_imm(b,v[i],31),d));
+     }

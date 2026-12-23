@@ -1,0 +1,47 @@
+--- a/src/gallium/drivers/v3d/v3d_program.c
++++ b/src/gallium/drivers/v3d/v3d_program.c
+@@ -1194,9 +1194,44 @@
+                         v3d->dirty |= V3D_DIRTY_VIEWPORT | V3D_DIRTY_SCISSOR |
+                                       V3D_DIRTY_CONSTBUF;
+         }
++        fprintf(stderr, "TRANSITION bind=%u gs=%u bin=%u uncompiled=%u\n",
++                (unsigned)!!v3d->prog.bind_gs, (unsigned)!!v3d->prog.gs,
++                (unsigned)!!v3d->prog.gs_bin,
++                (unsigned)!!(v3d->dirty & V3D_DIRTY_UNCOMPILED_GS));
+         v3d_update_compiled_fs(v3d, prim_mode);
+         v3d_update_compiled_gs(v3d, prim_mode);
+         v3d_update_compiled_vs(v3d, prim_mode);
++        const bool geom = v3d->prog.bind_gs != NULL;
++        for (unsigned bin = 0; bin < 2; ++bin) {
++                const struct v3d_compiled_shader *bound = bin ? v3d->prog.cs : v3d->prog.vs;
++                const struct v3d_compiled_shader *next = bin ? v3d->prog.gs_bin : v3d->prog.gs;
++                const struct v3d_fs_prog_data *fs = v3d->prog.fs->prog_data.fs;
++                if (!bound || (geom && !next)) {
++                        fprintf(stderr, "GEOM_MISSING bin=%u missing=1\n", bin);
++                        continue;
++                }
++                unsigned found = 0;
++                hash_table_foreach(v3d->prog.cache[MESA_SHADER_VERTEX], entry) {
++                        if (entry->data != bound)
++                                continue;
++                        const struct v3d_cache_key *ck = entry->key;
++                        const struct v3d_vs_key *key = (const struct v3d_vs_key *)ck->key;
++                        unsigned n = geom ? next->prog_data.gs->num_inputs :
++                                (bin ? 0 : fs->num_inputs);
++                        const void *inputs = geom ? next->prog_data.gs->input_slots :
++                                fs->input_slots;
++                        bool match = (key->base.is_last_geometry_stage == !geom) &&
++                                key->is_coord == bin && key->num_used_outputs == n &&
++                                !memcmp(key->used_outputs, inputs, n * sizeof(key->used_outputs[0]));
++                        fprintf(stderr, "GEOM bind=%u bin=%u dirty=%u last=%u want=%u outputs=%u match=%u\n",
++                                (unsigned)geom, bin, (unsigned)!!(v3d->dirty & V3D_DIRTY_FS_INPUTS),
++                                (unsigned)key->base.is_last_geometry_stage, n,
++                                (unsigned)key->num_used_outputs, (unsigned)match);
++                        ++found;
++                }
++                if (found != 1)
++                        fprintf(stderr, "GEOM_MISSING bin=%u found=%u\n", bin, found);
++        }
+ }
+ 
+ void

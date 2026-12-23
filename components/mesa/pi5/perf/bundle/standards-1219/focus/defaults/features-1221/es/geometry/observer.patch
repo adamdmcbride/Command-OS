@@ -1,0 +1,14 @@
+--- a/src/gallium/drivers/v3d/v3dx_draw.c
++++ b/src/gallium/drivers/v3d/v3dx_draw.c
+@@ -2276,6 +2276,11 @@
+                 }
+         }
+ 
++        if (record_bytes)
++                fprintf(stderr, "GS_RECORD first=%u count=%u instances=%u stride=%u bytes=%u\n",
++                        draws[0].start, vertex_count, info->instance_count,
++                        v3d->prog.bind_gs->command_geometry_stride, record_bytes);
++
+         /* A flush is required in between a TF draw and any following TF specs
+          * packet, or the GPU may hang.  Just flush each time for now.
+          */

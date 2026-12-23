@@ -1,0 +1,122 @@
+--- a/src/gallium/drivers/v3d/patches/dispatch.cpp	2026-12-17 15:40:58
++++ b/src/gallium/drivers/v3d/patches/dispatch.cpp	2026-12-17 15:41:35
+@@ -492,10 +492,12 @@
+     if (b.unsupported || !b.source || !b.vs || !b.ve ||
+         b.elements>PATCH_ATTRIBUTES || b.vb_count>PIPE_MAX_ATTRIBS)
+         return PATCH_BAD_BINDING;
++    feedback::Scatter scatter;
+     ids::Numbering ids;
+     if(b.geometry){
+         if(!state.evaluation)return PATCH_BAD_STAGE;
+-        auto result=ids.prepare(ctx,b,*state.evaluation);
++        if(!scatter.select(b,*b.geometry))return PATCH_BAD_BINDING;
++        auto result=ids.prepare(ctx,b,*state.evaluation,scatter.bound_count!=0);
+         if(result!=PATCH_OK)return result;
+         // GL_PRIMITIVES_GENERATED counts the last active stage. Gallium
+         // counts GS output, so do not add the tessellator's input there.
+@@ -597,7 +599,6 @@
+                                  (draws+per_batch/patches-1)/(per_batch/patches);
+     if(count>1&&!b.submit_readers&&!ctx->flush)return PATCH_BAD_BINDING;
+     Scratch scratch;
+-    feedback::Scatter scatter;
+     if(!b.geometry&&(!state.evaluation||!scatter.select(b,*state.evaluation)))
+         return PATCH_BAD_BINDING;
+     std::unique_ptr<Batch[]> batches(new(std::nothrow) Batch[count]);
+--- a/src/gallium/drivers/v3d/patches/feedback.hpp	2026-12-17 15:40:58
++++ b/src/gallium/drivers/v3d/patches/feedback.hpp	2026-12-17 15:41:35
+@@ -46,7 +46,8 @@
+         total+=n;
+     }
+     if(total>64||mask!=xfb->buffers_written)return false;
+-    if((mask&(mask+1))&&!generated&&s.info.stage!=MESA_SHADER_TESS_EVAL)return false;
++    if((mask&(mask+1))&&!generated&&s.info.stage!=MESA_SHADER_TESS_EVAL&&
++       s.info.stage!=MESA_SHADER_GEOMETRY)return false;
+     out.num_outputs=xfb->output_count;
+     std::sort(out.output,out.output+out.num_outputs,[](const auto &a,const auto &b){
+         return a.output_buffer==b.output_buffer?a.dst_offset<b.dst_offset:a.output_buffer<b.output_buffer;
+--- a/src/gallium/drivers/v3d/patches/geometry_stage.hpp	2026-12-17 15:40:58
++++ b/src/gallium/drivers/v3d/patches/geometry_stage.hpp	2026-12-17 15:41:35
+@@ -49,13 +49,26 @@
+ struct Capture {
+     pipe_stream_output_info linked{},dense{};
+     bool scatter=false;
+-    bool plan(const patch_bindings &b){
++    bool remapped=false;
++    bool plan(const patch_bindings &b,bool selected=false){
+         *this={};
+         if(!b.target_count)return true;
+         if(!b.geometry||!b.geometry_output||!b.geometry_output->num_outputs||
+            !b.capture_count||!feedback::linked(*b.geometry,*b.geometry_output)||
+-           !feedback::targets(b,*b.geometry_output)||
+            !feedback::describe(*b.geometry,linked,false))return false;
++        if(selected){
++            // The GS state was packed by v3d_shader_state_create. Retain
++            // its public descriptor for any numbered clone. Only scatter
++            // indexes these tightly ordered target arrays.
++            feedback::Packing packing;
++            if(packing.build(linked)==CAPTURE_BAD||packing.count!=b.target_count||
++               !feedback::targets(b,packing.layout))return false;
++            linked=packing.layout;
++            dense=packing.dense;
++            remapped=scatter=true;
++            return true;
++        }
++        if(!feedback::targets(b,*b.geometry_output))return false;
+         dense=linked;
+         scatter=feedback::compact(dense);
+         return true;
+--- a/src/gallium/drivers/v3d/patches/primitive_ids.hpp	2026-12-17 15:40:58
++++ b/src/gallium/drivers/v3d/patches/primitive_ids.hpp	2026-12-17 15:41:35
+@@ -138,11 +138,12 @@
+         if(gs)ctx->delete_gs_state(ctx,gs);
+         pipe_resource_reference(&carry,nullptr);
+     }
+-    patch_result prepare(pipe_context *c,const patch_bindings &b,const nir_shader &tes){
++    patch_result prepare(pipe_context *c,const patch_bindings &b,const nir_shader &tes,bool selected=false){
+         if(!b.geometry||!c||!c->screen)return PATCH_BAD_BINDING;
+-        if(!output.plan(b))return PATCH_BAD_BINDING;
++        if(!output.plan(b,selected))return PATCH_BAD_BINDING;
+         const bool numbered=uses(b.geometry)||uses(b.original_gs);
+-        if(!numbered&&!output.scatter)return geometry::compatible(tes,*b.geometry)?PATCH_OK:PATCH_BAD_STAGE;
++        const bool repack=output.scatter&&!output.remapped;
++        if(!numbered&&!repack)return geometry::compatible(tes,*b.geometry)?PATCH_OK:PATCH_BAD_STAGE;
+         if(!b.bound_gs||!b.original_gs||!b.geometry_output||
+            !c->bind_gs_state||!c->create_gs_state||!c->delete_gs_state||
+            !c->buffer_map||!c->buffer_unmap)return PATCH_BAD_BINDING;
+@@ -155,7 +156,7 @@
+         Program program=numbered?variant(*b.original_gs,slot):
+             Program(nir_shader_clone(nullptr,b.original_gs));
+         if(!program||!geometry::compatible(tes,*program,slot))return PATCH_BAD_STAGE;
+-        if(output.scatter&&(!program->xfb_info||
++        if(repack&&(!program->xfb_info||
+            program->xfb_info==b.original_gs->xfb_info||!output.repack(*program)))return PATCH_BAD_STAGE;
+         if(numbered){
+             if(util_bitcount64(tes.info.outputs_written)+1u>dev->shader_caps[MESA_SHADER_VERTEX].max_outputs||
+@@ -170,7 +171,7 @@
+             pipe_buffer_unmap(c,transfer);
+         }
+         pipe_shader_state desc{};
+-        desc.stream_output=output.scatter?output.dense:*b.geometry_output;
++        desc.stream_output=repack?output.dense:*b.geometry_output;
+         desc.type=PIPE_SHADER_IR_NIR;
+         desc.ir.nir=program.release();
+         gs=c->create_gs_state(c,&desc);
+--- a/src/gallium/drivers/v3d/v3d_context.c	2026-12-17 15:41:03
++++ b/src/gallium/drivers/v3d/v3d_context.c	2026-12-17 15:41:35
+@@ -612,12 +612,11 @@
+                         b->capture_count = v3d_patch_capture_count;
+                         for (unsigned i = 0; i < b->target_count; ++i) {
+                                 struct pipe_stream_output_target *pt = v->streamout.targets[i];
+-                                /* A TES may skip a binding with gl_NextBuffer.
+-                                 * The TES selector validates every written slot.
+-                                 * Keep the separate GS path strict. */
+-                                if (!pt && !gs)
++                                /* The last stage's selector checks every written
++                                 * slot. gl_NextBuffer may leave others unbound. */
++                                if (!pt)
+                                         continue;
+-                                if (!pt || !pt->buffer || pt->buffer_offset > pt->buffer->width0 ||
++                                if (!pt->buffer || pt->buffer_offset > pt->buffer->width0 ||
+                                     pt->buffer_size > pt->buffer->width0 - pt->buffer_offset) {
+                                         b->unsupported = true;
+                                         return &v->patches;

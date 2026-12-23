@@ -1,0 +1,21 @@
+--- a/src/gallium/drivers/v3d/v3d_uniforms.c
++++ b/src/gallium/drivers/v3d/v3d_uniforms.c
+@@ -487,6 +487,18 @@
+ #endif
+         }
+ 
++        /* Isolated command capture build only. */
++        if (stage == MESA_SHADER_VERTEX) {
++                extern void capture_vertex_words(unsigned, unsigned, unsigned, unsigned, unsigned, unsigned);
++                uint32_t *end = (uint32_t *)uniforms;
++                for (int i = 0; i < uinfo->count; i++) {
++                        const unsigned token = uinfo->contents[i];
++                        if (token == QUNIFORM_DRAW_ID || token == QUNIFORM_GL_BASE_VERTEX)
++                                capture_vertex_words(shader == v3d->prog.cs, token == QUNIFORM_DRAW_ID,
++                                   end[i - (int)uinfo->count], shader->prog_data.vs->uses_biid,
++                                   shader->prog_data.vs->uses_vid, shader->prog_data.vs->uses_iid);
++                }
++        }
+         cl_end(&job->indirect, uniforms);
+ 
+         return uniform_stream;

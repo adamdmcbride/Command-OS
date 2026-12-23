@@ -1,0 +1,38 @@
+--- a/generate.cpp
++++ b/generate.cpp
+@@ -8,0 +9,3 @@
++#ifdef SWEEP_UNROLL
++    constexpr unsigned widths[] = {1, 1, 1, 1, 1, 1}, chains[] = {2, 2, 2, 2, 2, 2};
++#else
+@@ -9,0 +13 @@
++#endif
+@@ -11,0 +16,5 @@
++#ifdef SWEEP_UNROLL
++        const unsigned block = 8u << mode;
++#else
++        const unsigned block = 64;
++#endif
+@@ -29,2 +38,2 @@
+-        s << "    for(int i=0;i<16;++i){\n";
+-        for (unsigned pass = 0; pass < 64 / n; ++pass) {
++        s << "    for(int i=0;i<" << 1024 / block << ";++i){\n";
++        for (unsigned pass = 0; pass < block / n; ++pass) {
+--- a/sweep.cpp
++++ b/sweep.cpp
+@@ -37,0 +38,5 @@
++#ifdef SWEEP_UNROLL
++constexpr uint32_t channels[] = {2, 2, 2, 2, 2, 2};
++#define SUFFIX "-loop"
++#else
++#define SUFFIX ""
+@@ -38,0 +44 @@
++#endif
+@@ -103 +109 @@
+-    const char *arm = "command";
++    const char *arm = "command" SUFFIX;
+@@ -108 +114 @@
+-    const char *arm = "software";
++    const char *arm = "software" SUFFIX;
+@@ -112 +118 @@
+-    const char *arm = "offline";
++    const char *arm = "offline" SUFFIX;

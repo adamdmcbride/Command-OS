@@ -1,0 +1,176 @@
+diff --git a/src/gallium/drivers/v3d/patches/commands.hpp b/src/gallium/drivers/v3d/patches/commands.hpp
+index 36c1570..adb32b6 100644
+--- a/src/gallium/drivers/v3d/patches/commands.hpp
++++ b/src/gallium/drivers/v3d/patches/commands.hpp
+@@ -97,12 +97,7 @@ struct Commands {
+         auto origin=nir_iadd(&b,first,split?n:mul(n,width));
+         nir_if *complete=nullptr;
+         if(split){
+-            auto addr=mul(origin,index_bytes);
+-            auto token=load(2,nir_iand_imm(&b,addr,~3u));
+-            if(index_bytes!=4){
+-                auto shift=mul(nir_iand_imm(&b,addr,3),8);
+-                token=nir_iand_imm(&b,nir_ushr(&b,token,shift),index_bytes==1?255u:65535u);
+-            }
++            auto token=IndexRead{index_bytes,elements*index_bytes}.load(&b,2,origin);
+             auto used=nir_bcsel(&b,nir_ieq(&b,token,c(marker)),c(0),plus(get(partial),1));
+             put(partial,used);
+             complete=nir_push_if(&b,nir_ieq(&b,used,c(width)));
+diff --git a/src/gallium/drivers/v3d/patches/dispatch.cpp b/src/gallium/drivers/v3d/patches/dispatch.cpp
+index adc6b66..56df9ab 100644
+--- a/src/gallium/drivers/v3d/patches/dispatch.cpp
++++ b/src/gallium/drivers/v3d/patches/dispatch.cpp
+@@ -323,7 +323,8 @@ patch_result execute(pipe_context *ctx,patch_state &state,patch_bindings &b,
+             return PATCH_BAD_BINDING;
+     const auto valid=[dev](pipe_resource *p,unsigned flags) {
+         return p && p->screen==dev && p->target==PIPE_BUFFER && (p->bind&flags) &&
+-               !(p->bind&PIPE_BIND_SHARED) && p->width0 && !(p->width0&3) &&
++               !(p->bind&PIPE_BIND_SHARED) && p->width0 &&
++               (flags==PIPE_BIND_INDEX_BUFFER?p->width0>=4:!(p->width0&3)) &&
+                p->width0<=dev->caps.max_shader_buffer_size;
+     };
+     if(cmd){
+@@ -350,6 +351,7 @@ patch_result execute(pipe_context *ctx,patch_state &state,patch_bindings &b,
+         if(!valid(idx,PIPE_BIND_INDEX_BUFFER)||end*info.index_size>idx->width0) return PATCH_BAD_DRAW;
+     }
+     Fetch f{first,!cmd&&info.index_size?uint32_t(r.index_bias):0u,info.index_size,base};
++    f.index_limit=idx?idx->width0:0;
+     f.dynamic=cmd!=nullptr;
+     f.slots=info.index_size?3:2;
+     for(unsigned i=0;i<b.elements;i++){
+diff --git a/src/gallium/drivers/v3d/patches/restart.hpp b/src/gallium/drivers/v3d/patches/restart.hpp
+index 7a4d280..c0e9186 100644
+--- a/src/gallium/drivers/v3d/patches/restart.hpp
++++ b/src/gallium/drivers/v3d/patches/restart.hpp
+@@ -23,14 +23,14 @@ struct Restart {
+ 
+     static bool fits(unsigned first,unsigned count,unsigned bytes,unsigned size,unsigned width){
+         return width&&width<=32&&count>=width&&count/width<=256&&
+-               (bytes==1||bytes==2||bytes==4)&&!(size&3)&&
++               (bytes==1||bytes==2||bytes==4)&&size>=4&&
+                (uint64_t(first)+count)*bytes<=size;
+     }
+ 
+     // One variable-width run can cross every batch. A single ordered scan
+     // handles the entire bounded draw once, independently of instance count.
+     static Program scan(const nir_shader_compiler_options *opts,unsigned first,unsigned count,
+-                        unsigned bytes,unsigned width,unsigned marker){
++                        unsigned bytes,unsigned width,unsigned marker,unsigned size){
+         auto b=nir_builder_init_simple_shader(MESA_SHADER_COMPUTE,opts,"patch_restart");
+         auto c=[&](unsigned n){return nir_imm_int(&b,n);};
+         b.shader->info.workgroup_size[0]=1;
+@@ -46,13 +46,7 @@ struct Restart {
+         auto n=nir_load_var(&b,position);
+         nir_break_if(&b,nir_uge(&b,n,c(count)));
+         auto index=nir_iadd_imm(&b,n,first);
+-        auto addr=nir_imul_imm(&b,index,bytes);
+-        auto token=nir_load_ssbo(&b,1,32,c(0),nir_iand_imm(&b,addr,~3u),
+-                                 .access=ACCESS_NON_WRITEABLE,.align_mul=4);
+-        if(bytes!=4){
+-            auto shift=nir_ishl_imm(&b,nir_iand_imm(&b,addr,3),3);
+-            token=nir_iand_imm(&b,nir_ushr(&b,token,shift),bytes==1?255u:65535u);
+-        }
++        auto token=IndexRead{bytes,size}.load(&b,0,index);
+         // Compare before applying the signed base vertex. A restart resets
+         // the partial run only, never the ordinal of the next complete patch.
+         auto raw=nir_iadd_imm(&b,nir_load_var(&b,used),1);
+@@ -100,7 +94,7 @@ struct Restart {
+         auto opts=dev->nir_options[MESA_SHADER_COMPUTE];
+         unsigned elements=info.index_size?info.index.resource->width0/info.index_size:0;
+         auto s=cmd?Commands::decode(opts,*cmd,width,info.index_size,elements,split,info.restart_index,group):
+-                   scan(opts,r.start,r.count,info.index_size,width,info.restart_index);
++                   scan(opts,r.start,r.count,info.index_size,width,info.restart_index,fetch.index_limit);
+         if(dev->finalize_nir)dev->finalize_nir(dev,s.get(),true);
+         pipe_compute_state desc{};
+         desc.ir_type=PIPE_SHADER_IR_NIR;desc.prog=s.release();
+diff --git a/src/gallium/drivers/v3d/patches/vertex.hpp b/src/gallium/drivers/v3d/patches/vertex.hpp
+index da7c114..0669b46 100644
+--- a/src/gallium/drivers/v3d/patches/vertex.hpp
++++ b/src/gallium/drivers/v3d/patches/vertex.hpp
+@@ -7,6 +7,26 @@
+ #include "compiler/nir/nir_format_convert.h"
+ #include "util/format/u_format.h"
+ namespace mesh {
++// A narrow element can end in a partial word. Keep the final load
++// completely inside the allocation by overlapping the previous word.
++// Ignore trailing bytes that cannot form an element. The reduced NIR
++// alignment lets V3D lower the load to legal 8/16-bit accesses.
++struct IndexRead {
++    unsigned bytes,limit;
++    unsigned last()const{return limit-limit%bytes-4;}
++    unsigned alignment()const{return last()%2?1:last()%4?2:4;}
++    nir_def *load(nir_builder *b,unsigned binding,nir_def *index)const{
++        auto addr=nir_imul_imm(b,index,bytes);
++        auto offset=nir_iand_imm(b,addr,~3u);
++        if(limit&3)offset=nir_umin(b,offset,nir_imm_int(b,last()));
++        auto word=nir_load_ssbo(b,1,32,nir_imm_int(b,binding),offset,
++                                .access=ACCESS_NON_WRITEABLE,.align_mul=alignment());
++        if(bytes==4)return word;
++        auto lane=(limit&3)?nir_isub(b,addr,offset):nir_iand_imm(b,addr,3);
++        auto shift=nir_ishl_imm(b,lane,3);
++        return nir_iand_imm(b,nir_ushr(b,word,shift),bytes==1?255:65535);
++    }
++};
+ struct Fetch {
+     uint32_t first, bias, index_size, start_instance;
+     struct Attribute {
+@@ -15,6 +35,7 @@ struct Fetch {
+         unsigned size;
+     };
+     unsigned count=0,slots=0;
++    unsigned index_limit=0;
+     bool dynamic=false;
+     Attribute attrib[PATCH_ATTRIBUTES]{};
+     pipe_resource *buffers[PATCH_BUFFERS]{};
+@@ -228,13 +249,7 @@ struct Fetch {
+             id=nir_iadd(b,base,lane);
+         }
+         if (index_size) {
+-            auto address=nir_imul_imm(b,id,index_size);
+-            auto aligned=nir_iand_imm(b,address,~3u);
+-            auto word=nir_load_ssbo(b,1,32,c(2),aligned,.access=ACCESS_NON_WRITEABLE,.align_mul=4);
+-            if(index_size<4){
+-                auto shift=nir_ishl_imm(b,nir_iand_imm(b,address,3),3);
+-                word=nir_iand_imm(b,nir_ushr(b,word,shift),index_size==1?255:65535);
+-            }
++            auto word=IndexRead{index_size,index_limit}.load(b,2,id);
+             id=nir_iadd(b,word,signed_bias);
+         }
+         nir_def *inputs[PATCH_ATTRIBUTES];
+diff --git a/src/gallium/drivers/v3d/patches/window.hpp b/src/gallium/drivers/v3d/patches/window.hpp
+index f55aa80..de92d30 100644
+--- a/src/gallium/drivers/v3d/patches/window.hpp
++++ b/src/gallium/drivers/v3d/patches/window.hpp
+@@ -29,7 +29,7 @@ struct Window {
+ 
+     static Program scan(const nir_shader_compiler_options *opts,unsigned first,unsigned elements,
+                         unsigned instances,unsigned width,unsigned batch,unsigned index_bytes,
+-                        unsigned marker,bool split,bool resume){
++                        unsigned marker,bool split,bool resume,unsigned size){
+         auto b=nir_builder_init_simple_shader(MESA_SHADER_COMPUTE,opts,"patch_window");
+         auto c=[&](unsigned x){return nir_imm_int(&b,x);};
+         auto plus=[&](nir_def *x,unsigned y){return nir_iadd_imm(&b,x,y);};
+@@ -56,13 +56,7 @@ struct Window {
+         auto origin=plus(get(at),first);
+         nir_if *emit=nullptr;
+         if(split){
+-            auto addr=nir_imul_imm(&b,origin,index_bytes);
+-            auto token=nir_load_ssbo(&b,1,32,c(1),nir_iand_imm(&b,addr,~3u),
+-                                     .access=ACCESS_NON_WRITEABLE,.align_mul=4);
+-            if(index_bytes!=4){
+-                auto shift=nir_ishl_imm(&b,nir_iand_imm(&b,addr,3),3);
+-                token=nir_iand_imm(&b,nir_ushr(&b,token,shift),index_bytes==1?255u:65535u);
+-            }
++            auto token=IndexRead{index_bytes,size}.load(&b,1,origin);
+             auto run=nir_bcsel(&b,nir_ieq(&b,token,c(marker)),c(0),plus(get(used),1));
+             put(used,run);
+             emit=nir_push_if(&b,nir_ieq(&b,run,c(width)));
+@@ -104,7 +98,7 @@ struct Window {
+         if(!table.buffer)return PATCH_ALLOC;
+         for(unsigned i=0;i<2;i++){
+             auto s=scan(dev->nir_options[MESA_SHADER_COMPUTE],r.start,r.count,info.instance_count,
+-                        width,batch,info.index_size,info.restart_index,split,i!=0);
++                        width,batch,info.index_size,info.restart_index,split,i!=0,fetch.index_limit);
+             if(dev->finalize_nir)dev->finalize_nir(dev,s.get(),true);
+             pipe_compute_state desc{};
+             desc.ir_type=PIPE_SHADER_IR_NIR;desc.prog=s.release();

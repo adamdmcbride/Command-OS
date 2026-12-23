@@ -1,0 +1,76 @@
+diff --git a/src/compiler/nir/nir_lower_double_ops.c b/src/compiler/nir/nir_lower_double_ops.c
+index 61fa02d..bb9da62 100644
+--- a/src/compiler/nir/nir_lower_double_ops.c
++++ b/src/compiler/nir/nir_lower_double_ops.c
+@@ -194,9 +194,59 @@ lower_rcp(nir_builder *b, nir_def *src)
+    return fix_inv_result(b, ra, src, new_exp);
+ }
+ 
++/* For a positive binary64 subnormal x, construct x * 2^54 without
++ * floating-point arithmetic. The leading one moves to bit 52, so the
++ * shift is in [1, 52] and the new biased exponent is 1 + 54 - shift.
++ */
++static nir_def *
++normalize_rsq_subnormal(nir_builder *b, nir_def *hi, nir_def *lo)
++{
++   nir_def *low_only = nir_ieq_imm(b, hi, 0);
++   nir_def *word = nir_bcsel(b, low_only, lo, hi);
++   nir_def *target = nir_bcsel(b, low_only, nir_imm_int(b, 52),
++                               nir_imm_int(b, 20));
++   nir_def *shift = nir_isub(b, target, nir_ufind_msb(b, word));
++
++   /* Both sides of bcsel execute. Keep all word shifts in range,
++    * including at the word boundary and on unselected lanes.
++    */
++   nir_def *amount = nir_iand_imm(b, shift, 31);
++   nir_def *back = nir_iand_imm(b, nir_ineg(b, amount), 31);
++   nir_def *zero = nir_imm_int(b, 0);
++   nir_def *carry = nir_bcsel(b, nir_ieq_imm(b, amount, 0), zero,
++                              nir_ushr(b, lo, back));
++   nir_def *short_shift = nir_ult_imm(b, shift, 32);
++   nir_def *bottom = nir_ishl(b, lo, amount);
++   nir_def *top = nir_bcsel(b, short_shift,
++                            nir_ior(b, nir_ishl(b, hi, amount), carry), bottom);
++   nir_def *exp = nir_isub_imm(b, 55, shift);
++   top = nir_ior(b, nir_iand_imm(b, top, 0xfffff), nir_ishl_imm(b, exp, 20));
++   return nir_pack_64_2x32_split(b, nir_bcsel(b, short_shift, bottom, zero), top);
++}
++
+ static nir_def *
+ lower_sqrt_rsq(nir_builder *b, nir_def *src, bool sqrt)
+ {
++   nir_def *rescale = NULL;
++   if (!sqrt && (b->shader->options->lower_doubles_options &
++                 nir_lower_fp64_full_software)) {
++      /* Replacing the exponent assumes an implicit leading one. A
++       * subnormal lacks that bit, invalidating the initial estimate.
++       */
++      nir_def *hi = nir_unpack_64_2x32_split_y(b, src);
++      nir_def *lo = nir_unpack_64_2x32_split_x(b, src);
++      nir_def *mag = nir_iand_imm(b, hi, 0x7fffffff);
++      nir_def *tiny = nir_iand(b, nir_ult_imm(b, mag, 0x100000),
++                               nir_ine_imm(b, nir_ior(b, mag, lo), 0));
++      uint32_t mode = b->shader->info.float_controls_execution_mode;
++      if (nir_is_denorm_flush_to_zero(mode, 64)) {
++         src = nir_bcsel(b, tiny, get_signed_zero(b, src), src);
++      } else {
++         rescale = nir_iand(b, tiny, nir_ieq(b, mag, hi));
++         src = nir_bcsel(b, rescale, normalize_rsq_subnormal(b, hi, lo), src);
++      }
++   }
++
+    /* We want to compute:
+     *
+     * 1/sqrt(m * 2^e)
+@@ -352,6 +402,11 @@ lower_sqrt_rsq(nir_builder *b, nir_def *src, bool sqrt)
+       res = preserve_nan(b, src, res);
+    } else {
+       res = fix_inv_result(b, res, src, new_exp);
++      if (rescale) {
++         /* rsqrt(x) = rsqrt(x * 2^54) * 2^27. Both results are normal. */
++         nir_def *exp = nir_iadd_imm(b, get_exponent(b, res), 27);
++         res = nir_bcsel(b, rescale, set_exponent(b, res, exp), res);
++      }
+    }
+ 
+    if (b->fp_math_ctrl & nir_fp_preserve_nan)

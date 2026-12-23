@@ -1,0 +1,176 @@
+--- a/src/gallium/drivers/v3d/v3d_context.h
++++ b/src/gallium/drivers/v3d/v3d_context.h
+@@ -873,10 +873,16 @@
+ void v3d_upload_shader_code(struct v3d_context *v3d,
+                             struct v3d_compiled_shader *shader,
+                             const uint64_t *qpu_insts, uint32_t qpu_size);
++/* Per shader record, at most FS, GS, GS bin, VS and CS. */
++struct v3d_uniform_pins {
++        struct v3d_bo *held[5];
++        unsigned count;
++};
+ struct v3d_cl_reloc v3d_write_uniforms(struct v3d_context *v3d,
+                                        struct v3d_job *job,
+                                        struct v3d_compiled_shader *shader,
+-                                       mesa_shader_stage stage);
++                                       mesa_shader_stage stage,
++                                       struct v3d_uniform_pins *pins);
+ 
+ void v3d_flush(struct pipe_context *pctx);
+ void v3d_job_init(struct v3d_context *v3d);
+--- a/src/gallium/drivers/v3d/v3dx_draw.c
++++ b/src/gallium/drivers/v3d/v3dx_draw.c
+@@ -720,28 +720,30 @@
+                 cl_advance(&job->indirect.next, bytes);
+         }
+ 
+-        /* Upload the uniforms to the indirect CL first */
++        /* Share transient references until all relocations are packed. */
++        struct v3d_uniform_pins pins;
++        pins.count = 0;
+         struct v3d_cl_reloc fs_uniforms =
+                 v3d_write_uniforms(v3d, job, v3d->prog.fs,
+-                                   MESA_SHADER_FRAGMENT);
++                                   MESA_SHADER_FRAGMENT, &pins);
+ 
+         struct v3d_cl_reloc gs_uniforms = { NULL, 0 };
+         struct v3d_cl_reloc gs_bin_uniforms = { NULL, 0 };
+         if (v3d->prog.gs) {
+                 gs_uniforms = v3d_write_uniforms(v3d, job, v3d->prog.gs,
+-                                                 MESA_SHADER_GEOMETRY);
++                                                 MESA_SHADER_GEOMETRY, &pins);
+         }
+         if (v3d->prog.gs_bin) {
+                 gs_bin_uniforms = v3d_write_uniforms(v3d, job, v3d->prog.gs_bin,
+-                                                     MESA_SHADER_GEOMETRY);
++                                                     MESA_SHADER_GEOMETRY, &pins);
+         }
+ 
+         struct v3d_cl_reloc vs_uniforms =
+                 v3d_write_uniforms(v3d, job, v3d->prog.vs,
+-                                   MESA_SHADER_VERTEX);
++                                   MESA_SHADER_VERTEX, &pins);
+         struct v3d_cl_reloc cs_uniforms =
+                 v3d_write_uniforms(v3d, job, v3d->prog.cs,
+-                                   MESA_SHADER_VERTEX);
++                                   MESA_SHADER_VERTEX, &pins);
+ 
+         /* Update the cache dirty flag based on the shader progs data */
+         job->tmu_dirty_rcl |= v3d->prog.cs->prog_data.vs->base.tmu_dirty_rcl;
+@@ -912,13 +914,8 @@
+                 }
+         }
+ 
+-        v3d_bo_unreference(&cs_uniforms.bo);
+-        v3d_bo_unreference(&vs_uniforms.bo);
+-        if (gs_uniforms.bo)
+-                v3d_bo_unreference(&gs_uniforms.bo);
+-        if (gs_bin_uniforms.bo)
+-                v3d_bo_unreference(&gs_bin_uniforms.bo);
+-        v3d_bo_unreference(&fs_uniforms.bo);
++        while (pins.count)
++                v3d_bo_unreference(&pins.held[--pins.count]);
+ }
+ 
+ /**
+@@ -1889,7 +1886,7 @@
+ 
+         struct v3d_cl_reloc uniforms = v3d_write_uniforms(v3d, job,
+                                                           v3d->prog.compute,
+-                                                          MESA_SHADER_COMPUTE);
++                                                          MESA_SHADER_COMPUTE, NULL);
+         v3d_job_add_bo(job, uniforms.bo);
+         submit.cfg[6] = uniforms.bo->offset + uniforms.offset;
+ 
+--- a/src/gallium/drivers/v3d/v3d_uniforms.c
++++ b/src/gallium/drivers/v3d/v3d_uniforms.c
+@@ -240,12 +240,36 @@
+         cl_aligned_reloc(&job->indirect, uniforms,
+                          v3d_resource(sampler->sampler_state)->bo,
+                          sampler->sampler_state_offset[variant] | p1_packed);
++}
++
++static inline void
++v3d_pin_uniform_stream(struct v3d_job *job, struct v3d_bo *bo,
++                       struct v3d_uniform_pins *pins)
++{
++        /* Compute keeps its existing standalone reference. */
++        if (!pins) {
++                v3d_bo_reference(bo);
++                return;
++        }
++
++        /* The indirect CL can grow before the shader record packs the
++         * relocations. A job member outlives every such growth. Otherwise
++         * retain the first stream on each BO until the record is packed.
++         * A recent-table collision is a miss, never a lifetime proof. */
++        if (job->recent_bo[bo->handle % ARRAY_SIZE(job->recent_bo)] == bo)
++                return;
++        if (pins->count && pins->held[pins->count - 1] == bo)
++                return;
++        assert(pins->count < ARRAY_SIZE(pins->held));
++        v3d_bo_reference(bo);
++        pins->held[pins->count++] = bo;
+ }
+ 
+ struct v3d_cl_reloc
+ v3d_write_uniforms(struct v3d_context *v3d, struct v3d_job *job,
+                    struct v3d_compiled_shader *shader,
+-                   mesa_shader_stage stage)
++                   mesa_shader_stage stage,
++                   struct v3d_uniform_pins *pins)
+ {
+         struct v3d_device_info *devinfo = &v3d->screen->devinfo;
+         struct v3d_constbuf_stateobj *cb = &v3d->constbuf[stage];
+@@ -264,7 +288,7 @@
+         v3d_cl_ensure_space(&job->indirect, (uinfo->count + 1) * 4, 4);
+ 
+         struct v3d_cl_reloc uniform_stream = cl_get_address(&job->indirect);
+-        v3d_bo_reference(uniform_stream.bo);
++        v3d_pin_uniform_stream(job, uniform_stream.bo, pins);
+ 
+         struct v3d_cl_out *uniforms =
+                 cl_start(&job->indirect);
+--- a/src/gallium/drivers/v3d/v3d_cl.c
++++ b/src/gallium/drivers/v3d/v3d_cl.c
+@@ -42,14 +42,8 @@
+ }
+ 
+ uint32_t
+-v3d_cl_ensure_space(struct v3d_cl *cl, uint32_t space, uint32_t alignment)
++v3d_cl_grow(struct v3d_cl *cl, uint32_t space)
+ {
+-        uint32_t offset = align(cl_offset(cl), alignment);
+-
+-        if (offset + space <= cl->size) {
+-                cl->next = cl->base + offset;
+-                return offset;
+-        }
+         struct v3d_device_info *devinfo = &cl->job->v3d->screen->devinfo;
+ 
+         /* If we are growing, double the BO allocation size to reduce the
+--- a/src/gallium/drivers/v3d/v3d_cl.h
++++ b/src/gallium/drivers/v3d/v3d_cl.h
+@@ -192,7 +192,21 @@
+         return reloc;
+ }
+ 
+-uint32_t v3d_cl_ensure_space(struct v3d_cl *cl, uint32_t size, uint32_t align);
++/* Keep allocation and chaining out of the draw hot path. */
++uint32_t v3d_cl_grow(struct v3d_cl *cl, uint32_t space);
++
++static inline uint32_t
++v3d_cl_ensure_space(struct v3d_cl *cl, uint32_t space, uint32_t alignment)
++{
++        if (likely(cl->size)) {
++                const uint32_t offset = align(cl_offset(cl), alignment);
++                if (likely(offset <= cl->size && space <= cl->size - offset)) {
++                        cl->next = (struct v3d_cl_out *)((char *)cl->base + offset);
++                        return offset;
++                }
++        }
++        return v3d_cl_grow(cl, space);
++}
+ void v3d_cl_ensure_space_with_branch(struct v3d_cl *cl, uint32_t size);
+ 
+ #define cl_packet_header(packet) V3DX(packet ## _header)

@@ -1,0 +1,71 @@
+diff --git a/src/gallium/drivers/softpipe/sp_context.c b/src/gallium/drivers/softpipe/sp_context.c
+index c5062b4..581fa65 100644
+--- a/src/gallium/drivers/softpipe/sp_context.c
++++ b/src/gallium/drivers/softpipe/sp_context.c
+@@ -358,6 +358,7 @@ reference_patch_access(struct pipe_context *ctx, struct patch_bindings *b)
+       b->cs = v->cs;
+       b->ve = v->velems;
+       b->source = v->vs ? v->vs->patch_source : NULL;
++      b->generated = v->trial.generated;
+       b->target_count = v->num_so_targets;
+       b->unsupported = v->gs || v->render_cond_query || !v->fs;
+       b->elements = v->velems ? v->velems->count : 0;
+diff --git a/src/gallium/drivers/softpipe/sp_query.c b/src/gallium/drivers/softpipe/sp_query.c
+index 983cc0a..dbdef25 100644
+--- a/src/gallium/drivers/softpipe/sp_query.c
++++ b/src/gallium/drivers/softpipe/sp_query.c
+@@ -35,9 +35,11 @@
+ #include "util/u_memory.h"
+ #include "sp_context.h"
+ #include "sp_query.h"
++#include "util/u_inlines.h"
+ #include "sp_state.h"
+ 
+ struct softpipe_query {
++   struct patch_counter generated;
+    unsigned type;
+    unsigned index;
+    uint64_t start;
+@@ -82,6 +84,7 @@ softpipe_create_query(struct pipe_context *pipe,
+ static void
+ softpipe_destroy_query(struct pipe_context *pipe, struct pipe_query *q)
+ {
++   v3d_patch_drop_count(&softpipe_context(pipe)->trial, &softpipe_query(q)->generated);
+    FREE(q);
+ }
+ 
+@@ -119,6 +122,7 @@ softpipe_begin_query(struct pipe_context *pipe, struct pipe_query *q)
+       sq->so[sq->index].num_primitives_written = softpipe->so_stats[sq->index].num_primitives_written;
+       break;
+    case PIPE_QUERY_PRIMITIVES_GENERATED:
++      v3d_patch_begin_count(&softpipe->trial, &sq->generated);
+       sq->so[sq->index].primitives_storage_needed = softpipe->so_stats[sq->index].primitives_storage_needed;
+       break;
+    case PIPE_QUERY_TIMESTAMP:
+@@ -191,10 +195,25 @@ softpipe_end_query(struct pipe_context *pipe, struct pipe_query *q)
+       sq->so[sq->index].num_primitives_written =
+          softpipe->so_stats[sq->index].num_primitives_written - sq->so[sq->index].num_primitives_written;
+       break;
+-   case PIPE_QUERY_PRIMITIVES_GENERATED:
++   case PIPE_QUERY_PRIMITIVES_GENERATED: {
+       sq->so[sq->index].primitives_storage_needed =
+          softpipe->so_stats[sq->index].primitives_storage_needed - sq->so[sq->index].primitives_storage_needed;
++      v3d_patch_end_count(&softpipe->trial, &sq->generated);
++      /* Observe the same shader and merge as V3D without changing any
++       * Softpipe query results. These clients have no ordinary draws. */
++      if (sq->generated.buffer) {
++         struct pipe_transfer *transfer = NULL;
++         const uint32_t *words = pipe_buffer_map_range(pipe, sq->generated.buffer,
++                                                      0, 8, PIPE_MAP_READ, &transfer);
++         if (!words)
++            abort();
++         fprintf(stderr, "TALLY low=%u high=%u merge=%llu natural=%llu\n", words[0], words[1],
++                 (unsigned long long)v3d_patch_merge_count(0, 0, words),
++                 (unsigned long long)sq->so[sq->index].primitives_storage_needed);
++         pipe_buffer_unmap(pipe, transfer);
++      }
+       break;
++   }
+    case PIPE_QUERY_GPU_FINISHED:
+    case PIPE_QUERY_TIMESTAMP_DISJOINT:
+       break;

@@ -1,0 +1,23 @@
+--- a/src/gallium/drivers/v3d/patches/route.hpp
++++ b/src/gallium/drivers/v3d/patches/route.hpp
+@@ -63,6 +63,7 @@
+         patch_bindings input{};
+         lookup(c,&input);
+         state.last=execute(c,state,input,*info,*range,args,id);
++        fprintf(stderr,"DP_ROUTE %u\n",unsigned(state.last));
+     }
+     static bool install(pipe_context *c) {
+         if (!ready(c) || c->create_tcs_state || c->create_tes_state || c->bind_tcs_state ||
+--- a/src/gallium/drivers/v3d/patches/dispatch.cpp
++++ b/src/gallium/drivers/v3d/patches/dispatch.cpp
+@@ -206,6 +206,10 @@
+         nir_lower_undef_to_zero(s,nullptr);
+     }
+     nir_shader_gather_info(s,nir_shader_get_entrypoint(s));
++    if (tcs || s->info.stage==MESA_SHADER_TESS_EVAL) {
++        fprintf(stderr, "DP_STAGE %u\n", tcs ? 1u : 2u);
++        nir_print_shader(s, stderr);
++    }
+     return s;
+ }
+ 

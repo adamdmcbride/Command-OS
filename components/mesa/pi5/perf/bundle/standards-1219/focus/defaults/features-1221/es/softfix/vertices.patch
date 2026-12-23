@@ -1,0 +1,77 @@
+--- a/src/gallium/auxiliary/draw/draw_context.h
++++ b/src/gallium/auxiliary/draw/draw_context.h
+@@ -69,6 +69,9 @@
+    struct pipe_stream_output_target target;
+    void *mapping;
+    int internal_offset;
++   /* Bytes and emitted vertices differ when the replay layout changes. */
++   unsigned emitted_vertices;
++   bool count_emitted_vertices;
+ };
+ 
+ 
+--- a/src/gallium/auxiliary/draw/draw_pt.c
++++ b/src/gallium/auxiliary/draw/draw_pt.c
+@@ -455,8 +455,11 @@
+    struct draw_so_target *target =
+       (struct draw_so_target *)indirect->count_from_stream_output;
+    assert(vertex_buffer != NULL);
+-   draw->count = vertex_element->src_stride == 0 ? 0 :
+-                    target->internal_offset / vertex_element->src_stride;
++   if (target->count_emitted_vertices)
++      draw->count = target->emitted_vertices;
++   else
++      draw->count = vertex_element->src_stride == 0 ? 0 :
++                       target->internal_offset / vertex_element->src_stride;
+ 
+    /* Stream output draw can not be indexed */
+    assert(!info->index_size);
+--- a/src/gallium/auxiliary/draw/draw_pt_so_emit.c
++++ b/src/gallium/auxiliary/draw/draw_pt_so_emit.c
+@@ -220,6 +220,8 @@
+          struct draw_so_target *target = draw->so.targets[ob];
+          if (target && buffer_written[ob]) {
+             target->internal_offset += state->stride[ob] * sizeof(float);
++            if (target->count_emitted_vertices)
++               ++target->emitted_vertices;
+          }
+       }
+    }
+--- a/src/gallium/drivers/llvmpipe/lp_state_so.c
++++ b/src/gallium/drivers/llvmpipe/lp_state_so.c
+@@ -95,6 +95,10 @@
+          offset to what was requested */
+       if (!append && llvmpipe->so_targets[i]) {
+          llvmpipe->so_targets[i]->internal_offset = offsets[i];
++         llvmpipe->so_targets[i]->emitted_vertices = 0;
++         llvmpipe->so_targets[i]->count_emitted_vertices =
++            offsets[i] == 0 &&
++            (llvmpipe->flags & PIPE_CONTEXT_XFB_VERTEX_COUNT);
+       }
+ 
+       if (targets[i]) {
+--- a/src/gallium/include/pipe/p_defines.h
++++ b/src/gallium/include/pipe/p_defines.h
+@@ -446,6 +446,12 @@
+  */
+ #define PIPE_CONTEXT_REALTIME_PRIORITY (1 << 10)
+ 
++/**
++ * Stream-output replay uses the captured vertex count independently of
++ * replay vertex attributes. Byte-based consumers leave this flag clear.
++ */
++#define PIPE_CONTEXT_XFB_VERTEX_COUNT (1 << 11)
++
+ /**
+  * Flags for pipe_context::memory_barrier.
+  */
+--- a/src/mesa/state_tracker/st_manager.c
++++ b/src/mesa/state_tracker/st_manager.c
+@@ -1025,6 +1025,7 @@
+ 
+    pipe = fscreen->screen->context_create(fscreen->screen, NULL,
+                                           PIPE_CONTEXT_PREFER_THREADED |
++                                          PIPE_CONTEXT_XFB_VERTEX_COUNT |
+                                           lod_bias_flag |
+                                           attribs->context_flags);
+    if (!pipe) {

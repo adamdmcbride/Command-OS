@@ -1,0 +1,11 @@
+--- a/src/gallium/drivers/softpipe/sp_context.c
++++ b/src/gallium/drivers/softpipe/sp_context.c
+@@ -377,6 +377,8 @@
+       }
+       if (v->gs) {
+          b->geometry = v->gs->patch_source;
++         b->original_gs = b->geometry;
++         b->bound_gs = v->gs;
+          b->geometry_output = &v->gs->shader.stream_output;
+       }
+       b->unsupported = (v->gs && !b->geometry) || v->render_cond_query || !v->fs;

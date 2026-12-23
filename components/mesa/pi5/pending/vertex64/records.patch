@@ -1,0 +1,42 @@
+diff --git a/src/gallium/drivers/v3d/patches/dispatch.cpp b/src/gallium/drivers/v3d/patches/dispatch.cpp
+index 7a2a4ed..c7b279e 100644
+--- a/src/gallium/drivers/v3d/patches/dispatch.cpp
++++ b/src/gallium/drivers/v3d/patches/dispatch.cpp
+@@ -483,6 +483,9 @@ patch_result execute(pipe_context *ctx,patch_state &state,patch_bindings &b,
+         return PATCH_BAD_BINDING;
+     for(unsigned i=0;i<b.elements;i++){
+         auto a=b.input[i];
++        fprintf(stdout, "FETCH slot=%u fmt=%s off=%u stride=%u div=%u pair=%u\n",
++                i, util_format_short_name(pipe_format(a.src_format)), a.src_offset,
++                a.src_stride, a.instance_divisor, a.dual_slot);
+         // The two fetches have been validated as independent word records.
+         a.dual_slot=false;
+         if(a.vertex_buffer_index>=b.vb_count)return PATCH_BAD_BINDING;
+diff --git a/src/gallium/drivers/v3d/patches/vertex64.hpp b/src/gallium/drivers/v3d/patches/vertex64.hpp
+index 469e07d..ce55c28 100644
+--- a/src/gallium/drivers/v3d/patches/vertex64.hpp
++++ b/src/gallium/drivers/v3d/patches/vertex64.hpp
+@@ -38,6 +38,7 @@ inline bool split(nir_shader *s)
+         if (var->data.driver_location >= V3D_MAX_VS_INPUTS / 4 - 1 ||
+             var->data.location < 0 || var->data.location >= 63 ||
+             var->data.location_frac) return false;
++        fprintf(stdout, "DUAL base=%u loc=%d\n", var->data.driver_location, var->data.location);
+         Pair pair{var, {}};
+         for (unsigned i = 0; i != 2; ++i) {
+             auto *v = nir_variable_create(s, nir_var_shader_in, glsl_uvec4_type(),
+diff --git a/src/gallium/drivers/v3d/v3dx_draw.c b/src/gallium/drivers/v3d/v3dx_draw.c
+index d2b69dc..18ba52d 100644
+--- a/src/gallium/drivers/v3d/v3dx_draw.c
++++ b/src/gallium/drivers/v3d/v3dx_draw.c
+@@ -851,6 +851,11 @@ v3d_emit_gl_shader_state(struct v3d_context *v3d,
+                                 attr.number_of_values_read_by_coordinate_shader = 1;
+                                 cs_loaded_any = true;
+                         }
++                        fprintf(stdout, "VPM slot=%d fmt=%s count=%u coord=%u off=%u stride=%u div=%u pair=%u\n",
++                                i, util_format_short_name(elem->src_format),
++                                attr.number_of_values_read_by_vertex_shader,
++                                attr.number_of_values_read_by_coordinate_shader,
++                                elem->src_offset, elem->src_stride, elem->instance_divisor, elem->dual_slot);
+                         attr.maximum_index = 0xffffff;
+                 }
+                 STATIC_ASSERT(sizeof(vtx->attrs) >= V3D_MAX_VS_INPUTS / 4 * size);

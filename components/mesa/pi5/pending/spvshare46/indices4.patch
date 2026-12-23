@@ -1,0 +1,102 @@
+--- a/src/gallium/drivers/v3d/v3d_program.c
++++ b/src/gallium/drivers/v3d/v3d_program.c
+@@ -378,7 +378,9 @@
+         }
+ 
+         /* Lower FMA and resolve sampler arrays before specialization and hashing. */
+-        if (!v3d_prepare_shader5(s, V3D_MAX_TEXTURE_SAMPLERS)) {
++        extern bool command_lower_buffer_indices(nir_shader *shader);
++        if (!v3d_prepare_shader5(s, V3D_MAX_TEXTURE_SAMPLERS) ||
++            !command_lower_buffer_indices(s)) {
+                 ralloc_free(s);
+                 free(so);
+                 return NULL;
+--- a/src/gallium/drivers/v3d/meson.build
++++ b/src/gallium/drivers/v3d/meson.build
+@@ -34,6 +34,7 @@
+   'v3d_pending.cpp',
+   'v3d_pending.h',
+   'v3d_program.c',
++  'v3d_buffer_index.cpp',
+   'v3d_query.c',
+   'v3d_query_buffer.cpp',
+   'v3d_query.h',
+--- /dev/null
++++ b/src/gallium/drivers/v3d/v3d_buffer_index.cpp
+@@ -0,0 +1,76 @@
++// SPDX-License-Identifier: MIT
++// GL blocks already have stage-local indices. Like V3DV's
++// lower_dynamic_buffer_access, keep the descriptor constant at each access.
++#include "compiler/nir/nir_builder.h"
++#include "pipe/p_state.h"
++#include <algorithm>
++#include <cstdint>
++
++namespace {
++struct Range { unsigned lo, hi; }; // inclusive
++
++// gl_nir_lower_buffers emits base + min(index, length - 1). Preserve
++// that bound so another block in the same stage need not be bound.
++Range bounds(nir_scalar idx, unsigned depth = 0) {
++   idx = nir_scalar_resolved(idx.def, idx.comp);
++   if (nir_scalar_is_const(idx)) {
++      unsigned v = nir_scalar_as_uint(idx);
++      return {v, v};
++   }
++   Range all{0, UINT32_MAX};
++   if (depth == 6 || !nir_scalar_is_alu(idx)) return all;
++   auto op = nir_scalar_alu_op(idx);
++   if (op != nir_op_iadd && op != nir_op_umin && op != nir_op_iand) return all;
++   auto a = bounds(nir_scalar_chase_alu_src(idx, 0), depth + 1);
++   auto b = bounds(nir_scalar_chase_alu_src(idx, 1), depth + 1);
++   if (op != nir_op_iadd) return {0, std::min(a.hi, b.hi)};
++   if (a.hi > UINT32_MAX - b.hi) return all;
++   return {a.lo + b.lo, a.hi + b.hi};
++}
++
++bool lower(nir_builder *b, nir_intrinsic_instr *op, void *data) {
++   bool ubo = false;
++   unsigned src = 0;
++   switch (op->intrinsic) {
++   case nir_intrinsic_load_ubo:
++   case nir_intrinsic_get_ubo_size: ubo = true; break;
++   case nir_intrinsic_store_ssbo: src = 1; break;
++   case nir_intrinsic_load_ssbo:
++   case nir_intrinsic_get_ssbo_size:
++   case nir_intrinsic_ssbo_atomic:
++   case nir_intrinsic_ssbo_atomic_swap: break;
++   default: return false;
++   }
++   if (nir_src_is_const(op->src[src])) return false;
++   auto idx = op->src[src].ssa;
++   unsigned count = ubo ? b->shader->info.num_ubos : b->shader->info.num_ssbos;
++   if (!count || count > (ubo ? PIPE_MAX_CONSTANT_BUFFERS - 1 : PIPE_MAX_SHADER_BUFFERS) ||
++       idx->num_components != 1 || idx->bit_size != 32) {
++      *static_cast<bool *>(data) = false;
++      return false;
++   }
++   Range range = bounds(nir_get_scalar(idx, 0));
++   range.hi = std::min(range.hi, count - 1);
++   const bool value = nir_intrinsic_infos[op->intrinsic].has_dest;
++   b->cursor = nir_before_instr(&op->instr);
++   nir_def *result = value ? nir_imm_zero(b, op->def.num_components, op->def.bit_size) : nullptr;
++   for (unsigned i = range.lo; i <= range.hi; ++i) {
++      auto slot = nir_imm_int(b, i);
++      nir_push_if(b, nir_ieq(b, idx, slot));
++      auto copy = nir_instr_as_intrinsic(nir_instr_clone(b->shader, &op->instr));
++      nir_builder_instr_insert(b, &copy->instr);
++      nir_src_rewrite(&copy->src[src], slot);
++      nir_pop_if(b, nullptr);
++      if (value) result = nir_if_phi(b, &copy->def, result);
++   }
++   if (value) nir_def_rewrite_uses(&op->def, result);
++   nir_instr_remove(&op->instr);
++   return true;
++}
++} // namespace
++
++extern "C" bool command_lower_buffer_indices(nir_shader *s) {
++   bool valid = true;
++   nir_shader_intrinsics_pass(s, lower, nir_metadata_none, &valid);
++   return valid;
++}

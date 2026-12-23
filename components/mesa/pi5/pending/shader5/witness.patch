@@ -1,0 +1,26 @@
+diff --git a/src/gallium/drivers/v3d/patches/fused_nir.hpp b/src/gallium/drivers/v3d/patches/fused_nir.hpp
+index a68f0f7..b8e92e3 100644
+--- a/src/gallium/drivers/v3d/patches/fused_nir.hpp
++++ b/src/gallium/drivers/v3d/patches/fused_nir.hpp
+@@ -34,6 +34,8 @@ inline bool expand(nir_builder *b, nir_alu_instr *alu, void *)
+     if ((alu->op != nir_op_ffma_weak && alu->op != nir_op_ffma) ||
+         alu->def.bit_size != 32)
+         return false;
++    fprintf(stdout, "FMA stage=%u lanes=%u\n", unsigned(b->shader->info.stage),
++            unsigned(alu->def.num_components));
+     b->cursor = nir_before_instr(&alu->instr);
+     nir_def *src[3];
+     for (unsigned i = 0; i < 3; ++i)
+diff --git a/src/gallium/drivers/v3d/v3d_program.c b/src/gallium/drivers/v3d/v3d_program.c
+index 88ed00d..150196e 100644
+--- a/src/gallium/drivers/v3d/v3d_program.c
++++ b/src/gallium/drivers/v3d/v3d_program.c
+@@ -628,6 +628,8 @@ v3d_get_compiled_shader(struct v3d_context *v3d,
+                  * this point.
+                  */
+                 assert(qpu_insts);
++                fprintf(stdout, "COMPILE stage=%u bytes=%u\n", (unsigned)s->info.stage,
++                        (unsigned)shader->qpu_size);
+                 ralloc_steal(shader, shader->prog_data.base);
+ 
+                 if (shader->qpu_size) {

@@ -1,0 +1,124 @@
+--- a/src/gallium/drivers/v3d/patches/binary32.hpp
++++ b/src/gallium/drivers/v3d/patches/binary32.hpp
+@@ -65,6 +65,7 @@
+     // Select this schedule only in the vertex stage. Fragment lighting
+     // retained a shorter program with the original exponent sequence.
+     bool vertex=false;
++    bool compact=true;
+     W c(uint32_t n) const { return op.constant(n); }
+     W mantissa(W x) const { return (x & c(0x7fffff)) | c(0x800000); }
+     W exponent(W x) const { return (x >> c(23)) & c(255); }
+@@ -157,24 +158,45 @@
+         // since b has fewer than 24 factors of two. Increment for
+         // residual > floor(b/2) using the sign of the small difference.
+         q=q+(((b>>one)-residual)>>c(31));
+-        // Subtracting packed magnitudes borrows exactly when a < b.
+-        // Thus code / 2^23 (floor) already has the normalized exponent.
+-        // Before unsigned wrap it lies in [-127,380] for normal inputs.
+-        const W code=ax-ay+c(0x3f800000);
++        W result;
+         const W unit=c(0x800000);
+-        W result=(code & c(0xff800000))+(q-unit);
+-        // For overflow, code is in [255,380] exponent units.
+-        // The normalized q is at least unit, so the shared cap below
+-        // also saturates this entire range without a per-lane select.
+-        // Both operands in [2^-32,2^64] give a positive quotient in
+-        // [2^-96,2^96]. All exceptional and boundary cases are excluded.
+-        if (positive_normal && both_bounded) return result;
+-        result=choose(code<c(0xc0000000),result,zero);
+-        // At exponent 0 only a=0xffffff and b=0x800000 can
+-        // round up to min-normal. A borrowed exponent has a smaller
+-        // exact quotient even when code ends in 0x7fffff.
+-        const W edge=choose(difference==c(0x7fffff),unit,zero);
+-        result=choose(code<unit,edge,result);
++        if (compact && !vertex) {
++            // Subtracting packed magnitudes borrows exactly when a < b.
++            // Subtract the implicit leading unit from the biased exponent.
++            const W code=ax-ay+c(0x3f000000);
++            result=(code & c(0xff800000))+q;
++            // For overflow, code is in [254,379] exponent units.
++            // The normalized q is at least unit, so the shared cap below
++            // also saturates this entire range without a per-lane select.
++            // Both operands in [2^-32,2^64] give a positive quotient in
++            // [2^-96,2^96]. All exceptional and boundary cases are excluded.
++            if (positive_normal && both_bounded) return result;
++            // Merge the whole underflow interval into a single selection.
++            // With normal inputs the rebased exponent is between -128
++            // and 379 units. Only exponent -1 with a non-borrowed maximum
++            // fraction can round to minimum normal. A borrow cannot turn
++            // code=0 into a false hit since equal fractions never borrow.
++            const W edge=choose(code-less==c(0xffffffff),unit,zero);
++            result=choose(code<c(0xbf000000),result,edge);
++        } else {
++            // Subtracting packed magnitudes borrows exactly when a < b.
++            // Thus code / 2^23 (floor) already has the normalized exponent.
++            // Before unsigned wrap it lies in [-127,380] for normal inputs.
++            const W code=ax-ay+c(0x3f800000);
++            result=(code & c(0xff800000))+(q-unit);
++            // For overflow, code is in [255,380] exponent units.
++            // The normalized q is at least unit, so the shared cap below
++            // also saturates this entire range without a per-lane select.
++            // Both operands in [2^-32,2^64] give a positive quotient in
++            // [2^-96,2^96]. All exceptional and boundary cases are excluded.
++            if (positive_normal && both_bounded) return result;
++            result=choose(code<c(0xc0000000),result,zero);
++            // At exponent 0 only a=0xffffff and b=0x800000 can
++            // round up to min-normal. A borrowed exponent has a smaller
++            // exact quotient even when code ends in 0x7fffff.
++            const W edge=choose(difference==c(0x7fffff),unit,zero);
++            result=choose(code<unit,edge,result);
++        }
+         // Signed FTZ, infinities and invalid operations.
+         if (positive_normal) {
+             // With a positive normal numerator, exceptional denominators
+@@ -213,8 +235,10 @@
+         const W low=x << (c(23)+odd);
+         const W t=mant+offset;
+         const W s=estimate(t,true);
+-        const W r=upper_clamp(s-c(125u<<23),c(0xffffff));
+-        const W h=upper_clamp(times(t,s)-c(126u<<23),c(0xffffff));
++        // In fragment shaders both seeds are biased down to fit the low
++        // 24-bit products. Verify the raw estimate window separately.
++        const W r=(!compact || vertex) ? upper_clamp(s-c(125u<<23),c(0xffffff)) : s-c((125u<<23)+32);
++        const W h=(!compact || vertex) ? upper_clamp(times(t,s)-c(126u<<23),c(0xffffff)) : times(t,s)-c((126u<<23)+32);
+         const W delta=low-product24(h,h);
+         W q=h+floor_shift(signed24(floor_shift(delta,15),r>>c(10)),23);
+         const W gap=low-product24(q,q);
+--- a/src/gallium/drivers/v3d/patches/binary32_nir.hpp
++++ b/src/gallium/drivers/v3d/patches/binary32_nir.hpp
+@@ -166,7 +166,7 @@
+ 
+ inline nir_def *refined(nir_builder *b, nir_def *x)
+ {
+-    const Normal<shader5::Emit> math{{b},b->shader->info.stage==MESA_SHADER_VERTEX};
++    const Normal<shader5::Emit> math{{b},b->shader->info.stage==MESA_SHADER_VERTEX,b->shader->info.stage==MESA_SHADER_FRAGMENT};
+     return math.refine_integer({b,x},{b,nir_frcp(b,x)}).v;
+ }
+ 
+@@ -198,7 +198,7 @@
+         return nullptr;
+     auto *value=nir_u2f32(b,nir_channel(b,left.src.ssa,left.swizzle[k]));
+     if (!inverse) return value;
+-    const Normal<shader5::Emit> math{{b},stage==MESA_SHADER_VERTEX};
++    const Normal<shader5::Emit> math{{b},stage==MESA_SHADER_VERTEX,stage==MESA_SHADER_FRAGMENT};
+     // The pair pass runs before rewrite. Emit a normal reciprocal there
+     // so rewrite corrects its hardware estimate exactly once.
+     auto *rec=bounds.lo ? (paired ? nir_frcp(b,value) : refined(b,value))
+@@ -238,7 +238,7 @@
+         }
+     }
+     b->cursor = nir_before_instr(&alu->instr);
+-    const Normal<shader5::Emit> math{{b}, b->shader->info.stage==MESA_SHADER_VERTEX};
++    const Normal<shader5::Emit> math{{b}, b->shader->info.stage==MESA_SHADER_VERTEX,b->shader->info.stage==MESA_SHADER_FRAGMENT};
+     nir_def *out[NIR_MAX_VEC_COMPONENTS];
+     const auto &arg = root->src[0];
+     for (unsigned i=0; i<n; ++i) {
+@@ -650,7 +650,7 @@
+     default: return false;
+     }
+     b->cursor = nir_before_instr(&alu->instr);
+-    const Normal<shader5::Emit> math{{b}, b->shader->info.stage==MESA_SHADER_VERTEX};
++    const Normal<shader5::Emit> math{{b}, b->shader->info.stage==MESA_SHADER_VERTEX,b->shader->info.stage==MESA_SHADER_FRAGMENT};
+     auto *src = nir_ssa_for_alu_src(b, alu, 0);
+     auto *den = alu->op == nir_op_fdiv ? nir_ssa_for_alu_src(b, alu, 1) : nullptr;
+     nir_def *out[NIR_MAX_VEC_COMPONENTS];

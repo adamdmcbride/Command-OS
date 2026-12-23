@@ -1,5 +1,7 @@
 # Command OS on the Intel Iris 5100
 
+Use the [public source replay](../../../builder/drivers/README.md) to reconstruct the base and the [Joint V and BS variants](iris-bs/README.md) from upstream Mesa.
+
 For the experimental Iris 5100 ray tracing and Vulkan case lists see
 [iris69](iris69/README.md). [Iris70](iris70/README.md) tests the remaining
 large micromap workload with bounded buffers in an isolated CTS build.
@@ -34,6 +36,9 @@ output stores. Choose one compiler variant per Mesa source tree.
 One private HasVK call handles page residency, descriptor windows and
 GPU submissions for supported ray queries on both Intel ABIs. Ordinary
 Vulkan applications still encounter the original allocation limits.
+[Iris83](iris83/README.md) adds a private opt-in Vulkan layer, compressed
+host backing and an active opacity validation workload. Qualification of
+the original level 15 allocation remains open.
 The default export remains unchanged.
 
 Start with a Mesa repository containing Git tree

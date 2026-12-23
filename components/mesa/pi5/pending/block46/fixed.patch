@@ -1,0 +1,56 @@
+--- a/src/gallium/drivers/v3d/v3d_context.h
++++ b/src/gallium/drivers/v3d/v3d_context.h
+@@ -650,2 +650,3 @@
+         enum mesa_prim prim_mode;
++        enum mesa_prim raster_prim;
+ 
+--- a/src/gallium/drivers/v3d/v3d_program.c
++++ b/src/gallium/drivers/v3d/v3d_program.c
+@@ -1216,4 +1216,9 @@
+         }
+-        v3d_update_compiled_fs(v3d, prim_mode);
+-        v3d_update_compiled_gs(v3d, prim_mode);
++        /* Input assembly still uses prim_mode. The final geometry stage
++         * determines the fixed-function header and rasterization mode.
++         */
++        v3d->raster_prim = v3d->prog.bind_gs ?
++                v3d->prog.bind_gs->base.ir.nir->info.gs.output_primitive : prim_mode;
++        v3d_update_compiled_fs(v3d, v3d->raster_prim);
++        v3d_update_compiled_gs(v3d, v3d->raster_prim);
+         v3d_update_compiled_vs(v3d, prim_mode);
+@@ -1375,3 +1380,3 @@
+         v3d->prog.bind_gs = hwcso;
+-        v3d->dirty |= V3D_DIRTY_UNCOMPILED_GS;
++        v3d->dirty |= V3D_DIRTY_UNCOMPILED_GS | V3D_DIRTY_PRIM_MODE;
+ }
+--- a/src/gallium/drivers/v3d/v3dx_draw.c
++++ b/src/gallium/drivers/v3d/v3dx_draw.c
+@@ -495,3 +495,3 @@
+                         shader.point_size_in_shaded_vertex_data =
+-                                (info->mode == MESA_PRIM_POINTS &&
++                                (v3d->raster_prim == MESA_PRIM_POINTS &&
+                                  v3d->rasterizer->base.point_size_per_vertex);
+@@ -576,3 +576,3 @@
+                 shader.point_size_in_shaded_vertex_data =
+-                        (info->mode == MESA_PRIM_POINTS &&
++                        (v3d->raster_prim == MESA_PRIM_POINTS &&
+                          v3d->rasterizer->base.point_size_per_vertex);
+--- a/src/gallium/drivers/v3d/v3dx_emit.c
++++ b/src/gallium/drivers/v3d/v3dx_emit.c
+@@ -307,3 +307,3 @@
+                 const enum mesa_prim reduced_prim =
+-                        u_reduced_prim(v3d->prim_mode);
++                        u_reduced_prim(v3d->raster_prim);
+                 cl_emit(&job->bcl, CFG_BITS, config) {
+@@ -666,3 +666,3 @@
+                 if (so->num_targets) {
+-                        bool psiz_per_vertex = (v3d->prim_mode == MESA_PRIM_POINTS &&
++                        bool psiz_per_vertex = (v3d->raster_prim == MESA_PRIM_POINTS &&
+                                                 v3d->rasterizer->base.point_size_per_vertex);
+--- a/src/broadcom/compiler/v3d_nir_lower_io.c
++++ b/src/broadcom/compiler/v3d_nir_lower_io.c
+@@ -516,2 +516,4 @@
+                 state->psiz_vpm_offset = vpm_offset++;
++        else
++                state->psiz_vpm_offset = -1;
+ 

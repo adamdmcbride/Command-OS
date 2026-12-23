@@ -1,0 +1,19 @@
+--- a/src/gallium/drivers/v3d/patches/feedback.hpp
++++ b/src/gallium/drivers/v3d/patches/feedback.hpp
+@@ -65,8 +65,14 @@
+ static inline bool linked(const nir_shader &s,const pipe_stream_output_info &state){
+     pipe_stream_output_info expected;
+     if(!describe(s,expected,false)||expected.num_outputs!=state.num_outputs)return false;
+-    for(unsigned b=0;b<PIPE_MAX_SO_BUFFERS;b++)
+-        if(state.stride[b]!=expected.stride[b])return false;
++    for(unsigned b=0;b<PIPE_MAX_SO_BUFFERS;b++){
++        // A slot with only gl_SkipComponents has a linked stride but
++        // no outputs. Validate that stride without activating a target.
++        unsigned words=expected.stride[b];
++        if(!words&&s.xfb_info&&!(s.xfb_info->buffers_written&(1u<<b)))
++            words=s.info.xfb_stride[b];
++        if(words>64||state.stride[b]!=words)return false;
++    }
+     for(unsigned i=0;i<expected.num_outputs;++i){
+         const auto &a=expected.output[i];
+         bool found=false;

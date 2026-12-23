@@ -1,0 +1,169 @@
+--- a/src/gallium/drivers/crocus/crocus_ms.cpp
++++ b/src/gallium/drivers/crocus/crocus_ms.cpp
+@@ -45,6 +45,67 @@
+    return true;
+ }
+ 
++// RGBA16_UINT uses the Haswell typed 64-bit read/write path. Each
++// 128-bit texel occupies two consecutive half-texels within one Y column.
++// Keep the original pitch in bytes, API dimensions and sampler view.
++static bool typed64_enabled()
++{
++   static const bool enabled =
++      debug_get_bool_option("CROCUS_HSW_MS_TYPED64", false) &&
++      debug_get_bool_option("CROCUS_HSW_MS_Y128", false) &&
++      debug_get_bool_option("CROCUS_HSW_MS_I32", false);
++   return enabled && crocus_ms_enabled();
++}
++
++extern "C" bool
++crocus_ms_pair(isl_surf *s, isl_view *v, enum pipe_format format)
++{
++   if (!typed64_enabled() || format != PIPE_FORMAT_R32G32B32A32_SINT ||
++       v->format != ISL_FORMAT_RAW || s->tiling != ISL_TILING_Y0 ||
++       s->dim != ISL_SURF_DIM_2D || s->samples != 1 || s->levels != 1 ||
++       s->logical_level0_px.w > 8192 ||
++       isl_format_get_layout(s->format)->bpb != 128)
++      return false;
++   s->logical_level0_px.w *= 2;
++   s->phys_level0_sa.w *= 2;
++   s->format = v->format = ISL_FORMAT_R16G16B16A16_UINT;
++   return true;
++}
++
++// Use the same clamped surface index as Crocus uses for dynamic arrays.
++// The result has already been lowered to the hardware format.
++static nir_def *
++pair_io(nir_builder *b, nir_intrinsic_instr *in, nir_def *xy, nir_def *slice)
++{
++   const bool store = in->intrinsic == nir_intrinsic_image_deref_store;
++   nir_def *index = crocus_ms_index(b, nir_src_as_deref(in->src[0]));
++   nir_def *zero = nir_imm_int(b, 0);
++   nir_def *parts[4] = {};
++   for (int i = 0; i < 2; ++i) {
++      nir_def *x = nir_iadd_imm(b, nir_ishl_imm(b, nir_channel(b, xy, 0), 1), i);
++      nir_def *p = nir_vec4(b, x, nir_channel(b, xy, 1), slice, zero);
++      if (store) {
++         nir_def *a = nir_channel(b, in->src[3].ssa, i * 2);
++         nir_def *c = nir_channel(b, in->src[3].ssa, i * 2 + 1);
++         nir_def *value = nir_vec4(b, nir_iand_imm(b,a,65535), nir_ushr_imm(b,a,16),
++                                      nir_iand_imm(b,c,65535), nir_ushr_imm(b,c,16));
++         nir_image_store(b, index, p, zero, value, zero,
++                         .image_dim = GLSL_SAMPLER_DIM_2D, .image_array = true,
++                         .format = PIPE_FORMAT_R16G16B16A16_UINT,
++                         .access = nir_intrinsic_access(in), .src_type = nir_type_uint32);
++      } else {
++         nir_def *val = nir_image_load(b, 4, 32, index, p, zero, zero,
++                                       .image_dim = GLSL_SAMPLER_DIM_2D, .image_array = true,
++                                       .format = PIPE_FORMAT_R16G16B16A16_UINT,
++                                       .access = nir_intrinsic_access(in), .dest_type = nir_type_uint32);
++         for (int j = 0; j < 2; ++j)
++            parts[i*2+j] = nir_ior(b, nir_iand_imm(b, nir_channel(b,val,j*2),65535),
++                                      nir_ishl_imm(b, nir_channel(b,val,j*2+1),16));
++      }
++   }
++   return store ? nullptr : nir_vec(b, parts, 4);
++}
++
+ // HSW RGBA32I is wider than the typed image port. For a 16-byte pixel
+ // one Y-tile column is exactly one pixel wide and 32 rows high. Use the
+ // physical array pitch, including any padding after each logical slice.
+@@ -69,7 +130,12 @@
+    nir_def *y = nir_channel(b, xy, 1);
+    valid = nir_iand(b, valid, nir_ult(b, x, nir_channel(b, size, 0)));
+    valid = nir_iand(b, valid, nir_ult(b, y, nir_channel(b, size, 1)));
+-   valid = nir_iand(b, valid, nir_ieq_imm(b, nir_channel(b, stride, 0), 16));
++   // stride.x is the physical binding element size. The driver sets
++   // it to 8 only for the paired typed surface. Keep RAW for wide views.
++   nir_def *typed = typed64_enabled() ?
++      nir_ieq_imm(b, nir_channel(b, stride, 0), 8) : nullptr;
++   auto *eligible = nir_ieq_imm(b, nir_channel(b, stride, 0), 16);
++   valid = nir_iand(b, valid, typed ? nir_ior(b, eligible, typed) : eligible);
+    x = nir_iadd(b, x, nir_channel(b, off, 0));
+    y = nir_iadd(b, y, nir_channel(b, off, 1));
+    y = nir_iadd(b, y, nir_imul(b, slice, nir_channel(b, stride, 3)));
+@@ -82,14 +148,25 @@
+                                       bit, nir_imm_int(b, 0)));
+ 
+    nir_push_if(b, valid);
++   nir_def *pair = nullptr;
++   if (typed) {
++      nir_push_if(b, typed);
++      pair = pair_io(b, in, xy, slice);
++      nir_push_else(b, nullptr);
++   }
+    if (in->intrinsic == nir_intrinsic_image_deref_store) {
+       nir_image_deref_store_raw_intel(b, img, addr, in->src[3].ssa,
+                                       .access = nir_intrinsic_access(in));
++      if (typed) nir_pop_if(b, nullptr);
+       nir_pop_if(b, nullptr);
+       nir_instr_remove(&in->instr);
+    } else {
+       nir_def *raw = nir_image_deref_load_raw_intel(b, 4, 32, img, addr,
+                                                     .access = nir_intrinsic_access(in));
++      if (typed) {
++         nir_pop_if(b, nullptr);
++         raw = nir_if_phi(b, pair, raw);
++      }
+       nir_push_else(b, nullptr);
+       nir_def *zero = nir_imm_zero(b, 4, 32);
+       nir_pop_if(b, nullptr);
+--- a/src/gallium/drivers/crocus/crocus_program.c
++++ b/src/gallium/drivers/crocus/crocus_program.c
+@@ -283,6 +283,13 @@
+    return nir_umin(b, offset, nir_imm_int(b, array_size - elem_size));
+ }
+ 
++nir_def *
++crocus_ms_index(nir_builder *b, nir_deref_instr *deref)
++{
++   nir_variable *var = nir_deref_instr_get_variable(deref);
++   return nir_iadd_imm(b, get_aoa_deref_offset(b, deref, 1), var->data.driver_location);
++}
++
+ static bool
+ crocus_lower_storage_image_derefs_instr(nir_builder *b,
+                                         nir_intrinsic_instr *intrin,
+--- a/src/gallium/drivers/crocus/crocus_ms.h
++++ b/src/gallium/drivers/crocus/crocus_ms.h
+@@ -5,6 +5,11 @@
+ #ifdef __cplusplus
+ extern "C" {
+ #endif
++struct nir_def;
++struct nir_builder;
++struct nir_deref_instr;
++struct nir_def *crocus_ms_index(struct nir_builder *, struct nir_deref_instr *);
++bool crocus_ms_pair(struct isl_surf *, struct isl_view *, enum pipe_format);
+ struct nir_shader;
+ struct isl_surf;
+ struct isl_view;
+--- a/src/gallium/drivers/crocus/crocus_state.c
++++ b/src/gallium/drivers/crocus/crocus_state.c
+@@ -3135,6 +3135,8 @@
+                continue;
+             }
+             isl_surf_fill_image_param(&screen->isl_dev, param, &surf, &view);
++            if (use_ms && crocus_ms_pair(&surf, &view, img->format))
++               param->stride[0] = 8;
+             if (devinfo->verx10 == 75 && crocus_ms_enabled() && surf.dim == ISL_SURF_DIM_2D)
+                param->stride[2] = res->surf.samples;
+          } else {
+@@ -5419,6 +5421,8 @@
+       emit_null_surface(batch, &offset);
+       return offset;
+    }
++   if (isl_dev->info->verx10 == 75 && res->surf.samples > 1)
++      crocus_ms_pair(&image_surf, &image_view, iv->base.format);
+    if (res->base.b.target == PIPE_BUFFER) {
+       const struct isl_format_layout *fmtl = isl_format_get_layout(iv->view.format);
+       const unsigned cpp = iv->view.format == ISL_FORMAT_RAW ? 1 : fmtl->bpb / 8;
+@@ -5436,7 +5440,7 @@
+                             .mocs = crocus_mocs(res->bo, isl_dev)
+          );
+    } else {
+-      if (iv->view.format == ISL_FORMAT_RAW) {
++      if (image_view.format == ISL_FORMAT_RAW) {
+          isl_buffer_fill_state(isl_dev, surf_state,
+                                .address = crocus_state_reloc(batch, offset + isl_dev->ss.addr_offset,
+                                                              res->bo,

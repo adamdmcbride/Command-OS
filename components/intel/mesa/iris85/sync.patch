@@ -1,0 +1,112 @@
+--- a/blocks.hpp
++++ b/blocks.hpp
+@@ -122,6 +122,19 @@
+     ZSTD_freeCCtx(enc);
+     ZSTD_freeDCtx(dec);
+   }
++  // Complete a single inode's dirty writes in the volatile compressed store.
++  // encode() leaves a failed slot dirty and its previous encoding intact.
++  int sync_file(uint64_t file) {
++    if (file >= files)
++      return -EINVAL;
++    for (auto &s : slots) {
++      if (!s.dirty || s.id / count != file)
++        continue;
++      if (int r = encode(s))
++        return r;
++    }
++    return 0;
++  }
+   int transfer(unsigned file, uint64_t pos, void *data, size_t n, bool write) {
+     if (file >= files || pos > size || n > size - pos || (!data && n))
+       return -EINVAL;
+--- a/volume.cpp
++++ b/volume.cpp
+@@ -7,6 +7,10 @@
+ using namespace compressed;
+ namespace {
+ std::unique_ptr<Store> store;
++unsigned long syncs = 0, sync_errors = 0;
++struct Times { timespec access{}, modified{}, changed{}; };
++Times times[files];
++unsigned long updates = 0;
+ int number(const char *path) {
+   constexpr char hex[] = "0123456789abcdef";
+   if (!path || path[0] != '/' || !path[1] || path[2])
+@@ -14,6 +18,32 @@
+   auto p = strchr(hex, path[1]);
+   return p ? int(p - hex) : -1;
+ }
++// Linux writes the inode timestamps before invoking fsync in writeback mode.
++int timestamps(const char *name, const timespec tv[2], fuse_file_info *) {
++  const int n = number(name);
++  if (n < 0)
++    return -ENOENT;
++  timespec now{};
++  if (clock_gettime(CLOCK_REALTIME, &now))
++    return -errno;
++  Times next = times[n];
++  for (unsigned i : {0u, 1u}) {
++    auto &dst = i ? next.modified : next.access;
++    if (!tv || tv[i].tv_nsec == UTIME_NOW)
++      dst = now;
++    else if (tv[i].tv_nsec != UTIME_OMIT) {
++      if (tv[i].tv_nsec < 0 || tv[i].tv_nsec >= 1000000000L)
++        return -EINVAL;
++      dst = tv[i];
++    }
++  }
++  if (tv && tv[0].tv_nsec == UTIME_OMIT && tv[1].tv_nsec == UTIME_OMIT)
++    return 0;
++  next.changed = now;
++  times[n] = next;
++  ++updates;
++  return 0;
++}
+ int attributes(const char *name, struct stat *st, fuse_file_info *) {
+   *st = {};
+   st->st_uid = getuid();
+@@ -23,8 +53,12 @@
+     st->st_nlink = 2;
+     return 0;
+   }
+-  if (number(name) < 0)
++  const int n = number(name);
++  if (n < 0)
+     return -ENOENT;
++  st->st_atim = times[n].access;
++  st->st_mtim = times[n].modified;
++  st->st_ctim = times[n].changed;
+   st->st_mode = S_IFREG | 0600;
+   st->st_nlink = 1;
+   st->st_size = size;
+@@ -66,6 +100,16 @@
+   ops.init = start;
+   ops.getattr = attributes;
+   ops.open = openFile;
++  ops.utimens = timestamps;
++  ops.fsync = [](const char *, int, fuse_file_info *f) {
++    ++syncs;
++    int r = store->sync_file(f->fh);
++    if (r) {
++      ++sync_errors;
++      fprintf(stderr, "store error=%d on sync\n", r);
++    }
++    return r;
++  };
+   ops.read = [](const char *, char *p, size_t n, off_t pos, fuse_file_info *f) {
+     return accessFile(f, pos, p, n, false);
+   };
+@@ -77,10 +121,11 @@
+        options[] = "-odefault_permissions,nosuid,nodev,noexec";
+   char *args[] = {argv[0], foreground, serial, options, argv[1], nullptr};
+   int r = fuse_main(5, args, &ops, nullptr);
++  fprintf(stderr, "updates=%lu syncs=%lu sync_errors=%lu\n", updates, syncs, sync_errors);
+   fprintf(stderr,
+           "volume rc=%d compressed_peak=%lu read=%lu written=%lu evicted=%lu "
+           "restored=%lu\n",
+           r, store->peak, store->read, store->written, store->evicted,
+           store->restored);
+-  return r;
++  return r ? r : int(sync_errors != 0);
+ }

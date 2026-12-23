@@ -1,0 +1,79 @@
+--- a/src/broadcom/compiler/nir_to_vir.c
++++ b/src/broadcom/compiler/nir_to_vir.c
+@@ -3426,7 +3426,8 @@
+                                  struct qreg offset_x,
+                                  struct qreg offset_y,
+                                  unsigned mode,
+-                                 const struct v3d_centroid_jacobian *centroid_j)
++                                 const struct v3d_centroid_jacobian *centroid_j,
++                                 struct qreg *weight)
+ {
+         /* nir_lower_io never emits load_interpolated_input for flat
+          * varyings.
+@@ -3463,21 +3464,35 @@
+         if (mode == INTERP_MODE_NOPERSPECTIVE)
+                 return vir_FADD(c, pInterp, C);
+ 
+-        struct qreg w = centroid_j ? c->payload_w_centroid : c->payload_w;
+-        struct qreg w_dx, w_dy;
+-        if (centroid_j) {
+-                ntq_get_centroid_adjusted_derivatives(c, centroid_j, w,
+-                                                      &w_dx, &w_dy);
+-        } else {
+-                w_dx = vir_FDX(c, w);
+-                w_dy = vir_FDY(c, w);
+-        }
++        /* W is the perspective multiplier. Its reciprocal, gl_FragCoord.w,
++         * is the screen-linear denominator. Differentiate that plane before
++         * applying the requested displacement, then invert at the target.
++         * All channels of this load share the same target and origin.
++         */
++        if (weight->file == QFILE_NULL) {
++                struct qreg w = centroid_j ? c->payload_w_centroid : c->payload_w;
++                struct qreg denom = vir_RECIP(c, w);
++                struct qreg dx, dy;
++                if (centroid_j) {
++                        ntq_get_centroid_adjusted_derivatives(c, centroid_j, denom,
++                                                              &dx, &dy);
++                } else {
++                        dx = vir_FDX(c, denom);
++                        dy = vir_FDY(c, denom);
++                }
+ 
+-        struct qreg wInterp =
+-                vir_FADD(c, w, vir_FADD(c, vir_FMUL(c, w_dx, scaleX),
+-                                           vir_FMUL(c, w_dy, scaleY)));
++                struct qreg delta = vir_FADD(c, vir_FMUL(c, dx, scaleX),
++                                               vir_FMUL(c, dy, scaleY));
++                struct qreg target = vir_RECIP(c, vir_FADD(c, denom, delta));
++                /* Preserve the original multiplier for zero displacement
++                 * and constant W, avoiding a reciprocal round trip.
++                 */
++                vir_set_pf(c, vir_FMOV_dest(c, vir_nop_reg(), delta),
++                           V3D_QPU_PF_PUSHZ);
++                *weight = vir_SEL(c, V3D_QPU_COND_IFA, w, target);
++        }
+ 
+-        return vir_FADD(c, vir_FMUL(c, pInterp, wInterp), C);
++        return vir_FADD(c, vir_FMUL(c, pInterp, *weight), C);
+ }
+ 
+ static void
+@@ -4320,6 +4335,7 @@
+                  */
+                 struct v3d_centroid_jacobian centroid_j;
+                 bool centroid_j_valid = false;
++                struct qreg weight[2] = { c->undef, c->undef };
+ 
+                 for (int i = 0; i < instr->num_components; i++) {
+                         const uint32_t input_idx =
+@@ -4360,7 +4376,8 @@
+                                                                offset_x, offset_y,
+                                                                interp_mode,
+                                                                centroid ?
+-                                                               &centroid_j : NULL);
++                                                               &centroid_j : NULL,
++                                                               &weight[centroid]);
+                         ntq_store_def(c, &instr->def, i, result);
+                 }
+                 break;

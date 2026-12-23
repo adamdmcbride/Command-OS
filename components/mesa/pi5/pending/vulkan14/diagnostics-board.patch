@@ -1,0 +1,60 @@
+--- ../floor-c1/floor.cpp	2026-12-17 11:04:55
++++ floor.cpp	2026-12-17 11:31:21
+@@ -92,14 +92,17 @@
+ }
+ static bool process(const char *dir,const char *expected){
+     char p[96],buf[1024];struct stat st{};
+-    if(stat(dir,&st) || st.st_uid!=1000) return false;
++    if(stat(dir,&st) || st.st_uid!=1000) return reject("process_identity");
+     snprintf(p,sizeof p,"%s/stat",dir);
+-    if(take(p,buf,sizeof buf)<0) return false;
++    if(take(p,buf,sizeof buf)<0) return reject("process_stat");
+     const char *q=strrchr(buf,')');
+-    if(!q || q[1]!=' ' || !q[2] || !strchr("RS",q[2])) return false;
++    if(!q || q[1]!=' ' || !q[2])return reject("process_record");
++    if(!strchr("RS",q[2]))return reject(!strcmp(dir,"/proc/711")?"kwin_state":"owner_state",q[2]);
+     q+=2;
+-    for(int i=3;i<22;++i){q=strchr(q,' ');if(!q)return false;++q;}
+-    return strspn(q,"0123456789")==strlen(expected) && !strncmp(q,expected,strlen(expected));
++    for(int i=3;i<22;++i){q=strchr(q,' ');if(!q)return reject("process_fields",i);++q;}
++    if(strspn(q,"0123456789")!=strlen(expected) || strncmp(q,expected,strlen(expected)))
++        return reject("process_start");
++    return true;
+ }
+ #define APP "/user.slice/user-1000.slice/user@1000.service/app.slice/"
+ bool leases(pid_t parent,int fd,const char *suffix){
+@@ -145,8 +148,12 @@
+     bool operator_alive(){
+         char p[96];
+         snprintf(p,sizeof p,"%s/cgroup",operator_dir);
+-        return process(operator_dir,stamp) && exact(p,owner_group) && locks() &&
+-            leases(owner,8," 103:01:452305 0 EOF\n") && leases(owner,9," 00:42:60 0 EOF\n");
++        if(!process(operator_dir,stamp))return false;
++        if(!exact(p,owner_group))return reject("owner_group");
++        if(!locks())return reject("lock_identity");
++        if(!leases(owner,8," 103:01:452305 0 EOF\n"))return reject("bench_lease");
++        if(!leases(owner,9," 00:42:60 0 EOF\n"))return reject("game_lease");
++        return true;
+     }
+     bool locks(){
+         return lease(b,BENCH,259,1,452305,0644) && lease(g,GAME,0,66,60,0600);
+@@ -159,7 +166,7 @@
+            strlen(id)!=32 || strspn(id,"0123456789abcdef")!=32 ||
+            !*pid || strlen(pid)>7 || strspn(pid,"0123456789")!=strlen(pid) ||
+            !*stamp || strlen(stamp)>18 || strspn(stamp,"0123456789")!=strlen(stamp) ||
+-           !exact("/proc/self/cgroup","0::/system.slice/vk14-floor-c02.service\n")) return false;
++           !exact("/proc/self/cgroup","0::/system.slice/vk14-floor-d02.service\n")) return false;
+         snprintf(operator_dir,sizeof operator_dir,"/proc/%s",pid);
+         const char *kind=getenv("FLOOR_KIND"),*idx=getenv("FLOOR_INDEX");
+         if(!kind || !idx || !*idx || strlen(idx)>2 || strspn(idx,"0123456789")!=strlen(idx) ||
+@@ -167,8 +174,8 @@
+         live=!strcmp(kind,"live");
+         if(!live && strcmp(kind,"abi"))return false;
+         owner=atoi(pid);
+-        snprintf(work,sizeof work,"/sys/fs/cgroup" APP "vk14-f%02dc-02.service",atoi(idx));
+-        if(live)snprintf(owner_group,sizeof owner_group,"0::" APP "vk14-f%02dc-owner-02.service\n",atoi(idx));
++        snprintf(work,sizeof work,"/sys/fs/cgroup" APP "vk14-f%02dd-02.service",atoi(idx));
++        if(live)snprintf(owner_group,sizeof owner_group,"0::" APP "vk14-f%02dd-owner-02.service\n",atoi(idx));
+         else {
+             char path[96],expected[128];unsigned session=0;
+             snprintf(path,sizeof path,"%s/cgroup",operator_dir);

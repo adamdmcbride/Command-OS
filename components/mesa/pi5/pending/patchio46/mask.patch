@@ -1,0 +1,18 @@
+--- a/src/gallium/drivers/v3d/patches/dispatch.cpp
++++ b/src/gallium/drivers/v3d/patches/dispatch.cpp
+@@ -630,6 +630,15 @@
+             grid.mask=VARYING_BIT_POS|(draw.control->info.outputs_written&(control::Grid::generic|control::Grid::clip));
++            if (grid.mask&control::Grid::clip) {
++                fprintf(stderr, "CLIP_GRID %llx %llx %llx %u %u %u %u %u %u\n",
++                    (unsigned long long)draw.control->info.outputs_written,
++                    (unsigned long long)draw.evaluation->info.inputs_read,
++                    (unsigned long long)grid.mask, grid.out, grid.vertex_stride(), grid.stride(),
++                    grid.output_offset(VARYING_SLOT_CLIP_DIST0),
++                    grid.output_offset(VARYING_SLOT_CLIP_DIST1),
++                    grid.output_offset(VARYING_SLOT_VAR2));
++            }
+             if(pos>=count) return PATCH_CAPACITY;
+             auto status=batches[pos++].setup(ctx,draw,grid,b,used,source.get(),f,idx,scratch,scatter,ids);
+             if(status!=PATCH_OK) return status;
+         }
+         instance+=instances;

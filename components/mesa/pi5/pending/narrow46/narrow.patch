@@ -1,0 +1,16 @@
+--- a/src/compiler/glsl/float64.glsl
++++ b/src/compiler/glsl/float64.glsl
+@@ -1266,7 +1266,12 @@
+          return __packFloat32(zSign, 0xFF, 0u) - float(roundIncrement == 0);
+       int count = -zExp;
+       bool zexp_lt0 = zExp < 0;
+-      uint zFrac_lt0 = mix(uint(zFrac != 0u), (zFrac>>count) | uint((zFrac<<((-count) & 31)) != 0u), (-zExp) < 32);
++      /* mix evaluates both operands. Limit the word shift, even for
++       * normal values and distances of a whole word or more.
++       */
++      uint shifted = zFrac >> (count & 31);
++      uint sticky = uint((zFrac << ((-count) & 31)) != 0u);
++      uint zFrac_lt0 = mix(uint(zFrac != 0u), shifted | sticky, count < 32);
+       zFrac = mix(zFrac, zFrac_lt0, zexp_lt0);
+       roundBits = mix(roundBits, int(zFrac) & 0x7f, zexp_lt0);
+       zExp = mix(zExp, 0, zexp_lt0);

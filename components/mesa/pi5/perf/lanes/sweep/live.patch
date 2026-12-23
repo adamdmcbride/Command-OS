@@ -1,0 +1,5 @@
+--- a/live.hpp
++++ b/live.hpp
+@@ -12 +12 @@
+-constexpr unsigned lastStep = 38;
++constexpr unsigned lastStep = 82;

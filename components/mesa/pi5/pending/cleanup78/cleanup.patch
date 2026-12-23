@@ -1,0 +1,244 @@
+--- a/device/legacy.cpp
++++ b/device/legacy.cpp
+@@ -200,7 +200,7 @@
+             (s.output<<24)|(b<<16)|(a<<8)|source};
+ }
+ 
+-static void verify(Shape s,const Indices &vertices,unsigned stamp){
++static bool verify(Shape s,const Indices &vertices,unsigned stamp){
+     std::array<Pixel,side*side> data{};
+     glReadPixels(0,0,side,side,GL_RGBA_INTEGER,GL_UNSIGNED_INT,data.data());
+     CHECK(!glGetError());
+@@ -212,7 +212,8 @@
+         if(want!=got){
+             fprintf(stderr,"PIXEL x=%u y=%u got=%08x,%08x,%08x,%08x expected=%08x,%08x,%08x,%08x\n",
+                     x,row,got[0],got[1],got[2],got[3],want[0],want[1],want[2],want[3]);
+-            CHECK(false);
++            std::fprintf(stderr,"TESS_FAIL line=%d condition=false gl=%04x\n",__LINE__,glGetError());
++            return false;
+         }
+         pixels+=got!=clearValue;
+         for(GLuint word:got)hash=(hash^word)*1099511628211ull;
+@@ -220,11 +221,12 @@
+     CHECK(pixels==vertices.size()/s.input*std::max(2u,s.output));
+     printf("CHECK pixels=%u untouched=%u hash=%016llx\n",pixels,side*side-pixels,
+            static_cast<unsigned long long>(hash));
++    return true;
+ }
+ 
+ #endif
+ 
+-static void exercise(Shape s){
++static bool exercise(Shape s){
+     GLuint p=makeProgram(s.output);
+     glUseProgram(p);
+     const auto loc=glGetUniformLocation(p,"stamp");
+@@ -233,7 +235,8 @@
+     GLint width=0;
+     glGetIntegerv(GL_PATCH_VERTICES,&width);
+     CHECK(!glGetError()&&width==GLint(s.input));
+-    for(unsigned step=0;step<std::size(cases);step++){
++    bool matched=true;
++    for(unsigned step=0;matched&&step<std::size(cases);step++){
+ #ifdef FIRST_FOUR
+         if(step>=2)break;
+ #endif
+@@ -268,7 +271,10 @@
+ #else
+             glFinish();
+             CHECK(!glGetError());
+-            verify(s,vertices,stamp);
++            if(!verify(s,vertices,stamp)){
++                matched=false;
++                break;
++            }
+ #endif
+ #ifdef FIRST_FOUR
+             if(stamp==4)break;
+@@ -277,10 +283,11 @@
+     }
+     glUseProgram(0);
+     glDeleteProgram(p);
+-    CHECK(!glGetError());
++    if(matched){CHECK(!glGetError());}
++    return matched;
+ }
+ 
+-static void run(){
++static bool run(){
+     requireExtension("GL_EXT_tessellation_shader");
+     requireExtension("GL_EXT_shader_io_blocks");
+     CHECK(patch);
+@@ -325,18 +332,20 @@
+     glViewport(0,0,side,side);
+     glDisable(GL_DITHER);
+     CHECK(!glGetError());
+-    exercise(shape);
++    const bool matched=exercise(shape);
+     glDisable(GL_PRIMITIVE_RESTART_FIXED_INDEX);
+     glDeleteBuffers(1,&ebo);
+     glDeleteFramebuffers(1,&fb);
+     glDeleteRenderbuffers(1,&rb);
+     glDeleteBuffers(1,&buffer);
+     glDeleteVertexArrays(1,&vao);
+-    CHECK(!glGetError());
++    if(matched){CHECK(!glGetError());}
++    else if(const auto err=glGetError())std::fprintf(stderr,"CLEANUP_FAIL gl=%04x\n",err);
++    return matched;
+ }
+ }
+ 
+-static void test(){
++static bool test(){
+     const auto r=reinterpret_cast<const char*>(glGetString(GL_RENDERER));
+     const auto v=reinterpret_cast<const char*>(glGetString(GL_VERSION));
+     check(r&&v,"identity");
+@@ -352,7 +361,7 @@
+     auto expected="OpenGL ES 3."+std::to_string(minor)+" Mesa 27.0.0-devel (git-5040b58efe)";
+     CHECK(expected==v);
+ #endif
+-    visibility::run();
++    return visibility::run();
+ }
+ 
+ int main(int argc,char**){
+@@ -370,7 +379,17 @@
+     auto ctx=eglCreateContext(d,EGL_NO_CONFIG_KHR,EGL_NO_CONTEXT,attrs);
+     CHECK(ctx&&eglMakeCurrent(d,EGL_NO_SURFACE,EGL_NO_SURFACE,ctx));
+     patch=reinterpret_cast<decltype(patch)>(eglGetProcAddress("glPatchParameteriEXT"));
+-    test();
++    if(!test()){
++        // Readback completed. Keep the original pixel failure even if one
++        // teardown call fails, and still attempt the other cleanup steps.
++        auto cleanup=[](EGLBoolean ok,const char *where){
++            if(!ok)std::fprintf(stderr,"CLEANUP_FAIL %s egl=%04x\n",where,eglGetError());
++        };
++        cleanup(eglMakeCurrent(d,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT),"unbind");
++        cleanup(eglDestroyContext(d,ctx),"destroy");
++        cleanup(eglTerminate(d),"terminate");
++        return 2;
++    }
+ #ifndef TRACE_ONLY
+     glFinish();
+     CHECK(!glGetError());
+--- a/device/core.cpp
++++ b/device/core.cpp
+@@ -207,7 +207,7 @@
+             (s.output<<24)|(b<<16)|(a<<8)|source};
+ }
+ 
+-static void verify(Shape s,const Indices &vertices,unsigned stamp){
++static bool verify(Shape s,const Indices &vertices,unsigned stamp){
+     std::array<Pixel,side*side> data{};
+     glReadPixels(0,0,side,side,GL_RGBA_INTEGER,GL_UNSIGNED_INT,data.data());
+     CHECK(!glGetError());
+@@ -219,7 +219,8 @@
+         if(want!=got){
+             fprintf(stderr,"PIXEL x=%u y=%u got=%08x,%08x,%08x,%08x expected=%08x,%08x,%08x,%08x\n",
+                     x,row,got[0],got[1],got[2],got[3],want[0],want[1],want[2],want[3]);
+-            CHECK(false);
++            std::fprintf(stderr,"TESS_FAIL line=%d condition=false gl=%04x\n",__LINE__,glGetError());
++            return false;
+         }
+         pixels+=got!=clearValue;
+         for(GLuint word:got)hash=(hash^word)*1099511628211ull;
+@@ -227,11 +228,12 @@
+     CHECK(pixels==vertices.size()/s.input*std::max(2u,s.output));
+     printf("CHECK pixels=%u untouched=%u hash=%016llx\n",pixels,side*side-pixels,
+            static_cast<unsigned long long>(hash));
++    return true;
+ }
+ 
+ #endif
+ 
+-static void exercise(Shape s){
++static bool exercise(Shape s){
+     GLuint p=makeProgram(s.output);
+     glUseProgram(p);
+     const auto loc=glGetUniformLocation(p,"stamp");
+@@ -240,7 +242,8 @@
+     GLint width=0;
+     glGetIntegerv(GL_PATCH_VERTICES,&width);
+     CHECK(!glGetError()&&width==GLint(s.input));
+-    for(unsigned step=0;step<std::size(cases);step++){
++    bool matched=true;
++    for(unsigned step=0;matched&&step<std::size(cases);step++){
+         const unsigned slots=cases[step].slots;
+         auto elements=makeElements(s.input,step);
+         auto kept=completePatches(elements,s.input);
+@@ -286,16 +289,20 @@
+ #else
+             glFinish();
+             CHECK(!glGetError());
+-            verify(s,vertices,stamp);
++            if(!verify(s,vertices,stamp)){
++                matched=false;
++                break;
++            }
+ #endif
+         }
+     }
+     glUseProgram(0);
+     glDeleteProgram(p);
+-    CHECK(!glGetError());
++    if(matched){CHECK(!glGetError());}
++    return matched;
+ }
+ 
+-static void run(){
++static bool run(){
+     const char *lang=reinterpret_cast<const char *>(glGetString(GL_SHADING_LANGUAGE_VERSION));
+     CHECK(lang&&std::strstr(lang,"GLSL ES 3.20"));
+     CHECK(patch);
+@@ -350,18 +357,20 @@
+     glViewport(0,0,side,side);
+     glDisable(GL_DITHER);
+     CHECK(!glGetError());
+-    exercise(shape);
++    const bool matched=exercise(shape);
+     glDisable(GL_PRIMITIVE_RESTART_FIXED_INDEX);
+     glDeleteBuffers(1,&ebo);
+     glDeleteFramebuffers(1,&fb);
+     glDeleteRenderbuffers(1,&rb);
+     glDeleteBuffers(1,&buffer);
+     glDeleteVertexArrays(1,&vao);
+-    CHECK(!glGetError());
++    if(matched){CHECK(!glGetError());}
++    else if(const auto err=glGetError())std::fprintf(stderr,"CLEANUP_FAIL gl=%04x\n",err);
++    return matched;
+ }
+ }
+ 
+-static void test(){
++static bool test(){
+     const auto r=reinterpret_cast<const char*>(glGetString(GL_RENDERER));
+     const auto v=reinterpret_cast<const char*>(glGetString(GL_VERSION));
+     check(r&&v,"identity");
+@@ -377,7 +386,7 @@
+     auto expected="OpenGL ES 3."+std::to_string(minor)+" Mesa 27.0.0-devel (git-5040b58efe)";
+     CHECK(expected==v);
+ #endif
+-    visibility::run();
++    return visibility::run();
+ }
+ 
+ int main(int argc,char**){
+@@ -395,7 +404,17 @@
+     auto ctx=eglCreateContext(d,EGL_NO_CONFIG_KHR,EGL_NO_CONTEXT,attrs);
+     CHECK(ctx&&eglMakeCurrent(d,EGL_NO_SURFACE,EGL_NO_SURFACE,ctx));
+     patch=reinterpret_cast<decltype(patch)>(eglGetProcAddress("glPatchParameteri"));
+-    test();
++    if(!test()){
++        // Readback completed. Keep the original pixel failure even if one
++        // teardown call fails, and still attempt the other cleanup steps.
++        auto cleanup=[](EGLBoolean ok,const char *where){
++            if(!ok)std::fprintf(stderr,"CLEANUP_FAIL %s egl=%04x\n",where,eglGetError());
++        };
++        cleanup(eglMakeCurrent(d,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT),"unbind");
++        cleanup(eglDestroyContext(d,ctx),"destroy");
++        cleanup(eglTerminate(d),"terminate");
++        return 2;
++    }
+ #ifndef TRACE_ONLY
+     glFinish();
+     CHECK(!glGetError());

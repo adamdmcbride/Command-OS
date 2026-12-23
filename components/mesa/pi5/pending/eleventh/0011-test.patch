@@ -1,0 +1,415 @@
+diff --git a/src/gallium/meson.build b/src/gallium/meson.build
+index 0a89af7..47443de 100644
+--- a/src/gallium/meson.build
++++ b/src/gallium/meson.build
+@@ -268,3 +268,5 @@ if with_torx
+   subdir('frontends/torx')
+   subdir('targets/torx')
+ endif
++
++subdir('patch-pipeline')
+diff --git a/src/gallium/patch-pipeline/cases.hpp b/src/gallium/patch-pipeline/cases.hpp
+new file mode 100644
+index 0000000..bdba8aa
+--- /dev/null
++++ b/src/gallium/patch-pipeline/cases.hpp
+@@ -0,0 +1,97 @@
++// SPDX-License-Identifier: MIT
++#pragma once
++#include <array>
++#include <cmath>
++#include <cstdint>
++#include <cstring>
++#include <vector>
++#include <algorithm>
++namespace trial {
++struct Case {
++    unsigned columns,width,domain,mode,cw,index_size;
++    int bias;
++    unsigned points;
++    unsigned size()const{return columns*width;}
++    unsigned W()const{return columns*32;}
++    static constexpr unsigned H=64;
++    static constexpr unsigned first=3,offset=16,stride=24;
++    unsigned front;
++    unsigned triangle()const{return front+size()+1;}
++    unsigned batches()const{return columns<=8?1:2*((columns+15)/16);}
++    std::vector<float> data;
++    std::vector<uint8_t> indices;
++    Case(unsigned n,unsigned w,unsigned d,unsigned m,unsigned b,unsigned size,int shift,unsigned pts=0,unsigned vertex=5)
++        :columns(n),width(w),domain(d),mode(m),cw(b),index_size(size),bias(shift),points(pts),front(vertex),
++         data((offset+(n*w+front+4)*stride)/4,-8.f),
++         indices((((n*w+first)*size+3)&~3u)+4,0xff){
++        auto set=[&](unsigned k,float x,float y,float z,float t){
++            auto v=&data[(offset+k*stride)/4];
++            v[0]=(x+float(k)/128)*.5f;v[1]=y;v[2]=z;v[3]=t;
++        };
++        set(triangle(),-1,-1,0,1);set(triangle()+1,3,-1,0,1);set(triangle()+2,-1,3,0,1);
++        for(unsigned i=0;i<n*w;i++){
++            const unsigned cell=i/w,j=i%w;
++            unsigned k=front+(size?(n*w-1-i):i);
++            if(size){
++                auto raw=unsigned(int(k)-shift);
++                if(size<4 && raw>=(1u<<(8*size)))std::abort();
++                std::memcpy(&indices[(i+first)*size],&raw,size);
++            }
++            const float levels[4]={cell%3==2?0.f:cell%3?2.125f:1.f,7.5f,5.125f,8.875f};
++            if(points)set(k,-1.f+2.f*cell/n,-1,cell%3==2&&!j?0.f:float(points),float(points));
++            else set(k,-1.f+2.f*cell/n,-1,j<4?levels[j]:1.f,j==w-1?12.5f:3.25f);
++        }
++    }
++    bool hit(unsigned x,unsigned y)const{
++        auto cell=x/32;
++        if(cell%3==2)return false;
++        if(points){
++            const int offset=points==3?4:3;
++            const int u=int(x%32)-offset,v=int(y%32)-offset,edge=int(points)*6;
++            if(u<0 || v<0 || u>edge || v>edge) return false;
++            if(domain==0)return u%6==0 && v%6==0;
++            if(domain==2)return u%6==0 && v%6==0 && v<edge;
++            if(u+v>edge)return false;
++            if(!u||!v||u+v==edge)return u%6==0 && v%6==0;
++            // For factors 3 and 4 the first triangular ring starts four pixels inward.
++            int w=edge-u-v;
++            if(points==4 && u==8 && v==8)return true;
++            return std::min({u,v,w})==4 && (u-4)%6==0 && (v-4)%6==0;
++        }
++        if(domain==1)return x%32+y%32<31;
++        if(domain!=2)return true;
++        return y%32==0 || (cell%3==1 && (y%32==10 || y%32==21));
++    }
++    unsigned compare(const uint8_t *data,unsigned pitch,bool solid=false)const{
++        unsigned errors=0;
++        for(unsigned y=0;y<H;y++)for(unsigned x=0;x<W();x++){
++            bool green=solid||hit(x,y);
++            const auto v=data+y*pitch+x*4;
++            if(v[0]!=(green?0:255)||v[1]!=(green?255:0)||v[2]||v[3]!=255){
++                if(errors<2)fprintf(stderr,"pixel %u %u want=%d got=%u,%u,%u,%u\n",x,y,green,v[0],v[1],v[2],v[3]);
++                errors++;
++            }
++        }
++        return errors;
++    }
++};
++template<class Fn> static void suite(Fn run) {
++    for(unsigned d=0;d<3;d++)for(unsigned m=0;m<3;m++)for(unsigned cw=0;cw<(d==2?1:2);cw++){
++        run(Case(3,4,d,m,cw,0,0));
++        run(Case(3,16,d,m,cw,1,-3));
++        run(Case(3,17,d,m,cw,2,4));
++        run(Case(3,32,d,m,cw,4,-4));
++    }
++    for(unsigned d=0;d<3;d++)for(unsigned m=0;m<3;m++) {
++        run(Case(3,17,d,m,0,4,4,m==2?3:4));
++        run(Case(17,4,d,m,0,2,-3,m==2?3:4));
++    }
++    for(unsigned w:{4u,16u,17u,32u})for(unsigned f:{0u,1u,3u,4u,5u,7u,8u,9u,16u,32u,63u,64u})
++        for(unsigned size:{0u,2u})run(Case(3,w,0,0,0,size,0,0,f));
++    for(unsigned n:{1u,8u,9u,16u,17u,33u}){
++        run(Case(n,4,0,1,0,2,-3));
++        run(Case(n,4,1,2,1,0,0));
++        run(Case(n,4,2,0,0,1,3));
++    }
++}
++}
+diff --git a/src/gallium/patch-pipeline/meson.build b/src/gallium/patch-pipeline/meson.build
+new file mode 100644
+index 0000000..d32b53b
+--- /dev/null
++++ b/src/gallium/patch-pipeline/meson.build
+@@ -0,0 +1,9 @@
++# SPDX-License-Identifier: MIT
++executable('patch-pipeline',
++  files('pipeline.cpp'),
++  build_by_default : false,
++  include_directories : [inc_gallium, inc_gallium_aux, inc_src, inc_include],
++  link_with : [libgallium],
++  dependencies : [idep_nir, idep_vtn, idep_mesautil, idep_xmlconfig, driver_v3d, dep_m, dep_dl, dep_libdrm, dep_thread],
++  cpp_args : ['-std=c++17', '-Wno-narrowing', '-fmax-errors=4'],
++)
+diff --git a/src/gallium/patch-pipeline/pipeline.cpp b/src/gallium/patch-pipeline/pipeline.cpp
+new file mode 100644
+index 0000000..c6851e9
+--- /dev/null
++++ b/src/gallium/patch-pipeline/pipeline.cpp
+@@ -0,0 +1,56 @@
++// SPDX-License-Identifier: MIT
++#include "pipe/p_screen.h"
++#include "pipe/p_context.h"
++#include "compiler/nir/nir_builder.h"
++extern "C" {
++#include "gallium/winsys/v3d/drm/v3d_drm_public.h"
++}
++#include <fcntl.h>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <unistd.h>
++#define REQUIRE(x) do { if(!(x)){std::fprintf(stderr,"line %d failed: %s\n",__LINE__,#x);std::exit(2);} } while(false)
++#include "util/xmlconfig.h"
++#include "util/driconf.h"
++static driOptionCache opts{},opts_info{};
++static pipe_screen *screen(){
++        auto mod=std::getenv("LD_PRELOAD");
++        REQUIRE(mod && std::strstr(mod,"libv3d_noop_drm_shim.so"));
++        int fd=open("/dev/dri/renderD128",O_RDWR|O_CLOEXEC);
++        REQUIRE(fd>=0);
++        static const driOptionDescription choices[]={
++#include "gallium/drivers/v3d/driinfo_v3d.h"
++        };
++        driParseOptionInfo(&opts_info,choices,ARRAY_SIZE(choices));
++        pipe_screen_config config{};
++        config.options=&opts;config.options_info=&opts_info;
++        return v3d_drm_screen_create(fd,&config);
++
++}
++#include "runtime.hpp"
++int main(int argc,char**argv){
++    std::setvbuf(stdout,nullptr,_IOLBF,0);
++    REQUIRE(argc==2);bool v3d=!std::strcmp(argv[1],"fixture");
++    REQUIRE(v3d);
++    glsl_type_singleton_init_or_ref();
++    auto dev=screen();REQUIRE(dev);
++    auto name=dev->get_name(dev);REQUIRE(name);
++    printf("SCREEN name=%s physical=0\n",name);
++    REQUIRE(!strcmp(name,"V3D 7.1.10.2"));
++    auto ctx=dev->context_create(dev,nullptr,0);REQUIRE(ctx);
++    auto access=v3d_patch_access;
++    auto st=access(ctx,nullptr);
++    REQUIRE(st&&st->forward&&ctx->draw_vbo!=st->forward);
++    REQUIRE(!dev->shader_caps[MESA_SHADER_TESS_CTRL].max_instructions);
++    REQUIRE(!dev->shader_caps[MESA_SHADER_TESS_EVAL].max_instructions);
++    unsigned wrong=0;
++    trial::suite([&](const auto &t){wrong+=trial::run(ctx,v3d,t);});
++    printf("RESULT calls=%llu patches=%llu batches=%llu grids=%llu indirect=%llu errors=%u\n",
++        (unsigned long long)st->calls,(unsigned long long)st->patches,(unsigned long long)st->batches,
++        (unsigned long long)st->dispatched,(unsigned long long)st->indirect,wrong);
++    ctx->destroy(ctx);dev->destroy(dev);
++    if(v3d){driDestroyOptionCache(&opts);driDestroyOptionInfo(&opts_info);}
++    glsl_type_singleton_decref();
++    REQUIRE(!wrong);puts("PATCH_DRAW_PASS");
++}
+diff --git a/src/gallium/patch-pipeline/runtime.hpp b/src/gallium/patch-pipeline/runtime.hpp
+new file mode 100644
+index 0000000..1b421bd
+--- /dev/null
++++ b/src/gallium/patch-pipeline/runtime.hpp
+@@ -0,0 +1,219 @@
++// SPDX-License-Identifier: MIT
++#pragma once
++#include "compiler/spirv/nir_spirv.h"
++#include "util/u_inlines.h"
++#include "../drivers/v3d/patches/route.hpp"
++#include <array>
++#include <vector>
++#include <cstdint>
++static nir_shader *read_stage(pipe_screen *dev, const char *path, mesa_shader_stage stage){
++    auto file=fopen(path,"rb");REQUIRE(file);
++    REQUIRE(!fseek(file,0,SEEK_END));long len=ftell(file);
++    REQUIRE(len>0&&len<65536&&len%4==0);rewind(file);
++    std::vector<uint32_t> buf(len/4);REQUIRE(fread(buf.data(),4,buf.size(),file)==buf.size());
++    fclose(file);
++    spirv_to_nir_options opts{};opts.environment=NIR_SPIRV_OPENGL;
++    auto s=spirv_to_nir(buf.data(),buf.size(),nullptr,stage,"main",&opts,dev->nir_options[stage==MESA_SHADER_TESS_CTRL?MESA_SHADER_COMPUTE:MESA_SHADER_VERTEX]);
++    REQUIRE(s&&s->info.stage==stage);
++    nir_lower_returns(s);
++    nir_lower_vars_to_ssa(s);
++    nir_opt_deref(s);
++    nir_lower_system_values(s);
++    nir_shader_gather_info(s,nir_shader_get_entrypoint(s));
++    return s;
++}
++#include "util/u_sampler.h"
++#include "cases.hpp"
++namespace trial {
++static void *stage(pipe_context *ctx,nir_shader *nir){
++    auto dev=ctx->screen;
++    if(dev->finalize_nir)dev->finalize_nir(dev,nir,true);
++    pipe_shader_state st{};st.type=PIPE_SHADER_IR_NIR;st.ir.nir=nir;
++    auto id=nir->info.stage;
++    auto obj=id==MESA_SHADER_VERTEX?ctx->create_vs_state(ctx,&st):ctx->create_fs_state(ctx,&st);
++    REQUIRE(obj);return obj;
++}
++static nir_shader *solid(pipe_screen *dev){
++    auto b=nir_builder_init_simple_shader(MESA_SHADER_FRAGMENT,dev->nir_options[MESA_SHADER_FRAGMENT],"solid");
++    auto color=nir_variable_create(b.shader,nir_var_shader_out,glsl_vec4_type(),"color");
++    color->data.location=FRAG_RESULT_DATA0;
++    color->data.driver_location=0;
++    b.shader->num_outputs=1;
++    nir_store_var(&b,color,nir_imm_vec4(&b,0,1,0,1),15);
++    nir_shader_gather_info(b.shader,nir_shader_get_entrypoint(b.shader));
++    return b.shader;
++}
++
++static void *shader(pipe_context *c,const char *path,mesa_shader_stage kind){
++    auto s=read_stage(c->screen,path,kind);
++    if(kind==MESA_SHADER_VERTEX)return stage(c,s);
++    pipe_shader_state desc{};desc.type=PIPE_SHADER_IR_NIR;desc.ir.nir=s;
++    auto create=kind==MESA_SHADER_TESS_CTRL?c->create_tcs_state:c->create_tes_state;
++    auto shader=create(c,&desc);
++    REQUIRE(shader);
++    return shader;
++}
++struct Buffer {
++    pipe_resource *res;
++    Buffer(pipe_context *ctx,unsigned length,unsigned bind,const void *src) {
++        res=pipe_buffer_create(ctx->screen,bind|PIPE_BIND_SHADER_BUFFER,PIPE_USAGE_DEFAULT,length);
++        REQUIRE(res);pipe_buffer_write(ctx,res,0,length,src);
++    }
++    ~Buffer(){pipe_resource_reference(&res,nullptr);}
++};
++static void *compute_sentinel(pipe_context *ctx) {
++    auto b=nir_builder_init_simple_shader(MESA_SHADER_COMPUTE,ctx->screen->nir_options[MESA_SHADER_COMPUTE],"after_patch");
++    b.shader->info.num_ssbos=1;
++    b.shader->info.workgroup_size[0]=b.shader->info.workgroup_size[1]=b.shader->info.workgroup_size[2]=1;
++    nir_store_ssbo(&b,nir_imm_int(&b,0x1aceda7a),nir_imm_int(&b,0),nir_imm_int(&b,0),
++            .write_mask=1,.access=ACCESS_NON_READABLE,.align_mul=4);
++    nir_shader_gather_info(b.shader,nir_shader_get_entrypoint(b.shader));
++    if(ctx->screen->finalize_nir)ctx->screen->finalize_nir(ctx->screen,b.shader,true);
++    pipe_compute_state c{};c.ir_type=PIPE_SHADER_IR_NIR;c.prog=b.shader;
++    auto cs=ctx->create_compute_state(ctx,&c);REQUIRE(cs);return cs;
++}
++static int run(pipe_context *ctx,bool fixture,const Case &t){
++    auto access=v3d_patch_access;
++    unsigned W=t.W(),H=t.H;
++    pipe_resource desc{};desc.target=PIPE_TEXTURE_2D;desc.width0=W;desc.height0=H;
++    desc.depth0=1;desc.array_size=1;desc.format=PIPE_FORMAT_R8G8B8A8_UNORM;
++    desc.bind=PIPE_BIND_RENDER_TARGET|PIPE_BIND_SAMPLER_VIEW;desc.usage=PIPE_USAGE_DEFAULT;
++    auto color=ctx->screen->resource_create(ctx->screen,&desc);REQUIRE(color);
++    pipe_framebuffer_state fb{};fb.width=W;fb.height=H;fb.nr_cbufs=1;
++    fb.cbufs[0].format=color->format;fb.cbufs[0].texture=color;
++    ctx->set_framebuffer_state(ctx,&fb);
++    pipe_viewport_state vp{};vp.scale[0]=vp.translate[0]=W/2;vp.scale[1]=vp.translate[1]=H/2;
++    vp.scale[2]=vp.translate[2]=0.5f;ctx->set_viewport_states(ctx,0,1,&vp);
++    pipe_blend_state blend{};blend.rt[0].colormask=PIPE_MASK_RGBA;
++    auto bl=ctx->create_blend_state(ctx,&blend);REQUIRE(bl);ctx->bind_blend_state(ctx,bl);
++    pipe_depth_stencil_alpha_state depth{};
++    auto ds=ctx->create_depth_stencil_alpha_state(ctx,&depth);REQUIRE(ds);ctx->bind_depth_stencil_alpha_state(ctx,ds);
++    pipe_rasterizer_state raster{};
++    raster.half_pixel_center=raster.bottom_edge_rule=raster.depth_clip_near=raster.depth_clip_far=1;
++    raster.line_width=1;raster.point_size=1;
++    auto rs=ctx->create_rasterizer_state(ctx,&raster);REQUIRE(rs);ctx->bind_rasterizer_state(ctx,rs);
++
++    Buffer attr(ctx,t.data.size()*4,PIPE_BIND_VERTEX_BUFFER,t.data.data());
++    Buffer indices(ctx,t.indices.size(),PIPE_BIND_INDEX_BUFFER,t.indices.data());
++    pipe_vertex_element element{};element.src_format=PIPE_FORMAT_R32G32B32A32_FLOAT;
++    element.src_offset=4;element.src_stride=Case::stride;
++    auto ve=ctx->create_vertex_elements_state(ctx,1,&element);REQUIRE(ve);
++    ctx->bind_vertex_elements_state(ctx,ve);
++    pipe_vertex_buffer vb{};vb.buffer_offset=Case::offset-element.src_offset;vb.buffer.resource=attr.res;
++    ctx->set_vertex_buffers(ctx,1,&vb);
++    if(ctx->set_sample_mask)ctx->set_sample_mask(ctx,~0u);
++    auto vertex=shader(ctx,"compiled/pre.spv",MESA_SHADER_VERTEX);
++    ctx->bind_vs_state(ctx,vertex);
++    char name[120];
++    snprintf(name,sizeof name,"compiled/ctrl-%u.spv",t.width);
++    auto tc=shader(ctx,name,MESA_SHADER_TESS_CTRL);
++    snprintf(name,sizeof name,t.points?"compiled/points-%u-%u-%u-%u.spv":"compiled/domain-%u-%u-%u-%u.spv",t.columns,t.domain,t.mode,t.cw);
++    auto te=shader(ctx,name,MESA_SHADER_TESS_EVAL);
++    ctx->bind_tcs_state(ctx,tc);ctx->bind_tes_state(ctx,te);
++    ctx->set_patch_vertices(ctx,t.width);
++    auto fragment=stage(ctx,solid(ctx->screen));ctx->bind_fs_state(ctx,fragment);
++    auto compute=compute_sentinel(ctx);ctx->bind_compute_state(ctx,compute);
++    uint32_t pad[16]{};Buffer data(ctx,sizeof pad,PIPE_BIND_SAMPLER_VIEW,pad);
++    pipe_shader_buffer prior[4]={{data.res,0,16},{},{},{data.res,32,16}};
++    ctx->set_shader_buffers(ctx,MESA_SHADER_COMPUTE,0,4,prior,1);
++    pipe_sampler_state ss{};
++    ss.wrap_s=ss.wrap_t=ss.wrap_r=PIPE_TEX_WRAP_CLAMP_TO_EDGE;
++    ss.min_img_filter=ss.mag_img_filter=PIPE_TEX_FILTER_NEAREST;
++    ss.min_mip_filter=PIPE_TEX_MIPFILTER_NONE;
++    auto sampler=ctx->create_sampler_state(ctx,&ss);REQUIRE(sampler);
++    pipe_sampler_view sv{};
++    u_sampler_view_default_template(&sv,data.res,PIPE_FORMAT_R32G32B32A32_UINT);
++    sv.u.buf.size=sizeof pad;
++    auto view=ctx->create_sampler_view(ctx,data.res,&sv);REQUIRE(view);
++    void *samplers[]={sampler,nullptr,sampler};
++    pipe_sampler_view *views[]={view,nullptr,view};
++    ctx->bind_sampler_states(ctx,MESA_SHADER_VERTEX,0,3,samplers);
++    ctx->set_sampler_views(ctx,MESA_SHADER_VERTEX,0,3,0,views);
++    pipe_color_union clear{};clear.f[0]=clear.f[3]=1;
++    auto reset=[&]{ctx->clear(ctx,PIPE_CLEAR_COLOR0,PIPE_MASK_RGBA,0,nullptr,&clear,1.0,0);};
++    auto pixels=[&](bool full){
++        ctx->flush(ctx,nullptr,0);
++        if(fixture)return 0u;
++        pipe_transfer *tr=nullptr;
++        pipe_box box{};box.width=W;box.height=H;box.depth=1;
++        auto ptr=static_cast<uint8_t*>(ctx->texture_map(ctx,color,0,PIPE_MAP_READ,&box,&tr));REQUIRE(tr&&ptr);
++        auto bad=t.compare(ptr,tr->stride,full);
++        ctx->texture_unmap(ctx,tr);return bad;
++    };
++    reset();
++    pipe_draw_info info{};info.mode=MESA_PRIM_PATCHES;info.index_size=t.index_size;
++    if(info.index_size)info.index.resource=indices.res;
++    info.instance_count=2;info.max_index=~0u;
++    pipe_draw_start_count_bias range{info.index_size?t.first:t.front,t.size()+1,t.bias};
++    patch_bindings before{},after{};
++    auto st=access(ctx,&before);REQUIRE(st->forward);
++    auto initial=*st;
++    auto draw=[&]{ctx->draw_vbo(ctx,&info,0,nullptr,&range,1);};
++    auto reject=[&](patch_result result){
++        if(st->last!=result)fprintf(stderr,"expected=%i actual=%i\n",result,st->last);
++        REQUIRE(st->last==result && st->dispatched==initial.dispatched && st->batches==initial.batches);
++    };
++    info.primitive_restart=true;draw();reject(PATCH_BAD_DRAW);info.primitive_restart=false;
++    ctx->set_patch_vertices(ctx,0);draw();reject(PATCH_BAD_STAGE);ctx->set_patch_vertices(ctx,t.width);
++    ctx->bind_tcs_state(ctx,nullptr);draw();reject(PATCH_BAD_STAGE);ctx->bind_tcs_state(ctx,tc);
++    ctx->bind_tes_state(ctx,nullptr);draw();reject(PATCH_BAD_STAGE);ctx->bind_tes_state(ctx,te);
++    auto start=range.start;range.start=~0u;draw();reject(PATCH_BAD_DRAW);range.start=start;
++    info.instance_count=257;draw();reject(PATCH_CAPACITY);
++    info.instance_count=0;draw();reject(PATCH_EMPTY);info.instance_count=2;
++    auto count=range.count;range.count=t.width-1;draw();reject(PATCH_EMPTY);range.count=count;
++    auto invalid=vb;invalid.buffer_offset=4*t.data.size();
++    ctx->set_vertex_buffers(ctx,1,&invalid);draw();reject(PATCH_BAD_BINDING);ctx->set_vertex_buffers(ctx,1,&vb);
++    pipe_draw_indirect_info indirect{};
++    ctx->draw_vbo(ctx,&info,0,&indirect,&range,1);reject(PATCH_BAD_DRAW);
++    draw();
++    if(st->last!=PATCH_OK) fprintf(stderr,"stage rc=%u n=%u width=%u\n",st->last,t.columns,t.width);
++    REQUIRE(st->last==PATCH_OK);
++    REQUIRE(st->batches-initial.batches==t.batches()&&st->dispatched-initial.dispatched==3*t.batches());
++    REQUIRE(st->indirect-initial.indirect==t.columns*2&&st->calls-initial.calls==11);
++    access(ctx,&after);
++    REQUIRE(before.vs==after.vs&&before.cs==after.cs&&before.ve==after.ve&&before.source==after.source);
++    REQUIRE(before.vb_count==after.vb_count&&after.vb[0].buffer.resource==attr.res&&after.vb[0].buffer_offset==vb.buffer_offset);
++    REQUIRE(before.nsamplers==after.nsamplers&&before.nviews==after.nviews);
++    REQUIRE(before.nviews==3&&before.nsamplers==3);
++    for(unsigned j=0;j<3;j++)REQUIRE(after.views[j]==views[j]&&after.samplers[j]==samplers[j]);
++    for(unsigned j=0;j<4;j++)REQUIRE(after.ssbo[j].buffer==prior[j].buffer&&after.ssbo[j].buffer_size==prior[j].buffer_size&&after.ssbo[j].buffer_offset==prior[j].buffer_offset);
++    auto bad=pixels(false);
++    // No state rebind before the ordinary vertex and compute checks.
++    reset();
++    pipe_draw_info tri{};tri.mode=MESA_PRIM_TRIANGLES;tri.instance_count=1;tri.max_index=~0u;
++    pipe_draw_start_count_bias three{t.triangle(),3,0};
++    ctx->draw_vbo(ctx,&tri,0,nullptr,&three,1);REQUIRE(st->calls==initial.calls+11);
++    auto normal=pixels(true);
++    pipe_grid_info grid{};
++    for(unsigned j=0;j<3;j++)grid.block[j]=grid.grid[j]=1;
++    ctx->launch_grid(ctx,&grid);
++    if(ctx->memory_barrier)ctx->memory_barrier(ctx,PIPE_BARRIER_SHADER_BUFFER|PIPE_BARRIER_UPDATE_BUFFER);
++    ctx->flush(ctx,nullptr,0);
++    if(!fixture){
++        pipe_buffer_read(ctx,data.res,0,sizeof pad,pad);
++        REQUIRE(pad[0]==0x1aceda7a);
++        for(unsigned j=1;j<16;j++)REQUIRE(!pad[j]);
++    }
++    printf("DRAW cols=%u width=%u domain=%u mode=%u cw=%u index=%u bias=%d front=%u batches=%u points=%u pixels=%u wrong=%u ordinary=%u post=%u\n",
++        t.columns,t.width,t.domain,t.mode,t.cw,t.index_size,t.bias,t.front,t.batches(),t.points,fixture?0:W*H,bad,normal,!fixture);
++    ctx->set_shader_buffers(ctx,MESA_SHADER_COMPUTE,0,4,nullptr,0);
++    ctx->bind_compute_state(ctx,nullptr);ctx->delete_compute_state(ctx,compute);
++    ctx->bind_tcs_state(ctx,nullptr);ctx->delete_tcs_state(ctx,tc);
++    ctx->bind_tes_state(ctx,nullptr);ctx->delete_tes_state(ctx,te);
++    ctx->set_vertex_buffers(ctx,0,nullptr);
++    ctx->set_sampler_views(ctx,MESA_SHADER_VERTEX,0,0,3,nullptr);
++    void *empty_states[3]={};ctx->bind_sampler_states(ctx,MESA_SHADER_VERTEX,0,3,empty_states);
++    pipe_sampler_view_reference(&view,nullptr);
++    ctx->delete_sampler_state(ctx,sampler);
++    ctx->bind_vs_state(ctx,nullptr);ctx->delete_vs_state(ctx,vertex);
++    ctx->bind_fs_state(ctx,nullptr);ctx->delete_fs_state(ctx,fragment);
++    ctx->bind_vertex_elements_state(ctx,nullptr);ctx->delete_vertex_elements_state(ctx,ve);
++    ctx->bind_blend_state(ctx,nullptr);ctx->delete_blend_state(ctx,bl);
++    ctx->bind_depth_stencil_alpha_state(ctx,nullptr);ctx->delete_depth_stencil_alpha_state(ctx,ds);
++    ctx->bind_rasterizer_state(ctx,nullptr);ctx->delete_rasterizer_state(ctx,rs);
++    pipe_framebuffer_state empty{};ctx->set_framebuffer_state(ctx,&empty);
++    pipe_resource_reference(&color,nullptr);
++
++    return int(bad+normal);
++}
++}

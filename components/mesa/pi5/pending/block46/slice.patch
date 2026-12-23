@@ -1,0 +1,146 @@
+--- a/src/compiler/nir/nir_lower_io_indirect_loads.c
++++ b/src/compiler/nir/nir_lower_io_indirect_loads.c
+@@ -37,7 +37,19 @@
+    bool mixed_slots;
+ } var_info;
+ 
++/* Extra records exist only for locations with multiple array lengths. */
++struct input_slice {
++   struct input_slice *next;
++   var_info *location;
++   unsigned base;
++   nir_intrinsic_op op;
++   nir_alu_type type;
++   unsigned bit_size;
++   var_info var;
++};
++
+ typedef struct {
++   struct input_slice *slices;
+    nir_variable_mode modes;
+    nir_lower_io_indirect_loads_options options;
+ 
+@@ -78,17 +90,50 @@
+                               &state->input[sem.location]);
+ }
+ 
++/* Use an exact component interval for mixed locations. Merging intervals
++ * can read through a shorter field in the gap. Keep the usual interpolation
++ * and GS vertex selection inside each interval. */
++static var_info *
++get_input_slice(nir_intrinsic_instr *intr, lower_io_indir_loads_state *state,
++                var_info *location)
++{
++   unsigned comp = nir_intrinsic_component(intr);
++   unsigned first = comp + nir_def_first_component_read(&intr->def);
++   unsigned last = comp + nir_def_last_component_read(&intr->def);
++   nir_alu_type type = nir_intrinsic_has_dest_type(intr) ?
++      nir_intrinsic_dest_type(intr) : nir_type_invalid;
++   unsigned slots = nir_intrinsic_io_semantics(intr).num_slots;
++
++   for (struct input_slice *s = state->slices; s; s = s->next) {
++      if (s->location == location && s->var.slots == slots &&
++          s->var.first_comp == first && s->var.last_comp == last &&
++          s->base == nir_intrinsic_base(intr) && s->op == intr->intrinsic &&
++          s->type == type && s->bit_size == intr->def.bit_size)
++         return &s->var;
++   }
++
++   struct input_slice *s = calloc(1, sizeof(*s));
++   if (!s)
++      return NULL; /* Existing per-use expansion. */
++
++   s->location = location;
++   s->base = nir_intrinsic_base(intr);
++   s->op = intr->intrinsic;
++   s->type = type;
++   s->bit_size = intr->def.bit_size;
++   s->var.declared = true;
++   s->var.slots = slots;
++   s->var.first_comp = first;
++   s->var.last_comp = last;
++   s->next = state->slices;
++   state->slices = s;
++   return &s->var;
++}
++
+ static nir_variable **
+ get_load_once_variable(nir_shader *shader, nir_intrinsic_instr *intr,
+-                       lower_io_indir_loads_state *state)
++                       lower_io_indir_loads_state *state, var_info *var)
+ {
+-   /* Component-qualified arrays can start at the same location but have
+-    * different extents. A temporary built for the first access cannot
+-    * represent both. Lower these loads at their use sites, using only
+-    * the components and slots declared by each access. */
+-   if (get_load_var(intr, state)->mixed_slots)
+-      return NULL;
+-
+    if (intr->intrinsic == nir_intrinsic_load_interpolated_input) {
+       /* FS input arrays are reloaded at every interpolate_at_offset/at_sample
+        * because we assume that the same inputs can also be interpolated at
+@@ -102,11 +147,11 @@
+ 
+       switch (baryc->intrinsic) {
+       case nir_intrinsic_load_barycentric_pixel:
+-         return &get_load_var(intr, state)->var[interp];
++         return &var->var[interp];
+       case nir_intrinsic_load_barycentric_centroid:
+-         return &get_load_var(intr, state)->centroid[interp];
++         return &var->centroid[interp];
+       case nir_intrinsic_load_barycentric_sample:
+-         return &get_load_var(intr, state)->sample[interp];
++         return &var->sample[interp];
+       default:
+          return NULL;
+       }
+@@ -139,7 +184,6 @@
+          if (v >= count)
+             return NULL;
+ 
+-         var_info *var = get_load_var(intr, state);
+          if (!var->gs_vertices) {
+             var->gs_vertices = rzalloc_array(shader, nir_variable *, count);
+             if (!var->gs_vertices)
+@@ -153,7 +197,7 @@
+    }
+ 
+    /* Other inputs can be loaded at the beginning. */
+-   return &get_load_var(intr, state)->var[0];
++   return &var->var[0];
+ }
+ 
+ static bool
+@@ -233,8 +277,11 @@
+       if (lower_array_index ||
+           (vertex_index_src && !nir_scalar_is_const(vertex_index))) {
+          nir_variable *temp = NULL;
++         var_info *var = get_load_var(intr, state);
++         if (var->mixed_slots)
++            var = get_input_slice(intr, state, var);
+          nir_variable **array =
+-            get_load_once_variable(b->shader, intr, state);
++            var ? get_load_once_variable(b->shader, intr, state, var) : NULL;
+          unsigned first_comp, last_comp;
+          unsigned intr_component = nir_intrinsic_component(intr);
+ 
+@@ -243,7 +290,6 @@
+           * in the shader.
+           */
+          if (array) {
+-            var_info *var = get_load_var(intr, state);
+             assert(var->declared);
+             first_comp = var->first_comp;
+             last_comp = var->last_comp;
+@@ -445,6 +491,11 @@
+ 
+    bool progress = nir_function_intrinsics_pass(impl, lower_load,
+                                                 nir_metadata_control_flow, state);
++   while (state->slices) {
++      struct input_slice *s = state->slices;
++      state->slices = s->next;
++      free(s);
++   }
+    free(state);
+    return progress;
+ }

@@ -1,0 +1,17 @@
+--- a/stages.inc
++++ b/checked.inc
+@@ -1,4 +1,4 @@
+-static int interfaces(bool old) {
++static int interfaces() {
+     int errors=0,linked=0;
+     for(auto stage:{GL_TESS_CONTROL_SHADER,GL_TESS_EVALUATION_SHADER})
+     for(bool input:{true,false})
+@@ -20,7 +20,7 @@
+         GLint ok=0;
+         if(!p||glGetError())fail("separable creation");
+         glGetProgramiv(p,GL_LINK_STATUS,&ok);
+-        bool want=n<=(old?16:32);
++        bool want=n<=32;
+         printf("SEPARATE %s %s %d %d\n",control?"TCS":"TES",input?"in":"out",n,ok);
+         if(bool(ok)!=want){
+             char msg[1024]={};

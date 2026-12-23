@@ -1,0 +1,116 @@
+--- reset/linux_probe.hpp	2026-12-16 17:57:32
++++ stable/linux_probe.hpp	2026-12-16 17:58:10
+@@ -9,6 +9,10 @@
+ #include <sys/sysmacros.h>
+ #include <ctime>
+ #include <cerrno>
++#include <pthread.h>
++#include <sched.h>
++#include <vector>
++#include <cstdlib>
+ #include "uapi/v3d_drm.h"
+ 
+ namespace reset78 {
+@@ -58,7 +62,7 @@
+         note(why,"wrong_node",fd);return {};
+     }
+     errno=0;
+-    std::ifstream in("/proc/self/fdinfo/"+std::to_string(fd));
++    std::ifstream in("/proc/thread-self/fdinfo/"+std::to_string(fd));
+     if(!in){note(why,"fdinfo_open",fd,errno);return {};}
+     auto result=identity(in);
+     if(!result) note(why,in.bad()?"fdinfo_read":"fdinfo_fields",fd);
+@@ -68,15 +72,17 @@
+ struct Client {
+     int fd=-1;
+     U number=0;
++    std::vector<int> aliases{};
+     bool add(int f,std::optional<U> n) {
+         if(!n || !*n || (number && *n!=number))return false;
+         if(fd<0 || f<fd)fd=f;
++        aliases.push_back(f);
+         number=*n;
+         return true;
+     }
+ };
+ inline std::optional<Client> discover(Failure *why=nullptr) {
+-    DIR *dir=opendir("/proc/self/fd");
++    DIR *dir=opendir("/proc/thread-self/fd");
+     if(!dir){note(why,"directory_open",-1,errno);return {};}
+     Client selected;
+     bool ok=false;
+@@ -98,6 +104,10 @@
+     }
+     if(closedir(dir)){note(why,"directory_close",-1,errno);return {};}
+     if(!ok || selected.fd<0){note(why,"no_client");return {};}
++    std::sort(selected.aliases.begin(),selected.aliases.end());
++    if(std::adjacent_find(selected.aliases.begin(),selected.aliases.end())!=selected.aliases.end()){
++        note(why,"duplicate_fd");return {};
++    }
+     return selected;
+ }
+ inline U now_us() {
+@@ -116,17 +126,55 @@
+     if(reader.verify(c->fd)!=c->number)return {};
+     return s;
+ }
++// Take a fresh table per boundary. Only this joined worker detaches its
++// file table. EGL and all GET_PARAM operations stay on the calling thread.
++inline std::optional<Client> snapshot(Failure &why) {
++    struct Work {
++        Failure &why;
++        std::optional<Client> result;
++    } work{why,{}};
++    pthread_t thread;
++    auto scan=[](void *arg) -> void * {
++        auto &w=*static_cast<Work *>(arg);
++        if(unshare(CLONE_FILES)!=0) w.why.record("table_snapshot",-1,errno);
++        else w.result=discover(&w.why);
++        return nullptr;
++    };
++    if(int rc=pthread_create(&thread,nullptr,scan,&work)){
++        why.record("worker_start",-1,rc);return {};
++    }
++    if(int rc=pthread_join(thread,nullptr)){
++        // Stack-borrowing worker may still be running. Never resume the client.
++        std::fprintf(stderr,"RESET_FATAL operation=worker_join errno=%d\n",rc);
++        std::_Exit(2);
++    }
++    if(!work.result) why.record("worker_empty");
++    return std::move(work.result);
++}
++inline bool live(const Client &c,Failure &why) {
++    for(int f:c.aliases){
++        if(id(f,&why)!=c.number){why.record("live_changed",f);return false;}
++    }
++    return true;
++}
+ struct Kernel {
+     Failure why;
+-    auto find() {
+-        auto c=discover(&why);
+-        if(c) why.client=c->number;
+-        return c;
++    std::optional<Client> before;
++    const Client *find() {
++        before=snapshot(why);
++        if(!before)return nullptr;
++        why.client=before->number;
++        return live(*before,why) ? &*before : nullptr;
+     }
+-    auto verify(int fd) {
+-        auto n=id(fd,&why);
+-        why.fd=fd;
+-        return n;
++    std::optional<U> verify(int fd) {
++        if(!before || before->fd!=fd){why.record("selection_changed",fd);return {};}
++        auto after=snapshot(why);
++        if(!after)return {};
++        if(after->number!=before->number || after->aliases!=before->aliases){
++            why.record("table_changed",fd);return {};
++        }
++        if(!live(*after,why))return {};
++        return after->number;
+     }
+     bool get(int fd,drm_v3d_param p,U &out) {
+         ++why.read;

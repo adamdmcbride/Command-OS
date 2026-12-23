@@ -1,0 +1,11 @@
+--- test.cpp	2026-12-16 10:13:31
++++ pressure.cpp	2026-12-16 10:14:19
+@@ -42,7 +42,7 @@
+ constexpr long GetPolicy = 236, SetPolicy = 237;
+ constexpr int Interleave = 3, AddressNode = 3, HugePage = 14;
+ constexpr unsigned long Stock = 0xff, Client = 0xfe;
+-constexpr int Pages = 28672, PageSize = 4096;
++constexpr int Pages = 57344, PageSize = 4096;
+ 
+ long pool = 0;
+ bool clean() {

@@ -1,0 +1,81 @@
+--- a/src/gallium/drivers/v3d/patches/binary32.hpp
++++ b/src/gallium/drivers/v3d/patches/binary32.hpp
+@@ -12,6 +12,24 @@
+ inline uint32_t upper_clamp(uint32_t x,uint32_t cap) { return x<cap ? x : cap; }
+ // Proven per lane by the NIR pass. Nonnegative includes +0 only.
+ enum class RootDomain { general, nonnegative, positive };
++// A finite |divisor| > 1 whose 24-bit significand has odd part
++// at most 181 after removing all trailing zeroes.
++struct ShortDivisor {
++    uint32_t bits, odd, shift;
++    static ShortDivisor parse(uint32_t bits) {
++        const uint32_t magnitude=bits & 0x7fffffffu;
++        const uint32_t m=(magnitude & 0x7fffffu) | 0x800000u;
++        if (magnitude<=0x3f800000u || magnitude>=0x7f800000u ||
++            m==0x800000u || (m & 0xffffu))
++            return {};
++        uint32_t v=m>>16, k=7;
++        while (!(v&1u)) {v>>=1; --k;}
++        return v<=181 ? ShortDivisor{bits,v,k} : ShortDivisor{};
++    }
++};
++inline uint32_t high_product(uint32_t x,uint32_t y) {
++    return uint32_t(uint64_t(x)*y>>32);
++}
+ template<class Ops> struct Normal {
+     using W = typename Ops::Word;
+     Ops op;
+@@ -47,6 +65,28 @@
+         result=choose(ax<unit,inf,result);
+         return sign | choose(inf<ax,c(0x7fc00000),result);
+     }
++    W short_div(W x, ShortDivisor d) const {
++        const uint32_t ay=d.bits & 0x7fffffffu;
++        const W ax=x & c(0x7fffffff), a=mantissa(x);
++        const W sign=(x^c(d.bits)) & c(0x80000000);
++        const W less=(a-c((ay & 0x7fffffu)|0x800000u)) >> c(31);
++        // q = round(a * 2^(k+less) / odd). Since odd is odd, no tie
++        // is possible. The shifted numerator is at most odd*2^24-2^k
++        // and the bias is below 2^k, so n < odd*2^24 < 2^32.
++        const W n=(a<<(c(d.shift)+less))+c(d.odd>>1);
++        // ceil(2^(32+k)/odd) rounds upward by less than one. Since
++        // odd^2 <= 2^(8+k) for k<=6 and 181^2 < 2^15 for k=7,
++        // n/2^(32+k) < 1/odd. The floor is therefore exact.
++        const uint32_t mul=uint32_t(((uint64_t(1)<<(32+d.shift))+d.odd-1)/d.odd);
++        const W q=high_product(n,c(mul))>>c(d.shift);
++        // Packed subtraction also accounts for the borrow when a<b.
++        // At biased exponent zero, a>=b has b>2^23 and a<b gives
++        // a*2^24/b <= 2^24-2^24/b. Neither can round up to min-normal.
++        const W threshold=c(ay-(126u<<23)), inf=c(0x7f800000);
++        W result=((ax-threshold)&c(0xff800000))+q;
++        result=choose(ax<threshold,c(0),result);
++        return sign|choose(ax<inf,result,choose(inf<ax,c(0x7fc00000),inf));
++    }
+     W div(W x, W y, bool positive_normal=false, bool both_bounded=false) const {
+         const W zero=c(0), one=c(1), inf=c(0x7f800000), nan=c(0x7fc00000);
+         const W sign=(positive_normal ? y : x^y) & c(0x80000000);
+--- a/src/gallium/drivers/v3d/patches/binary32_nir.hpp
++++ b/src/gallium/drivers/v3d/patches/binary32_nir.hpp
+@@ -4,6 +4,9 @@
+ #include "fused_nir.hpp"
+ 
+ namespace shader5 {
++inline WordIR high_product(WordIR x,WordIR y) {
++    return {x.b,nir_umul_high(x.b,x.v,y.v)};
++}
+ inline WordIR upper_clamp(WordIR x,WordIR limit) {
+     return {x.b,nir_umin(x.b,x.v,limit.v)};
+ }
+@@ -188,6 +191,12 @@
+             if (nir_src_is_const(alu->src[1].src)) {
+                 const auto *k=nir_src_as_const_value(alu->src[1].src);
+                 const uint32_t bits=k[alu->src[1].swizzle[i]].u32;
++                const auto fixed=ShortDivisor::parse(bits);
++                if (fixed.odd && (b->shader->info.stage==MESA_SHADER_VERTEX ||
++                                  b->shader->info.stage==MESA_SHADER_FRAGMENT)) {
++                    out[i]=math.short_div(x,fixed).v;
++                    break;
++                }
+                 const uint32_t exp=(bits>>23)&255u;
+                 if (!(bits & 0x7fffffu) && exp>0 && exp<254) {
+                     const uint32_t scale=(bits&0x80000000u)|((254-exp)<<23);

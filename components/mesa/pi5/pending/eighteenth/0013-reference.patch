@@ -1,0 +1,368 @@
+diff --git a/src/gallium/auxiliary/draw/draw_vs_exec.c b/src/gallium/auxiliary/draw/draw_vs_exec.c
+index 961c247..3d22c46 100644
+--- a/src/gallium/auxiliary/draw/draw_vs_exec.c
++++ b/src/gallium/auxiliary/draw/draw_vs_exec.c
+@@ -210,6 +210,9 @@ vs_exec_run_linear(struct draw_context *draw,
+ static void
+ vs_exec_delete(UNUSED struct draw_context *draw, struct draw_vertex_shader *dvs)
+ {
++   struct tgsi_exec_machine *machine = exec_vertex_shader(dvs)->machine;
++   if (machine->Tokens == dvs->state.tokens)
++      tgsi_exec_machine_bind_shader(machine, NULL, NULL, NULL, NULL);
+    FREE((void*) dvs->state.tokens);
+    FREE(dvs);
+ }
+diff --git a/src/gallium/drivers/softpipe/meson.build b/src/gallium/drivers/softpipe/meson.build
+index 6b180ef..12f12b5 100644
+--- a/src/gallium/drivers/softpipe/meson.build
++++ b/src/gallium/drivers/softpipe/meson.build
+@@ -34,6 +34,8 @@ files_softpipe = files(
+   'sp_screen.c',
+   'sp_screen.h',
+   'sp_setup.c',
++  'sp_scan.cpp',
++  'sp_scan.h',
+   'sp_setup.h',
+   'sp_state_blend.c',
+   'sp_state_clip.c',
+diff --git a/src/gallium/drivers/softpipe/sp_context.c b/src/gallium/drivers/softpipe/sp_context.c
+index f4e0b9f..07b0aff 100644
+--- a/src/gallium/drivers/softpipe/sp_context.c
++++ b/src/gallium/drivers/softpipe/sp_context.c
+@@ -180,6 +180,7 @@ softpipe_render_condition(struct pipe_context *pipe,
+ }
+ 
+ 
++bool install_reference(struct pipe_context *);
+ struct pipe_context *
+ softpipe_create_context(struct pipe_screen *screen,
+ 			void *priv, unsigned flags)
+@@ -328,9 +329,46 @@ softpipe_create_context(struct pipe_screen *screen,
+ 
+    sp_init_surface_functions(softpipe);
+ 
++   if (!install_reference(&softpipe->pipe)) goto fail;
+    return &softpipe->pipe;
+ 
+  fail:
+    softpipe_destroy(&softpipe->pipe);
+    return NULL;
+ }
++
++#include "../v3d/patches/dispatch.h"
++struct patch_state *reference_patch_access(struct pipe_context *ctx, struct patch_bindings *b);
++struct patch_state *
++reference_patch_access(struct pipe_context *ctx, struct patch_bindings *b)
++{
++   struct softpipe_context *v = softpipe_context(ctx);
++   if (b) {
++      for (unsigned sh = 0; sh <= MESA_SHADER_COMPUTE; ++sh) {
++         for (unsigned i = 0; i < PATCH_CONSTANT_SLOTS; ++i) {
++            struct pipe_resource *r = v->constants[sh][i];
++            if (!r) continue;
++            const void *data = v->mapped_constants[sh][i].ptr;
++            b->cb[sh][i].buffer = r;
++            b->cb[sh][i].buffer_offset = (uintptr_t)data - (uintptr_t)softpipe_resource_data(r);
++            b->cb[sh][i].buffer_size = v->mapped_constants[sh][i].size;
++         }
++      }
++      b->vs = v->vs;
++      b->cs = v->cs;
++      b->ve = v->velems;
++      b->source = v->vs ? v->vs->patch_source : NULL;
++      b->unsupported = v->gs || v->num_so_targets || v->render_cond_query || !v->fs;
++      b->elements = v->velems ? v->velems->count : 0;
++      if (b->elements == 1)
++         b->input = v->velems->velem[0];
++      b->vb_count = v->num_vertex_buffers;
++      memcpy(b->vb, v->vertex_buffer, sizeof(b->vb));
++      memcpy(b->ssbo, v->tgsi.buffer[MESA_SHADER_COMPUTE]->sp_bview, sizeof(b->ssbo));
++      b->nviews = v->num_sampler_views[MESA_SHADER_VERTEX];
++      b->nsamplers = v->num_samplers[MESA_SHADER_VERTEX];
++      memcpy(b->views, v->sampler_views[MESA_SHADER_VERTEX], sizeof(b->views));
++      memcpy(b->samplers, v->samplers[MESA_SHADER_VERTEX], sizeof(b->samplers));
++   }
++   return &v->trial;
++}
+diff --git a/src/gallium/drivers/softpipe/sp_context.h b/src/gallium/drivers/softpipe/sp_context.h
+index 46cc466..50c346c 100644
+--- a/src/gallium/drivers/softpipe/sp_context.h
++++ b/src/gallium/drivers/softpipe/sp_context.h
+@@ -51,8 +51,10 @@ struct sp_vertex_shader;
+ struct sp_velems_state;
+ struct sp_so_state;
+ 
++#include "../v3d/patches/dispatch.h"
+ struct softpipe_context {
+    struct pipe_context pipe;  /**< base class */
++   struct patch_state trial;
+ 
+    /** Constant state objects */
+    struct pipe_blend_state *blend;
+diff --git a/src/gallium/drivers/softpipe/sp_scan.cpp b/src/gallium/drivers/softpipe/sp_scan.cpp
+new file mode 100644
+index 0000000..6de2a83
+--- /dev/null
++++ b/src/gallium/drivers/softpipe/sp_scan.cpp
+@@ -0,0 +1,43 @@
++// SPDX-License-Identifier: MIT
++// Private Softpipe reference only. Use the reported subpixel grid for
++// coverage. Keep interpolation coefficients in the original window space.
++#include "sp_scan.h"
++#include <cmath>
++#include <algorithm>
++#include <cassert>
++namespace {
++int64_t unit(unsigned bits) {
++    assert(bits>0&&bits<=12);
++    return int64_t{1}<<std::min(bits,12u);
++}
++int64_t quantize(float v,float center,int64_t scale) {
++    // Softpipe hands off clipped, viewport-transformed triangles here.
++    const double t=(double(v)-center)*scale;
++    if (!std::isfinite(t))return 0;
++    constexpr int limit=1<<28;
++    return std::llrint(std::clamp(t,-double(limit),double(limit)));
++}
++int ceil_div(int64_t n,int64_t d){
++    assert(d>0);
++    return int(n/d+(n%d>0));
++}
++}
++int sp_first_sample(float y,float center,unsigned bits,int bottom){
++    const auto s=unit(bits);
++    // Inclusive lower boundary in bottom-left mode, exclusive in top-left.
++    return ceil_div(quantize(y,center,s)+(bottom?0:1),s);
++}
++void sp_span_init(sp_span_edge *e,const float *a,const float *b,
++                  int row,float center,unsigned bits){
++    const auto s=unit(bits);
++    auto x0=quantize(a[0],center,s),x1=quantize(b[0],center,s);
++    auto y0=quantize(a[1],center,s),y1=quantize(b[1],center,s);
++    e->start=x0*(y1-y0)+(row*s-y0)*(x1-x0);
++    e->delta=s*(x1-x0);
++    e->scale=s*(y1-y0);
++}
++int sp_span_column(const sp_span_edge *e,int row_offset){
++    // Both endpoints are rounded up. The right endpoint is excluded.
++    if(e->scale<=0)return 0;
++    return ceil_div(e->start+e->delta*row_offset,e->scale);
++}
+diff --git a/src/gallium/drivers/softpipe/sp_scan.h b/src/gallium/drivers/softpipe/sp_scan.h
+new file mode 100644
+index 0000000..2ead71f
+--- /dev/null
++++ b/src/gallium/drivers/softpipe/sp_scan.h
+@@ -0,0 +1,16 @@
++/* SPDX-License-Identifier: MIT */
++#pragma once
++#include <stdint.h>
++#ifdef __cplusplus
++extern "C" {
++#endif
++struct sp_span_edge {
++   int64_t start, delta, scale;
++};
++int sp_first_sample(float y, float center, unsigned bits, int bottom);
++void sp_span_init(struct sp_span_edge *edge, const float *a, const float *b,
++                  int row, float center, unsigned bits);
++int sp_span_column(const struct sp_span_edge *edge, int row_offset);
++#ifdef __cplusplus
++}
++#endif
+diff --git a/src/gallium/drivers/softpipe/sp_screen.c b/src/gallium/drivers/softpipe/sp_screen.c
+index 7a97713..39752eb 100644
+--- a/src/gallium/drivers/softpipe/sp_screen.c
++++ b/src/gallium/drivers/softpipe/sp_screen.c
+@@ -200,6 +200,9 @@ softpipe_is_format_supported( struct pipe_screen *screen,
+ }
+ 
+ 
++#include "pipe/p_screen.h"
++bool register_trial_stages(struct pipe_screen *,bool,struct pipe_shader_caps *,struct pipe_caps *);
++
+ static void
+ softpipe_init_shader_caps(struct softpipe_screen *sp_screen)
+ {
+@@ -472,6 +475,7 @@ softpipe_create_screen(struct sw_winsys *winsys)
+    softpipe_init_shader_caps(screen);
+    softpipe_init_compute_caps(screen);
+    softpipe_init_screen_caps(screen);
++   if (!register_trial_stages(&screen->base, false, (struct pipe_shader_caps *)screen->base.shader_caps, (struct pipe_caps *)&screen->base.caps)) abort();
+ 
+    return &screen->base;
+ }
+diff --git a/src/gallium/drivers/softpipe/sp_setup.c b/src/gallium/drivers/softpipe/sp_setup.c
+index 4bc0dfc..c7c3418 100644
+--- a/src/gallium/drivers/softpipe/sp_setup.c
++++ b/src/gallium/drivers/softpipe/sp_setup.c
+@@ -51,11 +51,12 @@
+ /**
+  * Triangle edge info
+  */
++#include "sp_scan.h"
+ struct edge {
+    float dx;		/**< X(v1) - X(v0), used only during setup */
+    float dy;		/**< Y(v1) - Y(v0), used only during setup */
+-   float dxdy;		/**< dx/dy */
+-   float sx, sy;	/**< first sample point coord */
++   struct sp_span_edge span;
++   int sy;
+    int lines;		/**< number of lines on this edge */
+ };
+ 
+@@ -618,27 +619,20 @@ setup_tri_coefficients(struct setup_context *setup)
+ static void
+ setup_tri_edges(struct setup_context *setup)
+ {
+-   float vmin_x = setup->vmin[0][0] + setup->pixel_offset;
+-   float vmid_x = setup->vmid[0][0] + setup->pixel_offset;
+-
+-   float vmin_y = setup->vmin[0][1] - setup->pixel_offset;
+-   float vmid_y = setup->vmid[0][1] - setup->pixel_offset;
+-   float vmax_y = setup->vmax[0][1] - setup->pixel_offset;
+-
+-   setup->emaj.sy = ceilf(vmin_y);
+-   setup->emaj.lines = (int) ceilf(vmax_y - setup->emaj.sy);
+-   setup->emaj.dxdy = setup->emaj.dy ? setup->emaj.dx / setup->emaj.dy : .0f;
+-   setup->emaj.sx = vmin_x + (setup->emaj.sy - vmin_y) * setup->emaj.dxdy;
+-
+-   setup->etop.sy = ceilf(vmid_y);
+-   setup->etop.lines = (int) ceilf(vmax_y - setup->etop.sy);
+-   setup->etop.dxdy = setup->etop.dy ? setup->etop.dx / setup->etop.dy : .0f;
+-   setup->etop.sx = vmid_x + (setup->etop.sy - vmid_y) * setup->etop.dxdy;
+-
+-   setup->ebot.sy = ceilf(vmin_y);
+-   setup->ebot.lines = (int) ceilf(vmid_y - setup->ebot.sy);
+-   setup->ebot.dxdy = setup->ebot.dy ? setup->ebot.dx / setup->ebot.dy : .0f;
+-   setup->ebot.sx = vmin_x + (setup->ebot.sy - vmin_y) * setup->ebot.dxdy;
++   unsigned bits = setup->softpipe->pipe.screen->caps.rasterizer_subpixel_bits;
++   int bottom = setup->softpipe->rasterizer->bottom_edge_rule;
++   float center = setup->pixel_offset;
++   int lo = sp_first_sample(setup->vmin[0][1], center, bits, bottom);
++   int mid = sp_first_sample(setup->vmid[0][1], center, bits, bottom);
++   int hi = sp_first_sample(setup->vmax[0][1], center, bits, bottom);
++   setup->emaj.sy = setup->ebot.sy = lo;
++   setup->etop.sy = mid;
++   setup->emaj.lines = hi - lo;
++   setup->ebot.lines = mid - lo;
++   setup->etop.lines = hi - mid;
++   sp_span_init(&setup->emaj.span, setup->vmin[0], setup->vmax[0], lo, center, bits);
++   sp_span_init(&setup->ebot.span, setup->vmin[0], setup->vmid[0], lo, center, bits);
++   sp_span_init(&setup->etop.span, setup->vmid[0], setup->vmax[0], mid, center, bits);
+ }
+ 
+ 
+@@ -659,9 +653,15 @@ subtriangle(struct setup_context *setup,
+    const int miny = (int) cliprect->miny;
+    const int maxy = (int) cliprect->maxy;
+    int y, start_y, finish_y;
+-   int sy = (int)eleft->sy;
++   /* Keep the major edge origin fixed across both halves. Restarting it
++    * from a rounded intermediate X can disagree with the adjacent triangle.
++    */
++   int sy = MAX2((int)eleft->sy, (int)eright->sy);
++   int left_offset = sy - (int)eleft->sy;
++   int right_offset = sy - (int)eright->sy;
+ 
+-   assert((int)eleft->sy == (int) eright->sy);
++   assert(!left_offset || eleft == &setup->emaj);
++   assert(!right_offset || eright == &setup->emaj);
+    assert(lines >= 0);
+ 
+    /* clip top/bottom */
+@@ -688,8 +688,8 @@ subtriangle(struct setup_context *setup,
+        *
+        * this is all drowned out by the attribute interpolation anyway.
+        */
+-      int left = (int)(eleft->sx + y * eleft->dxdy);
+-      int right = (int)(eright->sx + y * eright->dxdy);
++      int left = sp_span_column(&eleft->span, y + left_offset);
++      int right = sp_span_column(&eright->span, y + right_offset);
+ 
+       /* clip left/right */
+       if (left < minx)
+@@ -708,14 +708,6 @@ subtriangle(struct setup_context *setup,
+          setup->span.right[_y&1] = right;
+       }
+    }
+-
+-
+-   /* save the values so that emaj can be restarted:
+-    */
+-   eleft->sx += lines * eleft->dxdy;
+-   eright->sx += lines * eright->dxdy;
+-   eleft->sy += lines;
+-   eright->sy += lines;
+ }
+ 
+ 
+diff --git a/src/gallium/drivers/softpipe/sp_state.h b/src/gallium/drivers/softpipe/sp_state.h
+index d63c93c..c0be8ab 100644
+--- a/src/gallium/drivers/softpipe/sp_state.h
++++ b/src/gallium/drivers/softpipe/sp_state.h
+@@ -109,6 +109,7 @@ struct sp_fragment_shader {
+ 
+ /** Subclass of pipe_shader_state */
+ struct sp_vertex_shader {
++   struct nir_shader *patch_source;
+    struct pipe_shader_state shader;
+    struct draw_vertex_shader *draw_data;
+    int max_sampler;             /* -1 if no samplers */
+diff --git a/src/gallium/drivers/softpipe/sp_state_shader.c b/src/gallium/drivers/softpipe/sp_state_shader.c
+index 3d34046..7dae3f4 100644
+--- a/src/gallium/drivers/softpipe/sp_state_shader.c
++++ b/src/gallium/drivers/softpipe/sp_state_shader.c
+@@ -239,6 +239,8 @@ softpipe_create_vs_state(struct pipe_context *pipe,
+    if (!state)
+       goto fail;
+ 
++   if (templ->type == PIPE_SHADER_IR_NIR)
++      state->patch_source = nir_shader_clone(NULL, templ->ir.nir);
+    softpipe_create_shader_state(pipe, &state->shader, templ,
+                                 sp_debug & SP_DBG_VS);
+    if (!state->shader.tokens)
+@@ -254,6 +256,7 @@ softpipe_create_vs_state(struct pipe_context *pipe,
+ 
+ fail:
+    if (state) {
++      ralloc_free(state->patch_source);
+       tgsi_free_tokens(state->shader.tokens);
+       FREE( state->draw_data );
+       FREE( state );
+@@ -284,6 +287,7 @@ softpipe_delete_vs_state(struct pipe_context *pipe, void *vs)
+    struct sp_vertex_shader *state = (struct sp_vertex_shader *) vs;
+ 
+    draw_delete_vertex_shader(softpipe->draw, state->draw_data);
++   ralloc_free(state->patch_source);
+    tgsi_free_tokens(state->shader.tokens);
+    FREE( state );
+ }
+diff --git a/src/gallium/drivers/softpipe/sp_tex_tile_cache.h b/src/gallium/drivers/softpipe/sp_tex_tile_cache.h
+index a6bb2eb..99a8ed0 100644
+--- a/src/gallium/drivers/softpipe/sp_tex_tile_cache.h
++++ b/src/gallium/drivers/softpipe/sp_tex_tile_cache.h
+@@ -51,7 +51,9 @@ struct softpipe_tex_tile_cache;
+  */
+ union tex_tile_address {
+    struct {
+-      unsigned x:TEX_ADDR_BITS;  /* 16K -- need extra bits for texture buffers */
++      /* In a buffer view x is a 32-byte block number. RGBA32 has two
++       * texels per block, so 65536 exposed texels require 15 bits. */
++      unsigned x:15;
+       unsigned y:TEX_Y_BITS;  /* 16K / TILE_SIZE */
+       unsigned z:TEX_ADDR_BITS;  /* 16K -- z not tiled */
+       unsigned level:4;
+diff --git a/src/gallium/drivers/v3d/meson.build b/src/gallium/drivers/v3d/meson.build
+index 0aef781..9594281 100644
+--- a/src/gallium/drivers/v3d/meson.build
++++ b/src/gallium/drivers/v3d/meson.build
+@@ -70,7 +70,7 @@ libv3d = static_library(
+     inc_gallium_drivers,
+   ],
+   c_args : [v3d_args],
+-  cpp_args : [v3d_args],
++  cpp_args : [v3d_args, '-DWITH_REFERENCE'],
+   gnu_symbol_visibility : 'hidden',
+   dependencies : [
+     dep_v3d_hw, dep_libdrm, dep_valgrind,

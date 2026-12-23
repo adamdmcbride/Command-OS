@@ -1,0 +1,407 @@
+diff --git a/src/broadcom/vulkan/meson.build b/src/broadcom/vulkan/meson.build
+index 2e4ad77..b76fae7 100644
+--- a/src/broadcom/vulkan/meson.build
++++ b/src/broadcom/vulkan/meson.build
+@@ -70,6 +70,7 @@ libv3dv_files = files(
+   'v3dv_query.c',
+   'v3dv_query_stats.c',
+   'v3dv_xfb.c',
++  'v3dv_zero_divisor.cpp',
+   'v3dv_query.h',
+   'v3dv_queue.c',
+   'v3dv_timeline.cpp',
+diff --git a/src/broadcom/vulkan/v3dv_cmd_buffer.c b/src/broadcom/vulkan/v3dv_cmd_buffer.c
+index d277c39..68053dc 100644
+--- a/src/broadcom/vulkan/v3dv_cmd_buffer.c
++++ b/src/broadcom/vulkan/v3dv_cmd_buffer.c
+@@ -1896,6 +1896,12 @@ v3dv_EndCommandBuffer(VkCommandBuffer commandBuffer)
+       v3dv_cmd_buffer_finish_job(cmd_buffer);
+    }
+ 
++   /* Private prototype: a GPU-sourced base with non-zero binding
++    * stride still requires per-record lowering. Never execute a placeholder.
++    */
++   if (cmd_buffer->state.zero_unresolved)
++      return VK_ERROR_UNKNOWN;
++
+    cmd_buffer->status = V3DV_CMD_BUFFER_STATUS_EXECUTABLE;
+ 
+    return VK_SUCCESS;
+@@ -3368,6 +3374,32 @@ v3dv_cmd_buffer_write_view_table(struct v3dv_cmd_buffer *cmd_buffer)
+    return table.bo->offset + table.offset;
+ }
+ 
++struct v3dv_zero_fetch
++v3dv_zero_attribute(struct v3dv_cmd_buffer *cmd_buffer,
++                    const struct v3dv_pipeline_vertex_attrib *va)
++{
++   const uint32_t binding = va->binding;
++   const struct v3dv_vertex_binding *vb =
++      &cmd_buffer->state.vertex_bindings[binding];
++   if (!vb->buffer)
++      return (struct v3dv_zero_fetch) { V3DV_ZERO_NULL, 0 };
++   const struct v3dv_bo *bo = vb->buffer->mem->bo;
++   return v3dv_zero_plan(cmd_buffer->state.zero_draw,
++      cmd_buffer->vk.dynamic_graphics_state.vi_binding_strides[binding],
++      va->offset, vk_format_get_blocksize(va->vk_format),
++      vb->size, vb->offset, vb->buffer->mem_offset, bo->size, bo->offset);
++}
++
++static void
++cmd_buffer_set_zero_draw(struct v3dv_cmd_buffer *cmd_buffer,
++                         uint32_t first_instance, bool gpu_first)
++{
++   struct v3dv_cmd_buffer_state *state = &cmd_buffer->state;
++   if (v3dv_zero_set_draw(&state->zero_draw, state->zero_active,
++                          first_instance, gpu_first))
++      state->dirty |= V3DV_CMD_DIRTY_VERTEX_BUFFER;
++}
++
+ /* Sets DrawIndex and BaseVertex for the next draw. The vertex uniform
+  * streams are only rewritten if the bound pipeline reads a value that
+  * changes.
+@@ -3466,6 +3498,7 @@ v3dv_CmdDraw(VkCommandBuffer commandBuffer,
+       return;
+ 
+    V3DV_FROM_HANDLE(v3dv_cmd_buffer, cmd_buffer, commandBuffer);
++   cmd_buffer_set_zero_draw(cmd_buffer, firstInstance, false);
+    struct v3dv_draw_info info = {};
+    info.vertex_count = vertexCount;
+    info.instance_count = instanceCount;
+@@ -3577,6 +3610,7 @@ v3dv_CmdDrawMultiEXT(VkCommandBuffer commandBuffer,
+ 
+    V3DV_FROM_HANDLE(v3dv_cmd_buffer, cmd_buffer, commandBuffer);
+ 
++   cmd_buffer_set_zero_draw(cmd_buffer, firstInstance, false);
+    if (cmd_buffer_reads_draw_params(cmd_buffer)) {
+       uint32_t i = 0;
+       vk_foreach_multi_draw(draw, i, pVertexInfo, drawCount, stride) {
+@@ -3620,6 +3654,7 @@ v3dv_CmdDrawIndexed(VkCommandBuffer commandBuffer,
+ 
+    V3DV_FROM_HANDLE(v3dv_cmd_buffer, cmd_buffer, commandBuffer);
+ 
++   cmd_buffer_set_zero_draw(cmd_buffer, firstInstance, false);
+    cmd_buffer_draw_indexed(cmd_buffer, indexCount, instanceCount, firstIndex,
+                            vertexOffset, firstInstance, 0);
+ }
+@@ -3638,6 +3673,7 @@ v3dv_CmdDrawMultiIndexedEXT(VkCommandBuffer commandBuffer,
+ 
+    V3DV_FROM_HANDLE(v3dv_cmd_buffer, cmd_buffer, commandBuffer);
+ 
++   cmd_buffer_set_zero_draw(cmd_buffer, firstInstance, false);
+    if (cmd_buffer_reads_draw_params(cmd_buffer)) {
+       uint32_t i = 0;
+       vk_foreach_multi_draw_indexed(draw, i, pIndexInfo, drawCount, stride) {
+@@ -3720,6 +3756,16 @@ cmd_buffer_draw_indirect_common(struct v3dv_cmd_buffer *cmd_buffer,
+    cmd_buffer_set_draw_params(cmd_buffer, 0, 0, NULL, 0);
+ }
+ 
++void
++v3dv_draw_bytecount(struct v3dv_cmd_buffer *cmd_buffer,
++                    struct v3dv_buffer *buffer, VkDeviceSize offset,
++                    uint32_t first_instance)
++{
++   /* Only the vertex count is supplied by the GPU in this case. */
++   cmd_buffer_set_zero_draw(cmd_buffer, first_instance, false);
++   cmd_buffer_draw_indirect_common(cmd_buffer, buffer, offset, 1, 16, false);
++}
++
+ /* vkCmdDraw*IndirectCount. The draw count is only known on the GPU, so a
+  * driver compute job that runs before the render job writes it into the
+  * command list (v3dv_xfb.c): either the record count of a single indirect
+@@ -3739,6 +3785,7 @@ cmd_buffer_draw_indirect_count(struct v3dv_cmd_buffer *cmd_buffer,
+ {
+    if (max_draws == 0)
+       return;
++   cmd_buffer_set_zero_draw(cmd_buffer, 0, true);
+ 
+    const struct v3d_device_info *devinfo = &cmd_buffer->device->devinfo;
+    struct v3dv_pipeline *pipeline = cmd_buffer->state.gfx.pipeline;
+@@ -3887,6 +3934,7 @@ v3dv_CmdDrawIndirect(VkCommandBuffer commandBuffer,
+    V3DV_FROM_HANDLE(v3dv_cmd_buffer, cmd_buffer, commandBuffer);
+    V3DV_FROM_HANDLE(v3dv_buffer, buffer, _buffer);
+ 
++   cmd_buffer_set_zero_draw(cmd_buffer, 0, true);
+    cmd_buffer_draw_indirect_common(cmd_buffer, buffer, offset, drawCount,
+                                    stride, false);
+ }
+@@ -3905,6 +3953,7 @@ v3dv_CmdDrawIndexedIndirect(VkCommandBuffer commandBuffer,
+    V3DV_FROM_HANDLE(v3dv_cmd_buffer, cmd_buffer, commandBuffer);
+    V3DV_FROM_HANDLE(v3dv_buffer, buffer, _buffer);
+ 
++   cmd_buffer_set_zero_draw(cmd_buffer, 0, true);
+    cmd_buffer_draw_indirect_common(cmd_buffer, buffer, offset, drawCount,
+                                    stride, true);
+ }
+diff --git a/src/broadcom/vulkan/v3dv_cmd_buffer.h b/src/broadcom/vulkan/v3dv_cmd_buffer.h
+index 62711a2..6d67aa3 100644
+--- a/src/broadcom/vulkan/v3dv_cmd_buffer.h
++++ b/src/broadcom/vulkan/v3dv_cmd_buffer.h
+@@ -25,6 +25,7 @@
+ 
+ #include "v3dv_common.h"
+ #include "v3dv_limits.h"
++#include "v3dv_zero_divisor.h"
+ #include "v3dv_pipeline.h"
+ #include "v3dv_pass.h"
+ #include "v3dv_query.h"
+@@ -393,6 +394,14 @@ v3dv_cmd_buffer_ensure_array_state(struct v3dv_cmd_buffer *cmd_buffer,
+                                    uint32_t *alloc_count,
+                                    void **ptr);
+ 
++struct v3dv_zero_fetch
++v3dv_zero_attribute(struct v3dv_cmd_buffer *cmd_buffer,
++                    const struct v3dv_pipeline_vertex_attrib *va);
++
++void v3dv_draw_bytecount(struct v3dv_cmd_buffer *cmd_buffer,
++                         struct v3dv_buffer *buffer,
++                         VkDeviceSize offset, uint32_t first_instance);
++
+ void v3dv_cmd_buffer_emit_pre_draw(struct v3dv_cmd_buffer *cmd_buffer,
+                                    bool indexed, bool indirect,
+                                    uint32_t vertex_count);
+@@ -580,6 +589,11 @@ struct v3dv_cmd_buffer_state {
+    struct v3dv_bo *draw_param_bo;
+    uint32_t draw_param_offset;
+ 
++   /* Original application base, before internal tessellation splitting. */
++   struct v3dv_zero_draw zero_draw;
++   bool zero_active;
++   bool zero_unresolved;
++
+    /* Used to flag OOM conditions during command buffer recording */
+    bool oom;
+ 
+diff --git a/src/broadcom/vulkan/v3dv_device.c b/src/broadcom/vulkan/v3dv_device.c
+index 8121621..3cab818 100644
+--- a/src/broadcom/vulkan/v3dv_device.c
++++ b/src/broadcom/vulkan/v3dv_device.c
+@@ -2823,6 +2823,7 @@ v3dv_CreateDevice(VkPhysicalDevice physicalDevice,
+    }
+ 
+    if (device->vk.enabled_features.nullDescriptor ||
++       device->vk.enabled_features.vertexAttributeInstanceRateZeroDivisor ||
+        device->vk.enabled_features.maintenance6) {
+       const uint32_t null_bo_size =
+          device->vk.enabled_features.maintenance6 ?
+diff --git a/src/broadcom/vulkan/v3dv_uniforms.c b/src/broadcom/vulkan/v3dv_uniforms.c
+index d5e22bf..acfc53a 100644
+--- a/src/broadcom/vulkan/v3dv_uniforms.c
++++ b/src/broadcom/vulkan/v3dv_uniforms.c
+@@ -816,6 +816,14 @@ v3dv_write_uniforms_wg_offsets(struct v3dv_cmd_buffer *cmd_buffer,
+             &job->cmd_buffer->state.vertex_bindings[binding];
+          const struct util_format_description *desc =
+             vk_format_description(va->vk_format);
++         if (v3dv_is_zero_attribute(va->missing, pvb[binding].instance_rate,
++                                    pvb[binding].instance_divisor)) {
++            const struct v3dv_zero_fetch plan =
++               v3dv_zero_attribute(job->cmd_buffer, va);
++            cl_aligned_u32(&uniforms, v3dv_zero_bounds(
++               plan, uinfo->contents[i] == QUNIFORM_VATTR_MODE, desc->nr_channels));
++            break;
++         }
+          if (uinfo->contents[i] == QUNIFORM_VATTR_MODE) {
+             const bool per_vertex = !pvb[binding].instance_rate;
+             const uint32_t divisor = per_vertex ? 0 :
+diff --git a/src/broadcom/vulkan/v3dv_xfb.c b/src/broadcom/vulkan/v3dv_xfb.c
+index 3473332..7c38fe3 100644
+--- a/src/broadcom/vulkan/v3dv_xfb.c
++++ b/src/broadcom/vulkan/v3dv_xfb.c
+@@ -1002,8 +1002,8 @@ v3dv_CmdDrawIndirectByteCountEXT(VkCommandBuffer commandBuffer,
+       .mem = &mem,
+       .mem_offset = 0,
+    };
+-   v3dv_CmdDrawIndirect(commandBuffer, v3dv_buffer_to_handle(&buffer),
+-                        cmd_addr - cmd_bo->offset, 1, 16);
++   v3dv_draw_bytecount(cmd_buffer, &buffer, cmd_addr - cmd_bo->offset,
++                       firstInstance);
+    if (cmd_buffer->state.job) {
+       cmd_buffer->state.job->serialize |= V3DV_BARRIER_COMPUTE_BIT;
+       cmd_buffer->state.job->needs_bcl_sync = true;
+diff --git a/src/broadcom/vulkan/v3dv_zero_divisor.cpp b/src/broadcom/vulkan/v3dv_zero_divisor.cpp
+new file mode 100644
+index 0000000..bf7dde3
+--- /dev/null
++++ b/src/broadcom/vulkan/v3dv_zero_divisor.cpp
+@@ -0,0 +1,37 @@
++// Copyright 2026 Command contributors. SPDX-License-Identifier: MIT
++#include "v3dv_zero_divisor.h"
++
++v3dv_zero_fetch
++v3dv_zero_plan(v3dv_zero_draw draw, uint32_t stride,
++               uint32_t attr_offset, uint32_t bytes,
++               uint64_t range, uint64_t binding_offset, uint64_t memory_offset,
++               uint32_t bo_size, uint32_t bo_address)
++{
++   constexpr v3dv_zero_fetch null_fetch{V3DV_ZERO_NULL, 0};
++   // Vulkan vertex input robustness rounds the bound range down to a
++   // whole stride. The attribute can itself start beyond stride zero.
++   const uint64_t whole = stride ? range - range % stride : range;
++   const uint64_t end = uint64_t(attr_offset) + bytes;
++   if (!bytes || end > whole || !bo_size)
++      return null_fetch;
++   // An indirect record may have changed on the GPU since recording.
++   // A zero input stride makes its firstInstance irrelevant.
++   if (stride && draw.gpu_first)
++      return {V3DV_ZERO_NEEDS_GPU, 0};
++
++   const uint64_t step = uint64_t(stride) * draw.first;
++   if (step > whole - end)
++      return null_fetch;
++
++   // Subtract before adding. Avoid wrapping an offset or the 32-bit V3D
++   // address even on malformed input. bo_offset is relative to the BO.
++   const uint64_t va_bytes = (uint64_t{1} << 32) - bo_address;
++   const uint64_t available = bo_size < va_bytes ? bo_size : va_bytes;
++   if (memory_offset > available ||
++       binding_offset > available - memory_offset)
++      return null_fetch;
++   const uint64_t start = memory_offset + binding_offset;
++   if (end > available - start || step > available - start - end)
++      return null_fetch;
++   return {V3DV_ZERO_CONSTANT, uint32_t(start + step + attr_offset)};
++}
+diff --git a/src/broadcom/vulkan/v3dv_zero_divisor.h b/src/broadcom/vulkan/v3dv_zero_divisor.h
+new file mode 100644
+index 0000000..6d9177b
+--- /dev/null
++++ b/src/broadcom/vulkan/v3dv_zero_divisor.h
+@@ -0,0 +1,71 @@
++/* Copyright 2026 Command contributors. SPDX-License-Identifier: MIT */
++#ifndef V3DV_ZERO_DIVISOR_H
++#define V3DV_ZERO_DIVISOR_H
++
++#include <stdbool.h>
++#include <stdint.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++enum v3dv_zero_kind {
++   V3DV_ZERO_CONSTANT,
++   V3DV_ZERO_NULL,
++   V3DV_ZERO_NEEDS_GPU,
++};
++
++struct v3dv_zero_fetch {
++   enum v3dv_zero_kind kind;
++   uint32_t bo_offset;
++};
++
++static inline bool
++v3dv_is_zero_attribute(bool missing, bool instance_rate, uint32_t divisor)
++{
++   return !missing && instance_rate && divisor == 0;
++}
++
++struct v3dv_zero_draw {
++   uint32_t first;
++   bool gpu_first;
++};
++
++/* Only a previously emitted rebased record can become stale. A pipeline,
++ * binding or dynamic input change already dirties the regular state.
++ */
++static inline bool
++v3dv_zero_set_draw(struct v3dv_zero_draw *base, bool active,
++                   uint32_t first, bool gpu_first)
++{
++   bool changed = base->first != first || base->gpu_first != gpu_first;
++   base->first = first;
++   base->gpu_first = gpu_first;
++   return active && changed;
++}
++
++/* lower_robust_vertex_input replaces channel i only if elem >= n
++ * and i < ncomp. The element's validity is already known for a constant
++ * record. n=0, ncomp=0 keeps every converted channel, including at
++ * UINT32_MAX and after internal draw splits. For invalid records, n=0
++ * with the original component count preserves the absent-channel defaults.
++ * This affects only the bounds mask, never the packed fetch format.
++ */
++static inline uint32_t
++v3dv_zero_bounds(struct v3dv_zero_fetch plan, bool mode, uint32_t channels)
++{
++   if (!mode || plan.kind == V3DV_ZERO_CONSTANT)
++      return 0;
++   return channels << 16;
++}
++
++struct v3dv_zero_fetch
++v3dv_zero_plan(struct v3dv_zero_draw draw, uint32_t stride,
++               uint32_t attr_offset, uint32_t bytes,
++               uint64_t range, uint64_t binding_offset, uint64_t memory_offset,
++               uint32_t bo_size, uint32_t bo_address);
++
++#ifdef __cplusplus
++}
++#endif
++#endif
+diff --git a/src/broadcom/vulkan/v3dvx_cmd_buffer.c b/src/broadcom/vulkan/v3dvx_cmd_buffer.c
+index 1b94a87..c2c09e9 100644
+--- a/src/broadcom/vulkan/v3dvx_cmd_buffer.c
++++ b/src/broadcom/vulkan/v3dvx_cmd_buffer.c
+@@ -2909,12 +2909,14 @@ v3dX(cmd_buffer_emit_gl_shader_state)(struct v3dv_cmd_buffer *cmd_buffer)
+     * from the command buffer's state.
+     */
+    const struct v3dv_pipeline_vertex_attrib *p_va = pipeline->va;
++   const struct v3dv_pipeline_vertex_binding *p_vb = pipeline->vb;
+    const uint8_t *p_vertex_attrs = pipeline->vertex_attrs;
+    uint32_t p_va_count = pipeline->va_count;
+    if (pipeline->dynamic_vi) {
+       const struct v3dv_dynamic_vertex_input *dvi = &cmd_buffer->state.vi_packed;
+       assert(dvi->pipeline == pipeline);
+       p_va = dvi->va;
++      p_vb = dvi->vb;
+       p_vertex_attrs = dvi->vertex_attrs;
+       p_va_count = dvi->va_count;
+    }
+@@ -3158,6 +3160,7 @@ v3dX(cmd_buffer_emit_gl_shader_state)(struct v3dv_cmd_buffer *cmd_buffer)
+          vs_loaded_any = true;
+    }
+ 
++   state->zero_active = false;
+    uint32_t emitted_va_count = 0;
+    for (uint32_t i = 0; emitted_va_count < p_va_count; i++) {
+       assert(i < MAX_VERTEX_ATTRIBS);
+@@ -3173,10 +3176,29 @@ v3dX(cmd_buffer_emit_gl_shader_state)(struct v3dv_cmd_buffer *cmd_buffer)
+       const uint32_t location = i;
+ 
+       struct v3dv_vertex_binding *c_vb = &cmd_buffer->state.vertex_bindings[binding];
++      const bool zero = v3dv_is_zero_attribute(p_va[i].missing,
++         p_vb[binding].instance_rate, p_vb[binding].instance_divisor);
++      state->zero_active |= zero;
+ 
+       cl_emit_with_prepacked(&job->indirect, GL_SHADER_STATE_ATTRIBUTE_RECORD,
+                              &p_vertex_attrs[i * packet_length], attr) {
+-         if (p_va[i].missing) {
++         if (zero) {
++            /* The packed divisor field is already zero (per-vertex). With
++             * stride zero no vertex or instance index advances the fetch.
++             */
++            const struct v3dv_zero_fetch plan =
++               v3dv_zero_attribute(cmd_buffer, &p_va[i]);
++            if (plan.kind == V3DV_ZERO_CONSTANT) {
++               attr.address = v3dv_cl_address(c_vb->buffer->mem->bo,
++                                              plan.bo_offset);
++            } else {
++               struct v3dv_bo *dummy = cmd_buffer->device->null_bo;
++               state->zero_unresolved |= plan.kind == V3DV_ZERO_NEEDS_GPU ||
++                                         !dummy;
++               /* This fallback is never submitted when no null BO exists. */
++               attr.address = v3dv_cl_address(dummy ? dummy : job->indirect.bo, 0);
++            }
++         } else if (p_va[i].missing) {
+             attr.address = v3dv_cl_address(cmd_buffer->device->null_bo, 0);
+          } else if (c_vb->buffer) {
+             assert(c_vb->buffer->mem->bo);
+@@ -3222,7 +3244,7 @@ v3dX(cmd_buffer_emit_gl_shader_state)(struct v3dv_cmd_buffer *cmd_buffer)
+             vs_loaded_any = true;
+          }
+ 
+-         attr.stride = p_va[i].missing ? 0 :
++         attr.stride = p_va[i].missing || zero ? 0 :
+             cmd_buffer->vk.dynamic_graphics_state.vi_binding_strides[binding];
+ 
+          attr.maximum_index = attr.stride == 0 ?

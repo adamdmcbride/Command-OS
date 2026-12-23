@@ -1,0 +1,70 @@
+--- a/src/broadcom/compiler/nir_to_vir.c
++++ b/src/broadcom/compiler/nir_to_vir.c
+@@ -3375,7 +3375,7 @@
+ struct v3d_centroid_jacobian {
+         struct qreg x, y;
+         struct qreg dxx, dxy, dyx, dyy;
+-        struct qreg inv_det;
++        struct qreg inv_det, determinant;
+ };
+ 
+ static void
+@@ -3385,30 +3385,29 @@
+         ntq_get_barycentric_centroid(c, &j->x, &j->y);
+ 
+         struct qreg one = vir_uniform_f(c, 1.0f);
+-        struct qreg zero = vir_uniform_f(c, 0.0f);
+         struct qreg dxx = vir_FADD(c, one, vir_FDX(c, j->x));
+         struct qreg dxy = vir_FDX(c, j->y);
+         struct qreg dyx = vir_FDY(c, j->x);
+         struct qreg dyy = vir_FADD(c, one, vir_FDY(c, j->y));
+         struct qreg det =
+                 vir_FSUB(c, vir_FMUL(c, dxx, dyy), vir_FMUL(c, dxy, dyx));
+-        struct qreg inv_det = vir_RECIP(c, det);
+-
+-        /* The centroid offsets of neighbouring pixels can cancel the pixel
+-         * step, making the Jacobian (nearly) singular. Fall back to the
+-         * identity, i.e. the unadjusted derivatives, instead of dividing by
+-         * a tiny determinant. The threshold (|det| < 1/16) is a heuristic.
++        /* The three selected centroids can be collinear. In this case
++         * replace the row step by bottom minus top row steps, using the
++         * fourth lane. Apply the same operation to the input data. For
++         * these four sample positions and the center, nonzero determinants
++         * have magnitude >= 1/16. When the first determinant vanishes,
++         * the replacement has magnitude >= 1/4.
+          */
+-        struct qreg det2 = vir_FMUL(c, det, det);
+-        struct qreg degenerate =
+-                vir_FSUB(c, det2, vir_uniform_f(c, 1.0f / 256.0f));
+-        vir_set_pf(c, vir_MOV_dest(c, vir_nop_reg(), degenerate),
+-                   V3D_QPU_PF_PUSHN);
+-        j->dxx = vir_SEL(c, V3D_QPU_COND_IFA, one, dxx);
+-        j->dxy = vir_SEL(c, V3D_QPU_COND_IFA, zero, dxy);
+-        j->dyx = vir_SEL(c, V3D_QPU_COND_IFA, zero, dyx);
+-        j->dyy = vir_SEL(c, V3D_QPU_COND_IFA, one, dyy);
+-        j->inv_det = vir_SEL(c, V3D_QPU_COND_IFA, one, inv_det);
++        j->determinant = det;
++        struct qreg alt_x = vir_FDY(c, dxx);
++        struct qreg alt_y = vir_FDY(c, dxy);
++        vir_set_pf(c, vir_FMOV_dest(c, vir_nop_reg(), det), V3D_QPU_PF_PUSHZ);
++        j->dxx = vir_SEL(c, V3D_QPU_COND_IFA, alt_x, dxx);
++        j->dxy = vir_SEL(c, V3D_QPU_COND_IFA, alt_y, dxy);
++        j->dyx = dyx;
++        j->dyy = dyy;
++        j->inv_det = vir_RECIP(c, vir_FSUB(c, vir_FMUL(c, j->dxx, dyy),
++                                              vir_FMUL(c, j->dxy, dyx)));
+ }
+ 
+ /* The varying values are evaluated at the centroid, so their screen-space
+@@ -3425,6 +3424,11 @@
+         struct qreg value_dx = vir_FDX(c, value);
+         struct qreg value_dy = vir_FDY(c, value);
+ 
++        struct qreg alt = vir_FDY(c, value_dx);
++        vir_set_pf(c, vir_FMOV_dest(c, vir_nop_reg(), j->determinant),
++                   V3D_QPU_PF_PUSHZ);
++        value_dx = vir_SEL(c, V3D_QPU_COND_IFA, alt, value_dx);
++
+         *dx = vir_FMUL(c,
+                        vir_FSUB(c, vir_FMUL(c, j->dyy, value_dx),
+                                    vir_FMUL(c, j->dxy, value_dy)),

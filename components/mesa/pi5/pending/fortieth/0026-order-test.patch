@@ -1,0 +1,105 @@
+diff --git a/src/gallium/drivers/v3d/patches/dispatch.cpp b/src/gallium/drivers/v3d/patches/dispatch.cpp
+index c4c3be1..7bbc062 100644
+--- a/src/gallium/drivers/v3d/patches/dispatch.cpp
++++ b/src/gallium/drivers/v3d/patches/dispatch.cpp
+@@ -11,6 +11,8 @@
+ #include <array>
+ #include <cstdint>
+ #include <limits>
++extern "C" uint32_t command_handle(pipe_resource *);
++extern "C" void command_watch(const uint32_t *);
+ 
+ #include <cstdio>
+ static void *observe_map(pipe_context *c,pipe_resource *r,unsigned level,unsigned usage,
+@@ -422,6 +424,12 @@ patch_result execute(pipe_context *ctx,patch_state &state,patch_bindings &b,
+         instance+=instances;
+     }
+     if(pos!=count) return PATCH_CAPACITY;
++    if(cmd&&b.submit_readers){
++        uint32_t ids[6];
++        for(unsigned j=0;j<5;++j)ids[j]=command_handle(scratch.storage[j].buffer);
++        ids[5]=command_handle(restart.table.buffer);
++        command_watch(ids);
++    }
+     Restore restore(ctx,b,used,f.slots);
+     if(cmd||split){
+         restore.compute.bind(MESA_SHADER_COMPUTE,{});
+diff --git a/src/gallium/drivers/v3d/register.cpp b/src/gallium/drivers/v3d/register.cpp
+index 71682c2..8d1a8c8 100644
+--- a/src/gallium/drivers/v3d/register.cpp
++++ b/src/gallium/drivers/v3d/register.cpp
+@@ -61,3 +61,23 @@ extern "C" bool register_trial_stages(pipe_screen *dev,bool noop,pipe_shader_cap
+     fprintf(stderr,"PRIVATE_STAGE_REGISTRATION %s\n",name);
+     return true;
+ }
++
++/* Test-only, for the no-op device. Attribute successful submits to the
++ * exact handles collected before the command decoder launches. */
++static thread_local uint32_t watched[6];
++extern "C" void command_watch(const uint32_t *ids) {
++    std::memcpy(watched,ids,sizeof(watched));
++    std::fprintf(stderr,"ORDER BEGIN %u %u %u %u %u %u\n",
++                 ids[0],ids[1],ids[2],ids[3],ids[4],ids[5]);
++}
++extern "C" void command_submit(unsigned cl,uint32_t input,uint32_t render,
++                                uint32_t output,uint64_t ptr,uint32_t n){
++    if(!watched[0])return;
++    const auto *handles=reinterpret_cast<const uint32_t*>(uintptr_t(ptr));
++    unsigned mask=0;
++    for(unsigned k=0;k<n;k++)
++        for(unsigned i=0;i<6;i++)
++            if(handles[k]==watched[i])mask|=1u<<i;
++    std::fprintf(stderr,"ORDER %s mask=%u in=%u render=%u out=%u\n",
++                 cl?"CL":"CSD",mask,input,render,output);
++}
+diff --git a/src/gallium/drivers/v3d/v3d_context.c b/src/gallium/drivers/v3d/v3d_context.c
+index a5a9c5f..dba0d80 100644
+--- a/src/gallium/drivers/v3d/v3d_context.c
++++ b/src/gallium/drivers/v3d/v3d_context.c
+@@ -509,6 +509,12 @@ fail:
+         return NULL;
+ }
+ 
++uint32_t command_handle(struct pipe_resource *);
++uint32_t command_handle(struct pipe_resource *r)
++{
++        return v3d_resource(r)->bo->handle;
++}
++
+ static void
+ v3d_patch_submit_readers(struct pipe_context *ctx, struct pipe_resource *resource)
+ {
+diff --git a/src/gallium/drivers/v3d/v3d_job.c b/src/gallium/drivers/v3d/v3d_job.c
+index 229754c..da00a41 100644
+--- a/src/gallium/drivers/v3d/v3d_job.c
++++ b/src/gallium/drivers/v3d/v3d_job.c
+@@ -711,6 +711,12 @@ v3d_job_submit(struct v3d_context *v3d, struct v3d_job *job)
+         if (!V3D_DBG(NORAST)) {
+                 int ret;
+                 ret = v3d_ioctl(v3d->fd, DRM_IOCTL_V3D_SUBMIT_CL, &job->submit);
++                extern void command_submit(unsigned, uint32_t, uint32_t, uint32_t,
++                                           uint64_t, uint32_t);
++                if (!ret)
++                        command_submit(1, job->submit.in_sync_bcl, job->submit.in_sync_rcl,
++                                       job->submit.out_sync, job->submit.bo_handles,
++                                       job->submit.bo_handle_count);
+                 if (ret) {
+                         mesa_loge_once("Draw call returned %s.  Expect corruption.",
+                                        strerror(errno));
+diff --git a/src/gallium/drivers/v3d/v3dx_draw.c b/src/gallium/drivers/v3d/v3dx_draw.c
+index 21f589a..acdc853 100644
+--- a/src/gallium/drivers/v3d/v3dx_draw.c
++++ b/src/gallium/drivers/v3d/v3dx_draw.c
+@@ -1592,6 +1592,12 @@ v3d_launch_grid(struct pipe_context *pctx, const struct pipe_grid_info *info)
+         if (!V3D_DBG(NORAST)) {
+                 int ret = v3d_ioctl(screen->fd, DRM_IOCTL_V3D_SUBMIT_CSD,
+                                     &submit);
++                extern void command_submit(unsigned, uint32_t, uint32_t, uint32_t,
++                                           uint64_t, uint32_t);
++                if (!ret)
++                        command_submit(0, submit.in_sync, 0,
++                                       submit.out_sync, submit.bo_handles,
++                                       submit.bo_handle_count);
+                 if (ret) {
+                         mesa_loge_once("CSD submit call returned %s. Expect corruption.",
+                                        strerror(errno));

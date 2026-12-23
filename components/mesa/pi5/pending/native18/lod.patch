@@ -1,0 +1,28 @@
+--- a/src/gallium/drivers/v3d/v3d_point.cpp
++++ b/src/gallium/drivers/v3d/v3d_point.cpp
+@@ -9,6 +9,7 @@
+ #pragma GCC diagnostic pop
+ #include "util/mesa-blake3.h"
+ #include <cassert>
++#include <cmath>
+ #include <cstdint>
+ 
+ static bool rectangle(const struct v3d_resource *r)
+@@ -305,10 +306,16 @@
+                                                   PIPE_TEX_MIPFILTER_NONE)) {
+         return POINT_DENY;
+     }
++    // POINT_RECT has one level, no mip filter and equal min/mag filters.
++    // Its taps lower to level-zero TXF, so any finite maximum at or above
++    // zero is equivalent, including the GL default of 1000.
++    const bool valid_max_lod = rect
++        ? std::isfinite(sampler->max_lod) && sampler->max_lod >= 0
++        : sampler->max_lod == (chain ? 14 : tail ? 13 : 0);
+     if (sampler->max_anisotropy > 1 ||
+         sampler->reduction_mode != PIPE_TEX_REDUCTION_WEIGHTED_AVERAGE ||
+         sampler->compare_mode || sampler->unnormalized_coords ||
+-        sampler->lod_bias != 0 || sampler->min_lod != 0 || sampler->max_lod != (chain?14:tail?13:0) ||
++        sampler->lod_bias != 0 || sampler->min_lod != 0 || !valid_max_lod ||
+         (cube && !seamless && (sampler->wrap_s != PIPE_TEX_WRAP_CLAMP_TO_EDGE ||
+                   sampler->wrap_t != PIPE_TEX_WRAP_CLAMP_TO_EDGE)))
+         return POINT_DENY;

@@ -1,0 +1,276 @@
+--- a/src/gallium/drivers/v3d/v3d_clear_plan.cpp
++++ b/src/gallium/drivers/v3d/v3d_clear_plan.cpp
+@@ -134,3 +134,44 @@
+     std::copy_n(pending, count, out);
+     return count;
+ }
++
++extern "C" bool
++v3d_plan_color_region(const pipe_framebuffer_state *fb, uint32_t bo_base,
++                      uint32_t bo_size, const pipe_scissor_state *scissor,
++                      v3d_clear_region *out, unsigned capacity, unsigned *count)
++{
++    if (!out || !count || (scissor && (scissor->minx > scissor->maxx ||
++                                       scissor->miny > scissor->maxy)))
++        return false;
++    v3d_clear_window windows[V3D_CLEAR_MAX_WINDOWS];
++    const unsigned n = v3d_plan_color_clear(fb, bo_base, bo_size, windows,
++                                             ARRAY_SIZE(windows));
++    if (!n)
++        return false;
++
++    // Keep every hardware origin aligned. Only the clip moves inside it.
++    const pipe_scissor_state full{0, 0, fb->width, fb->height};
++    const auto &box = scissor ? *scissor : full;
++    v3d_clear_region pending[V3D_CLEAR_MAX_WINDOWS];
++    unsigned used = 0, x = 0, y = 0;
++    for (unsigned i = 0; i < n; ++i) {
++        const auto &w = windows[i];
++        const unsigned left = std::max(x, box.minx);
++        const unsigned bottom = std::max(y, box.miny);
++        const unsigned right = std::min(x + w.width, box.maxx);
++        const unsigned top = std::min(y + w.height, box.maxy);
++        if (left < right && bottom < top) {
++            if (used == capacity)
++                return false;
++            pending[used++] = {w, left - x, bottom - y, right - x, top - y};
++        }
++        x += w.width;
++        if (x == fb->width) {
++            x = 0;
++            y += w.height;
++        }
++    }
++    std::copy_n(pending, used, out);
++    *count = used;
++    return true;
++}
+--- a/src/gallium/drivers/v3d/v3d_clear_plan.h
++++ b/src/gallium/drivers/v3d/v3d_clear_plan.h
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: MIT
+ #pragma once
+ #include <stdint.h>
++#include <stdbool.h>
+ #ifdef __cplusplus
+ extern "C" {
+ #endif
+@@ -15,6 +16,19 @@
+ unsigned v3d_plan_color_clear(const struct pipe_framebuffer_state *fb,
+                               uint32_t bo_base, uint32_t bo_size,
+                               struct v3d_clear_window *out, unsigned capacity);
++struct pipe_scissor_state;
++struct v3d_clear_region {
++   struct v3d_clear_window window;
++   uint32_t left, bottom, right, top;
++};
++/* Half-open window-local bounds. An empty intersection succeeds with
++ * zero regions. On failure neither output is modified.
++ */
++bool v3d_plan_color_region(const struct pipe_framebuffer_state *fb,
++                           uint32_t bo_base, uint32_t bo_size,
++                           const struct pipe_scissor_state *scissor,
++                           struct v3d_clear_region *out, unsigned capacity,
++                           unsigned *count);
+ #ifdef __cplusplus
+ }
+ #endif
+--- a/src/gallium/drivers/v3d/v3d_context.h
++++ b/src/gallium/drivers/v3d/v3d_context.h
+@@ -451,7 +451,7 @@
+          * Width/height of the color framebuffer being rendered to,
+          * for V3D_TILE_RENDERING_MODE_CONFIG.
+          */
+-        /* Zero except for a standalone single-color UIF clear job. */
++        /* Slice-relative offset for an isolated color clear window. */
+         uint32_t clear_window_offset;
+         uint32_t draw_width;
+         uint32_t draw_height;
+@@ -603,6 +603,12 @@
+         /** The 3D rendering job for the currently bound FBO. */
+         struct v3d_job *job;
+         struct v3d_job *pending_tf;
++
++        /* Borrowed only for the synchronous blitter draw. Jobs may be
++         * replaced during setup or submitted before the draw returns.
++         */
++        const struct v3d_clear_region *clear_region;
++        bool clear_region_drawn;
+ 
+         /* Map from struct v3d_job_key to the job for that FBO.
+          */
+--- a/src/gallium/drivers/v3d/v3dx_draw.c
++++ b/src/gallium/drivers/v3d/v3dx_draw.c
+@@ -1314,6 +1314,16 @@
+          */
+         v3d_emit_wait_for_tf_if_needed(v3d, job);
+ 
++        /* Attach to the final job, after any predraw flushes. The blitter
++         * covers the local viewport. CLIP_WINDOW limits the written pixels.
++         */
++        if (v3d->clear_region) {
++                assert(!job->draw_calls_queued);
++                job->clear_window_offset = v3d->clear_region->window.relative_offset;
++                job->clear_tlb &= ~PIPE_CLEAR_COLOR0;
++                job->invalidated_load &= ~PIPE_CLEAR_COLOR0;
++                v3d->dirty |= V3D_DIRTY_SCISSOR;
++        }
+         v3dX(emit_state)(pctx);
+ 
+         if (record_bytes || (v3d->dirty & (V3D_DIRTY_VTXBUF |
+@@ -1512,6 +1522,9 @@
+         }
+ 
+         v3d_update_job_tlb_load_store(job);
++        if (v3d->clear_region)
++                v3d->clear_region_drawn = job->load == PIPE_CLEAR_COLOR0 &&
++                                          job->store == PIPE_CLEAR_COLOR0;
+ 
+         if (indirect && indirect->buffer)
+                 job->can_use_double_buffer = false;
+@@ -1770,7 +1783,8 @@
+          * before this clear the loads will still happen, since those previous
+          * draw calls would have flagged them.
+          */
+-        job->clear_draw |= buffers;
++        if (!v3d->clear_region)
++                job->clear_draw |= buffers;
+ 
+         v3d_blitter_clear_save(&v3d->base, V3D_CLEAR_COND);
+         util_blitter_clear(v3d->blitter,
+@@ -1927,9 +1941,7 @@
+ }
+ 
+ #if V3D_VERSION == 71
+-/* Restricted to full color clears. This prototype does not expose larger
+- * framebuffer limits. Draws and partial clears require separate lowering.
+- */
++/* Color-only prototype. Keep public limits and scissored_clear unchanged. */
+ static bool
+ v3d_clear_large_color(struct v3d_context *v3d, unsigned buffers, unsigned mask,
+                     const struct pipe_scissor_state *scissor,
+@@ -1941,7 +1953,7 @@
+             (fb->width <= V3D_MAX_FRAMEBUFFER_SIZE(71) &&
+              fb->height <= V3D_MAX_FRAMEBUFFER_SIZE(71)) ||
+             !color || buffers != PIPE_CLEAR_COLOR0 || (mask & 15) != 15 ||
+-            scissor || v3d->cond_query || fb->nr_cbufs != 1 || fb->samples ||
++            v3d->clear_region || v3d->cond_query || fb->nr_cbufs != 1 || fb->samples ||
+             fb->zsbuf.texture || util_framebuffer_get_num_layers(fb) != 1)
+                 return false;
+ 
+@@ -1953,12 +1965,14 @@
+         if (!bo || !bo->private)
+                 return false;
+ 
+-        struct v3d_clear_window pieces[V3D_CLEAR_MAX_WINDOWS];
++        struct v3d_clear_region pieces[V3D_CLEAR_MAX_WINDOWS];
+         const unsigned w = fb->width, h = fb->height;
+-        unsigned count = v3d_plan_color_clear(fb, bo->offset, bo->size, pieces,
+-                                               ARRAY_SIZE(pieces));
+-        if (!count)
++        unsigned count;
++        if (!v3d_plan_color_region(fb, bo->offset, bo->size, scissor,
++                                   pieces, ARRAY_SIZE(pieces), &count))
+                 return false;
++        if (!count)
++                return true;
+ 
+         /* The cache keys identify the surface, not an offset within it.
+          * Finish prior work before giving each window its own job.
+@@ -1967,17 +1981,32 @@
+                 v3d_job_submit(v3d, v3d->job);
+         v3d_flush_jobs_reading_resource(v3d, image, V3D_FLUSH_ALWAYS, false);
+         for (unsigned i = 0; i < count; ++i) {
+-                fb->width = pieces[i].width;
+-                fb->height = pieces[i].height;
++                const struct v3d_clear_region *r = &pieces[i];
++                fb->width = r->window.width;
++                fb->height = r->window.height;
+                 struct v3d_job *job = v3d_get_job_for_fbo(v3d);
+-                job->does_rasterization = true;
+-                job->clear_window_offset = pieces[i].relative_offset;
+-                unsigned cleared = v3d_tlb_clear(job, buffers, color, 0, 0);
+-                assert(cleared == buffers && !job->load);
+-                v3d_job_submit(v3d, job);
++                bool ok;
++                if (!r->left && !r->bottom &&
++                    r->right == fb->width && r->top == fb->height) {
++                        job->does_rasterization = true;
++                        job->clear_window_offset = r->window.relative_offset;
++                        ok = v3d_tlb_clear(job, buffers, color, 0, 0) == buffers;
++                        assert(ok && !job->load);
++                        v3d_job_submit(v3d, job);
++                } else {
++                        v3d->clear_region = r;
++                        v3d->clear_region_drawn = false;
++                        v3d_draw_clear(v3d, job, buffers, color, 0, 0);
++                        v3d->clear_region = NULL;
++                        ok = v3d->clear_region_drawn;
++                        v3d->clear_region_drawn = false;
++                        /* Large BOs can cause immediate submission. */
++                        if (v3d->job)
++                                v3d_job_submit(v3d, v3d->job);
++                }
+                 fb->width = w;
+                 fb->height = h;
+-                if (cleared != buffers)
++                if (!ok)
+                         return false;
+         }
+         return true;
+--- a/src/gallium/drivers/v3d/v3dx_emit.c
++++ b/src/gallium/drivers/v3d/v3dx_emit.c
+@@ -25,6 +25,7 @@
+ #include "util/half_float.h"
+ #include "util/u_viewport.h"
+ #include "v3d_context.h"
++#include "v3d_clear_plan.h"
+ #include "broadcom/common/v3d_macros.h"
+ #include "broadcom/cle/v3dx_pack.h"
+ #include "broadcom/common/v3d_util.h"
+@@ -256,6 +257,14 @@
+                         maxy = MIN2(vp_maxy, v3d->scissor.maxy);
+                 }
+ 
++                if (v3d->clear_region) {
++                        const struct v3d_clear_region *r = v3d->clear_region;
++                        minx = MAX2(minx, r->left);
++                        miny = MAX2(miny, r->bottom);
++                        maxx = MIN2(maxx, r->right);
++                        maxy = MIN2(maxy, r->top);
++                }
++
+                 cl_emit(&job->bcl, CLIP_WINDOW, clip) {
+                         clip.clip_window_left_pixel_coordinate = minx;
+                         clip.clip_window_bottom_pixel_coordinate = miny;
+--- a/src/gallium/drivers/v3d/v3dx_rcl.c
++++ b/src/gallium/drivers/v3d/v3dx_rcl.c
+@@ -84,7 +84,12 @@
+ 
+         cl_emit(cl, LOAD_TILE_BUFFER_GENERAL, load) {
+                 load.buffer_to_load = buffer;
+-                load.address = cl_address(rsc->bo, layer_offset);
++                /* Preserve untouched texels from the same window we store. */
++                assert(!cl->job->clear_window_offset ||
++                       (buffer == RENDER_TARGET_0 && !layer &&
++                        cl->job->load == PIPE_CLEAR_COLOR0));
++                load.address = cl_address(rsc->bo, layer_offset +
++                                          cl->job->clear_window_offset);
+ 
+                 load.memory_format = v3d_surface_get_tiling(psurf,
+                                                             separate_stencil);
+@@ -135,11 +140,10 @@
+ 
+         cl_emit(cl, STORE_TILE_BUFFER_GENERAL, store) {
+                 store.buffer_to_store = buffer;
+-                /* A split clear has exactly one color target and no loads.
+-                 * Keep the selected slice's layout and original column pitch.
+-                 */
++                /* Keep the selected slice's layout and original column pitch. */
+                 assert(!job->clear_window_offset ||
+-                       (buffer == RENDER_TARGET_0 && !layer && !job->load));
++                       (buffer == RENDER_TARGET_0 && !layer &&
++                        (!job->load || job->load == PIPE_CLEAR_COLOR0)));
+                 store.address = cl_address(rsc->bo, layer_offset +
+                                           job->clear_window_offset);
+ 

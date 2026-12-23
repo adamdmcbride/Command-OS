@@ -1,0 +1,27 @@
+--- a/src/intel/vulkan_hasvk/anv_batch_chain.c
++++ b/src/intel/vulkan_hasvk/anv_batch_chain.c
+@@ -2594,10 +2594,20 @@
+    }
+    if (!submit->command_buffer_count)
+       return anv_queue_submit_locked(queue, submit);
+-   if (submit->wait_count &&
+-       vk_sync_wait_many(&device->vk, submit->wait_count, submit->waits,
+-                         VK_SYNC_WAIT_COMPLETE, 0) != VK_SUCCESS)
+-      return VK_ERROR_FEATURE_NOT_PRESENT;
++   /* A binary signal submitted by QueueBindSparse can still be running.
++    * Forward that dependency to the leading exec below. Its completion
++    * fence gates all CPU reads. Only reject unscheduled future timelines. */
++   for (uint32_t i = 0; i < submit->wait_count; i++) {
++      const struct vk_sync_wait *wait = &submit->waits[i];
++      if (!(wait->sync->flags & VK_SYNC_IS_TIMELINE))
++         continue;
++      enum vk_sync_wait_flags kind =
++         (wait->sync->type->features & VK_SYNC_FEATURE_WAIT_PENDING) ?
++         VK_SYNC_WAIT_PENDING : VK_SYNC_WAIT_COMPLETE;
++      VkResult ready = vk_sync_wait_many(&device->vk, 1, wait, kind, 0);
++      if (ready != VK_SUCCESS)
++         return ready == VK_TIMEOUT ? VK_ERROR_FEATURE_NOT_PRESENT : ready;
++   }
+ 
+    struct vk_sync *fence;
+    VkResult status = vk_sync_create(&device->vk, &device->physical->sync_syncobj_type,

@@ -1,0 +1,70 @@
+diff -ru raw/src/broadcom/vulkan/v3dv_cmd_buffer.c fixed/src/broadcom/vulkan/v3dv_cmd_buffer.c
+--- raw/src/broadcom/vulkan/v3dv_cmd_buffer.c	2026-12-21 00:24:32
++++ fixed/src/broadcom/vulkan/v3dv_cmd_buffer.c	2026-12-21 14:30:17
+@@ -3121,8 +3121,13 @@
+ 
+    struct v3dv_device *device = cmd_buffer->device;
+ 
+-   if (dirty_uniform_state || (*dirty & V3DV_CMD_DIRTY_VERTEX_BUFFER))
++   /* The domain origin changes the TES winding in the shader state record. */
++   if (dirty_uniform_state || (*dirty & V3DV_CMD_DIRTY_VERTEX_BUFFER) ||
++       (pipeline->has_tess && BITSET_TEST(dyn->dirty, MESA_VK_DYNAMIC_TS_DOMAIN_ORIGIN))) {
+       v3d_X((&device->devinfo), cmd_buffer_emit_gl_shader_state)(cmd_buffer);
++      if (pipeline->has_tess)
++         BITSET_CLEAR(dyn->dirty, MESA_VK_DYNAMIC_TS_DOMAIN_ORIGIN);
++   }
+ 
+    if (*dirty & (V3DV_CMD_DIRTY_PIPELINE) ||
+        BITSET_TEST(dyn->dirty, MESA_VK_DYNAMIC_RS_CULL_MODE) ||
+diff -ru raw/src/broadcom/vulkan/v3dv_device.c fixed/src/broadcom/vulkan/v3dv_device.c
+--- raw/src/broadcom/vulkan/v3dv_device.c	2026-12-21 00:24:32
++++ fixed/src/broadcom/vulkan/v3dv_device.c	2026-12-21 14:25:52
+@@ -721,6 +721,7 @@
+       .extendedDynamicState3DepthClipNegativeOneToOne = physical_device->devinfo.ver >= 71,
+       .extendedDynamicState3SampleMask = true,
+       .extendedDynamicState3ColorWriteMask = true,
++      .extendedDynamicState3TessellationDomainOrigin = physical_device->devinfo.ver >= 71,
+ 
+       /* VK_EXT_shader_uniform_buffer_unsized_array: UBO loads are TMU
+        * loads with the buffer's own range, nothing depends on the type size
+diff -ru raw/src/broadcom/vulkan/v3dv_pipeline.c fixed/src/broadcom/vulkan/v3dv_pipeline.c
+--- raw/src/broadcom/vulkan/v3dv_pipeline.c	2026-12-21 00:24:32
++++ fixed/src/broadcom/vulkan/v3dv_pipeline.c	2026-12-21 14:25:52
+@@ -4413,12 +4413,7 @@
+    if (!info || !info->patchControlPoints || info->patchControlPoints > 32)
+       return vk_error(pipeline->device, VK_ERROR_INITIALIZATION_FAILED);
+ 
+-   const VkPipelineTessellationDomainOriginStateCreateInfo *domain =
+-      vk_find_struct_const(info->pNext,
+-                           PIPELINE_TESSELLATION_DOMAIN_ORIGIN_STATE_CREATE_INFO);
+    pipeline->patch_control_points = info->patchControlPoints;
+-   pipeline->tess_domain_origin =
+-      domain ? domain->domainOrigin : VK_TESSELLATION_DOMAIN_ORIGIN_UPPER_LEFT;
+    return VK_SUCCESS;
+ }
+ 
+diff -ru raw/src/broadcom/vulkan/v3dv_pipeline.h fixed/src/broadcom/vulkan/v3dv_pipeline.h
+--- raw/src/broadcom/vulkan/v3dv_pipeline.h	2026-12-21 00:24:32
++++ fixed/src/broadcom/vulkan/v3dv_pipeline.h	2026-12-21 14:25:52
+@@ -441,9 +441,6 @@
+    /* Flags for tcs or tes shader*/
+    bool has_tess;
+ 
+-   /* This field come from pNext struct */
+-   VkTessellationDomainOrigin tess_domain_origin;
+-
+    /* Whether any stage in this pipeline uses VK_KHR_buffer_device_address */
+    bool uses_buffer_device_address;
+ 
+diff -ru raw/src/broadcom/vulkan/v3dvx_cmd_buffer.c fixed/src/broadcom/vulkan/v3dvx_cmd_buffer.c
+--- raw/src/broadcom/vulkan/v3dvx_cmd_buffer.c	2026-12-21 00:24:32
++++ fixed/src/broadcom/vulkan/v3dvx_cmd_buffer.c	2026-12-21 14:25:52
+@@ -2997,7 +2997,7 @@
+           * mapping on V3D 7.1, so the Vulkan-default upper-left origin is
+           * the one that inverts the winding the shader declared.
+           */
+-         if (pipeline->tess_domain_origin ==
++         if (cmd_buffer->vk.dynamic_graphics_state.ts.domain_origin ==
+              VK_TESSELLATION_DOMAIN_ORIGIN_UPPER_LEFT)
+             tess_clockwise = !tess_clockwise;
+          /* A packed TCS (barrier, more than 16 output vertices) runs 16

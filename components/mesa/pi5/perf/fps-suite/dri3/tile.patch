@@ -1,0 +1,119 @@
+--- a/src/gallium/frontends/dri/loader_dri3_helper.c
++++ b/src/gallium/frontends/dri/loader_dri3_helper.c
+@@ -41,6 +41,7 @@
+ #include "util/macros.h"
+ #include "util/simple_mtx.h"
+ #include "drm-uapi/drm_fourcc.h"
++#include "command_window.h"
+ #include "dri_screen.h"
+ #include "dri_util.h"
+ 
+@@ -1417,7 +1418,7 @@
+  */
+ static struct loader_dri3_buffer *
+ dri3_alloc_render_buffer(struct loader_dri3_drawable *draw, unsigned int fourcc,
+-                         int width, int height, int depth)
++                         int width, int height, int depth, bool back_buffer)
+ {
+    struct loader_dri3_buffer *buffer;
+    struct dri_image *pixmap_buffer = NULL, *linear_buffer_display_gpu = NULL;
+@@ -1486,6 +1487,25 @@
+                count = 0;
+                modifiers = NULL;
+             }
++         }
++
++         /* A window pixmap is shared with the compositor. Only bypass
++          * legacy linear scanout when both peers explicitly support UIF.
++          * Never substitute a screen-wide list for this window's list.
++          */
++         struct pipe_screen *pipe = draw->dri_screen_render_gpu->base.screen;
++         if (back_buffer && mod_reply->num_window_modifiers && modifiers &&
++             command_window_uif(pipe->get_name ? pipe->get_name(pipe) : NULL,
++                                draw->type == LOADER_DRI3_DRAWABLE_WINDOW,
++                                draw->is_protected_content, fourcc, depth,
++                                buffer->cpp, modifiers, count)) {
++            uint64_t uif = DRM_FORMAT_MOD_BROADCOM_UIF;
++            if (has_supported_modifier(draw, fourcc, &uif, 1))
++               buffer->image = dri_create_image(draw->dri_screen_render_gpu,
++                                                width, height, format, &uif, 1,
++                                                __DRI_IMAGE_USE_SHARE |
++                                                __DRI_IMAGE_USE_BACKBUFFER,
++                                                buffer);
+          }
+ 
+          if (mod_reply->num_screen_modifiers && modifiers == NULL) {
+@@ -1503,15 +1523,16 @@
+ 
+          free(mod_reply);
+       }
+-      buffer->image = dri_create_image(draw->dri_screen_render_gpu,
+-                                       width, height, format,
+-                                       modifiers, count,
+-                                       __DRI_IMAGE_USE_SHARE |
+-                                       __DRI_IMAGE_USE_SCANOUT |
+-                                       __DRI_IMAGE_USE_BACKBUFFER |
+-                                       (draw->is_protected_content ?
+-                                        __DRI_IMAGE_USE_PROTECTED : 0),
+-                                       buffer);
++      if (!buffer->image)
++         buffer->image = dri_create_image(draw->dri_screen_render_gpu,
++                                          width, height, format,
++                                          modifiers, count,
++                                          __DRI_IMAGE_USE_SHARE |
++                                          __DRI_IMAGE_USE_SCANOUT |
++                                          __DRI_IMAGE_USE_BACKBUFFER |
++                                          (draw->is_protected_content ?
++                                           __DRI_IMAGE_USE_PROTECTED : 0),
++                                          buffer);
+       free(modifiers);
+ 
+       pixmap_buffer = buffer->image;
+@@ -2064,7 +2085,7 @@
+                                             fourcc,
+                                             draw->width,
+                                             draw->height,
+-                                            draw->depth);
++                                            draw->depth, buffer_type == loader_dri3_buffer_back);
+       if (!new_buffer)
+          return NULL;
+ 
+@@ -2376,7 +2397,7 @@
+    if (!back && draw->back_format != DRM_FORMAT_INVALID &&
+        dri3_update_drawable(draw))
+       back = dri3_alloc_render_buffer(draw, draw->back_format,
+-                                      draw->width, draw->height, draw->depth);
++                                      draw->width, draw->height, draw->depth, true);
+ 
+    if (!back)
+       return NULL;
+--- /dev/null
++++ b/src/gallium/frontends/dri/command_window.h
+@@ -0,0 +1,27 @@
++/* SPDX-License-Identifier: MIT */
++#pragma once
++#include <stdbool.h>
++#include <stdint.h>
++#include <string.h>
++#include "drm-uapi/drm_fourcc.h"
++
++/* Only consider modifiers from the actual window on the rendering GPU. */
++static inline bool
++command_window_uif(const char *name, bool window, bool protected_content,
++                   uint32_t fourcc, int depth, int cpp,
++                   const uint64_t *window_list, uint32_t count)
++{
++   if (!window || protected_content || cpp != 4 || !window_list ||
++       !name || strcmp(name, "V3D 7.1.10.2") != 0)
++      return false;
++
++   if (!((fourcc == DRM_FORMAT_XRGB8888 && depth == 24) ||
++         (fourcc == DRM_FORMAT_ARGB8888 && (depth == 24 || depth == 32))))
++      return false;
++
++   for (uint32_t i = 0; i < count; ++i) {
++      if (window_list[i] == DRM_FORMAT_MOD_BROADCOM_UIF)
++         return true;
++   }
++   return false;
++}

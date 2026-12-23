@@ -1,0 +1,145 @@
+--- a/matched.cpp
++++ b/matched.cpp
+@@ -73,13 +73,18 @@
+     auto rendering = init<VkPhysicalDeviceDynamicRenderingFeatures>(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES);
+     rendering.pNext = &binary;
+     auto dyn = init<VkPhysicalDeviceExtendedDynamicState3FeaturesEXT>(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT);
++    auto patch = init<VkPhysicalDeviceExtendedDynamicState2FeaturesEXT>(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_2_FEATURES_EXT);
+     binary.pNext = &dyn;
++    dyn.pNext = &patch;
+     auto features = init<VkPhysicalDeviceFeatures2>(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2);
+     features.pNext = &rendering;
+     t.vkGetPhysicalDeviceFeatures2(t.pd, &features);
+-    require(dyn.extendedDynamicState3TessellationDomainOrigin == enable, "unexpected dynamic origin support");
++    require(dyn.extendedDynamicState3TessellationDomainOrigin && patch.extendedDynamicState2PatchControlPoints == enable, "unexpected dynamic origin support");
+     dyn = init<VkPhysicalDeviceExtendedDynamicState3FeaturesEXT>(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT);
+-    dyn.extendedDynamicState3TessellationDomainOrigin = enable;
++    dyn.extendedDynamicState3TessellationDomainOrigin = VK_TRUE;
++    patch = init<VkPhysicalDeviceExtendedDynamicState2FeaturesEXT>(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_2_FEATURES_EXT);
++    patch.extendedDynamicState2PatchControlPoints = enable;
++    dyn.pNext = &patch;
+     require(features.features.tessellationShader && features.features.shaderCullDistance &&
+             t.props.limits.maxTessellationPatchSize >= 32 && rendering.dynamicRendering &&
+             binary.pipelineBinaries, "missing tessellation, cull distance, dynamic rendering or binaries");
+@@ -90,12 +95,12 @@
+     auto queue = init<VkDeviceQueueCreateInfo>(VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO);
+     queue.queueCount = 1;
+     queue.pQueuePriorities = &priority;
+-    const char *ext[] = {"VK_KHR_pipeline_binary","VK_EXT_extended_dynamic_state3"};
++    const char *ext[] = {"VK_KHR_pipeline_binary","VK_EXT_extended_dynamic_state3","VK_EXT_extended_dynamic_state2"};
+     auto info = init<VkDeviceCreateInfo>(VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO);
+     info.pNext = &features;
+     info.queueCreateInfoCount = 1;
+     info.pQueueCreateInfos = &queue;
+-    info.enabledExtensionCount = 2;
++    info.enabledExtensionCount = 3;
+     info.ppEnabledExtensionNames = ext;
+     VK(t.vkCreateDevice(t.pd, &info, nullptr, &t.dev));
+     fprintf(stderr, "PROBE_DEVICE name=%s api=%u.%u.%u\n", t.props.deviceName,
+@@ -188,7 +193,7 @@
+         VK_STRUCTURE_TYPE_PIPELINE_TESSELLATION_DOMAIN_ORIGIN_STATE_CREATE_INFO);
+     domain.domainOrigin = origin;
+     auto ts = init<VkPipelineTessellationStateCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_TESSELLATION_STATE_CREATE_INFO);
+-    ts.patchControlPoints = points;
++    ts.patchControlPoints = id == 4 ? 17 : points;
+     ts.pNext = explicit_origin ? &domain : nullptr;
+     VkViewport vp{0,0,32,32,0,1};
+     VkRect2D sc{{0,0},{32,32}};
+@@ -226,13 +231,15 @@
+     ci.renderPass = scene.pass[0];
+     ci.pDepthStencilState = &ds;
+     auto variable = init<VkPipelineDynamicStateCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO);
+-    const VkDynamicState key = VK_DYNAMIC_STATE_TESSELLATION_DOMAIN_ORIGIN_EXT;
+-    variable.dynamicStateCount=1; variable.pDynamicStates=&key;
++    const VkDynamicState keys[] = {VK_DYNAMIC_STATE_PATCH_CONTROL_POINTS_EXT,
++                                   VK_DYNAMIC_STATE_TESSELLATION_DOMAIN_ORIGIN_EXT};
++    variable.dynamicStateCount=id==5 ? 2 : 1;
++    variable.pDynamicStates=keys;
+     if (id>=4) ci.pDynamicState=&variable;
+     ci.layout = layout;
+     ci.pVertexInputState = &vi;
+     ci.pInputAssemblyState = &ia;
+-    ci.pTessellationState = points ? &ts : nullptr;
++    ci.pTessellationState = points && id != 5 ? &ts : nullptr;
+     ci.pViewportState = &view;
+     ci.pRasterizationState = &rs;
+     ci.pMultisampleState = &ms;
+@@ -269,7 +276,7 @@
+     bi.pPipelineBinaries = &direct;
+     for (unsigned i=0;i<ci.stageCount;++i) stages[i].module=VK_NULL_HANDLE;
+     auto replay = create("direct");
+-    scene.record(original,replay,id>=4);
++    scene.record(original,replay,id);
+     t.vkDestroyPipeline(t.dev,replay,nullptr);
+     t.vkDestroyPipelineBinaryKHR(t.dev,direct,nullptr);
+     t.vkDestroyPipeline(t.dev,original,nullptr);
+@@ -299,5 +306,5 @@
+     t.vkDestroyDevice(t.dev, nullptr);
+     load<PFN_vkDestroyInstance>(t, "vkDestroyInstance")(t.inst, nullptr);
+     dlclose(t.lib);
+-    printf("ORIGIN_RECORDED dynamic=%u submissions=0\n",unsigned(enable));
++    printf("POINTS_RECORDED dynamic=%u submissions=0\n",unsigned(enable));
+ }
+--- a/scene.inc
++++ b/scene.inc
+@@ -110,6 +110,7 @@
+             *values++ = k==0 || k==3; *values++ = k==1; *values++ = k>=2; *values++ = 1;
+         }
+         require(values-static_cast<float *>(map)==192,"24 vertices");
++        for (unsigned j=0;j<64;j++) values[j]=static_cast<float *>(map)[j];
+         FN(UnmapMemory)(d,mem[3]);
+     }
+     explicit Scene(const vkt &ctx) : t(ctx), d(ctx.dev) {
+@@ -117,7 +118,7 @@
+         for(unsigned i=0;i<3;++i) target(i);
+         for(unsigned i=0;i<2;++i) framebuffer(i);
+     }
+-    void record(VkPipeline first, VkPipeline second, bool dynamic) {
++    void record(VkPipeline first, VkPipeline second, unsigned id) {
+         auto pc = init<VkCommandPoolCreateInfo>(VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO);
+         VkCommandPool pool{};
+         VK(FN(CreateCommandPool)(d,&pc,nullptr,&pool));
+@@ -141,11 +142,14 @@
+             VkDeviceSize zero=0;
+             FN(CmdBindVertexBuffers)(cmd,0,1,&buffer,&zero);
+             fprintf(stderr,"SCENE index=%u vertices=24\n",i);
+-            if(dynamic){
+-                auto set = FN(CmdSetTessellationDomainOriginEXT);
+-                for(unsigned value: {0u,1u,1u,0u,0u,1u}){
+-                    set(cmd,static_cast<VkTessellationDomainOrigin>(value ^ i));
+-                    FN(CmdDraw)(cmd,24,1,0,0);
++            if(id>=4){
++                auto set = FN(CmdSetPatchControlPointsEXT);
++                if (id == 5) FN(CmdSetTessellationDomainOriginEXT)(cmd,static_cast<VkTessellationDomainOrigin>(i));
++                for(unsigned j=1;j<=34;++j){
++                    unsigned n = j<=32 ? j : j==33 ? 32u : 1u;
++                    if(i) n=33-n;
++                    set(cmd,n);
++                    FN(CmdDraw)(cmd,n,1,0,0);
+                 }
+             }else FN(CmdDraw)(cmd,24,1,0,0);
+             FN(CmdEndRenderPass)(cmd);
+--- a/match.tesc
++++ b/match.tesc
+@@ -9,7 +9,7 @@
+   gl_TessLevelOuter[0] = 4.0;
+   gl_TessLevelOuter[1] = 4.0;
+   gl_TessLevelOuter[2] = 4.0;
+-  gl_TessLevelInner[0] = 4.0;
+-  gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;
+-  vtxColor[gl_InvocationID] = color[gl_InvocationID];
++  gl_TessLevelInner[0] = float(gl_PatchVerticesIn);
++  gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID % gl_PatchVerticesIn].gl_Position;
++  vtxColor[gl_InvocationID] = color[gl_InvocationID % gl_PatchVerticesIn];
+ }
+--- a/match.tese
++++ b/match.tese
+@@ -6,7 +6,7 @@
+ in gl_PerVertex { vec4 gl_Position; } gl_in[gl_MaxPatchVertices];
+ void main() 
+ {
+-  float u = gl_TessCoord.x;
++  float u = gl_TessCoord.x * float(gl_PatchVerticesIn) / 3.0;
+   float v = gl_TessCoord.y;
+   float w = gl_TessCoord.z;
+   vec4 pos = vec4(0);

@@ -1,0 +1,48 @@
+diff --git a/src/gallium/drivers/softpipe/sp_setup.c b/src/gallium/drivers/softpipe/sp_setup.c
+index 4bc0dfc8f57..bb157e78c4d 100644
+--- a/src/gallium/drivers/softpipe/sp_setup.c
++++ b/src/gallium/drivers/softpipe/sp_setup.c
+@@ -659,9 +659,15 @@ subtriangle(struct setup_context *setup,
+    const int miny = (int) cliprect->miny;
+    const int maxy = (int) cliprect->maxy;
+    int y, start_y, finish_y;
+-   int sy = (int)eleft->sy;
++   /* Keep the major edge origin fixed across both halves. Restarting it
++    * from a rounded intermediate X can disagree with the adjacent triangle.
++    */
++   int sy = MAX2((int)eleft->sy, (int)eright->sy);
++   int left_offset = sy - (int)eleft->sy;
++   int right_offset = sy - (int)eright->sy;
+ 
+-   assert((int)eleft->sy == (int) eright->sy);
++   assert(!left_offset || eleft == &setup->emaj);
++   assert(!right_offset || eright == &setup->emaj);
+    assert(lines >= 0);
+ 
+    /* clip top/bottom */
+@@ -688,8 +694,8 @@ subtriangle(struct setup_context *setup,
+        *
+        * this is all drowned out by the attribute interpolation anyway.
+        */
+-      int left = (int)(eleft->sx + y * eleft->dxdy);
+-      int right = (int)(eright->sx + y * eright->dxdy);
++      int left = (int)(eleft->sx + (y + left_offset) * eleft->dxdy);
++      int right = (int)(eright->sx + (y + right_offset) * eright->dxdy);
+ 
+       /* clip left/right */
+       if (left < minx)
+@@ -708,14 +714,6 @@ subtriangle(struct setup_context *setup,
+          setup->span.right[_y&1] = right;
+       }
+    }
+-
+-
+-   /* save the values so that emaj can be restarted:
+-    */
+-   eleft->sx += lines * eleft->dxdy;
+-   eright->sx += lines * eright->dxdy;
+-   eleft->sy += lines;
+-   eright->sy += lines;
+ }
+ 
+ 

@@ -1,0 +1,23 @@
+--- a/src/compiler/glsl/gl_nir_link_varyings.c
++++ b/src/compiler/glsl/gl_nir_link_varyings.c
+@@ -27,6 +27,7 @@
+  * stages.
+  */
+ 
++#include <stdio.h>
+ #include "main/errors.h"
+ #include "main/macros.h"
+ #include "main/menums.h"
+@@ -3707,6 +3708,12 @@
+          get_matching_input(mem_ctx, matched_candidate->toplevel_var,
+                             consumer_inputs, consumer_interface_inputs,
+                             consumer_inputs_with_locations);
++      if (matched_candidate->toplevel_var->data.explicit_location)
++         fprintf(stderr, "PAIR loc=%d out=%d inloc=%d in=%d\n",
++                 (int)matched_candidate->toplevel_var->data.location - (int)VARYING_SLOT_VAR0,
++                 (int)matched_candidate->toplevel_var->data.location_frac,
++                 input_var ? (int)input_var->data.location - (int)VARYING_SLOT_VAR0 : -1,
++                 input_var ? (int)input_var->data.location_frac : -1);
+       if (input_var) {
+          input_var->data.is_xfb = 1;
+          input_var->data.always_active_io = 1;

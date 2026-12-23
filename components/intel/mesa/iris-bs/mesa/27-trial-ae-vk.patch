@@ -1,0 +1,31 @@
+--- a/src/intel/compiler/elk/elk_fs_nir.cpp
++++ b/src/intel/compiler/elk/elk_fs_nir.cpp
+@@ -13,3 +13,4 @@
+ #include "nir_search_helpers.h"
++#include "util/u_debug.h"
+ #include "util/u_math.h"
+ #include "util/bitscan.h"
+@@ -4944,5 +4945,17 @@
+       const bool render_fence = tgm_fence && devinfo->verx10 == 70;
+ 
+-      const bool commit_enable = render_fence ||
++      // Haswell 0a2e lab test. The emulated wide atomic releases its
++      // lock after a device-scope fence. Request a completion register
++      // and consume it before the unlock, as for invocation interlock.
++      static const bool commit_test =
++         debug_get_bool_option("HASVK_HSW_COMMIT_RELEASE", false);
++      const bool wait_release = commit_test && devinfo->verx10 == 75 &&
++         devinfo->pci_device_id == 0x0a2e && s.stage == MESA_SHADER_COMPUTE &&
++         instr->intrinsic == nir_intrinsic_barrier && ugm_fence &&
++         nir_intrinsic_execution_scope(instr) == SCOPE_NONE &&
++         nir_intrinsic_memory_scope(instr) == SCOPE_DEVICE &&
++         (nir_intrinsic_memory_semantics(instr) & NIR_MEMORY_RELEASE);
++
++      const bool commit_enable = render_fence || wait_release ||
+          instr->intrinsic == nir_intrinsic_end_invocation_interlock;
+ 
+@@ -4977,3 +4990,3 @@
+       if (instr->intrinsic == nir_intrinsic_end_invocation_interlock ||
+-          fence_regs_count != 1) {
++          wait_release || fence_regs_count != 1) {
+          ubld.exec_all().group(1, 0).emit(

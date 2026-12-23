@@ -1,0 +1,269 @@
+--- a/src/gallium/drivers/v3d/patches/binary32_nir.hpp
++++ b/src/gallium/drivers/v3d/patches/binary32_nir.hpp
+@@ -238,6 +238,7 @@
+ struct Stats {
+     unsigned div, rcp, root, rsq;
+     unsigned count;
++    bool allow_bytes;
+     const nir_def *quantized[32];
+ };
+ // Only skip the floating correction when its exact integer consumer
+@@ -338,6 +339,64 @@
+     return nir_isub(b,q,nir_f2i32(b,corr));
+ }
+ 
++// Only the additional variant selected for a bound RGBA8UI 2D view
++// may replace this integer consumer. Preserve all floating uses.
++struct ByteWeight { Component first,second,den; };
++inline bool byte_fetch(Component x,Component &out) {
++    auto *a=x.op();
++    if(!a || a->op!=nir_op_u2f32)return false;
++    x=Component::read(a->src[0],x.lane);
++    if(!x.v || x.v->bit_size!=32 || x.lane>=x.v->num_components)return false;
++    auto *ins=nir_def_instr(x.v);
++    if(ins->type!=nir_instr_type_tex)return false;
++    auto *t=nir_instr_as_tex(ins);
++    if(t->op!=nir_texop_txf || t->texture_index || t->is_array ||
++       t->sampler_dim!=GLSL_SAMPLER_DIM_2D || t->is_sparse ||
++       nir_alu_type_get_base_type(t->dest_type)!=nir_type_uint)return false;
++    for(unsigned j=0;j<t->num_srcs;++j)
++        if(t->src[j].src_type!=nir_tex_src_coord && t->src[j].src_type!=nir_tex_src_lod)
++            return false;
++    out=x;return true;
++}
++inline bool byte_plan(Component v,ByteWeight &plan) {
++    auto *p=v.op();
++    if(!p || p->op!=nir_op_fmul)return false;
++    auto lhs=Component::read(p->src[0],v.lane);
++    auto rhs=Component::read(p->src[1],v.lane);
++    if(lhs.op() && lhs.op()->op==nir_op_frcp){auto tmp=lhs;lhs=rhs;rhs=tmp;}
++    auto *r=rhs.op();
++    if(!r || r->op!=nir_op_frcp ||
++       !integer_denominator(r->src[0],rhs.lane,MESA_SHADER_FRAGMENT,17))return false;
++    auto *sum=lhs.op();
++    if(!sum || sum->op!=nir_op_fadd)return false;
++    auto l=Component::read(sum->src[0],lhs.lane);
++    auto h=Component::read(sum->src[1],lhs.lane);
++    if(!l.op() || l.op()->op!=nir_op_fadd){auto tmp=l;l=h;h=tmp;}
++    auto *inner=l.op();
++    if(!inner || inner->op!=nir_op_fadd)return false;
++    Component a=Component::read(inner->src[0],l.lane);
++    Component b=Component::read(inner->src[1],l.lane);
++    if(a.bits()==0x3f000000u)a=h;
++    else if(b.bits()==0x3f000000u)b=h;
++    else if(h.bits()!=0x3f000000u)return false;
++    ByteWeight test{};
++    if(!byte_fetch(a,test.first)||!byte_fetch(b,test.second))return false;
++    test.den=Component::read(r->src[0],rhs.lane);
++    plan=test;return true;
++}
++inline bool may_use_byte_weights(nir_shader *s) {
++    if(s->info.stage!=MESA_SHADER_FRAGMENT || s->info.num_images ||
++       s->info.num_ssbos || !BITSET_TEST(s->info.textures_used,0))return false;
++    nir_foreach_function_impl(impl,s) nir_foreach_block(block,impl) nir_foreach_instr(inst,block) {
++        if(inst->type!=nir_instr_type_alu)continue;
++        auto *a=nir_instr_as_alu(inst);
++        if(a->op!=nir_op_f2u32 || a->src[0].src.ssa->bit_size!=32)continue;
++        ByteWeight test{};
++        for(unsigned i=0;i<a->def.num_components;++i)
++            if(byte_plan(Component::read(a->src[0],i),test))return true;
++    }
++    return false;
++}
+ struct Rounded {
+     Component value;
+     uint32_t scale;
+@@ -385,9 +444,13 @@
+     auto &stats=*static_cast<Stats*>(data);
+     const unsigned n=alu->def.num_components;
+     if (stats.count+n>32) return false;
++    ByteWeight weights[NIR_MAX_VEC_COMPONENTS]{};
+     Rounded plans[NIR_MAX_VEC_COMPONENTS]{};
+     bool any=false;
+     for (unsigned i=0;i<n;++i) {
++        if(stats.allow_bytes && byte_plan(Component::read(alu->src[0],i),weights[i])) {
++            any=true;continue;
++        }
+         Rounded p{};
+         if (match_round(Component::read(alu->src[0],i),p)) {
+             plans[i]=p;any=true;
+@@ -399,7 +462,15 @@
+     for (unsigned i=0;i<n;++i) {
+         auto p=plans[i];
+         nir_def *v;
+-        if (p.value.v) {
++        if(weights[i].den.v) {
++            const auto &w=weights[i];
++            auto ch=[&](Component c){return nir_channel(b,c.v,c.lane);};
++            auto *sum=nir_iadd(b,ch(w.first),ch(w.second));
++            auto *half=nir_fadd_imm(b,nir_u2f32(b,sum),0.5f);
++            auto *inv=nir_frcp(b,ch(w.den));
++            stats.quantized[stats.count++]=inv;
++            v=nir_fmul(b,half,inv);
++        } else if (p.value.v) {
+             auto *x=nir_u2f32(b,nir_channel(b,p.value.v,p.value.lane));
+             auto *estimate=nir_frcp(b,x);
+             stats.quantized[stats.count++]=estimate;
+@@ -414,7 +485,8 @@
+ 
+ inline bool rewrite(nir_builder *b, nir_alu_instr *alu, void *data)
+ {
+-    if (alu->def.bit_size != 32)
++    if (alu->def.bit_size != 32 || !alu->def.num_components ||
++        alu->def.num_components>NIR_MAX_VEC_COMPONENTS)
+         return false;
+     auto &count = *static_cast<Stats *>(data);
+     if (alu->op==nir_op_frcp)
+@@ -518,6 +590,7 @@
+         !nir_src_is_const(a->src[1].src)) return false;
+     const auto *c=nir_src_as_const_value(a->src[1].src);
+     unsigned n=a->def.num_components;
++    if(!n || n>NIR_MAX_VEC_COMPONENTS)return false;
+     unsigned shifts[NIR_MAX_VEC_COMPONENTS];
+     for (unsigned i=0;i<n;++i) {
+         uint32_t d=c[a->src[1].swizzle[i]].u32;
+@@ -552,13 +625,13 @@
+     nir_instr_remove(&a->instr);
+     return true;
+ }
+-inline void lower(nir_shader *s)
++inline void lower(nir_shader *s,bool allow_bytes=false)
+ {
+     if (s->options->lower_fdiv || s->options->lower_fsqrt ||
+         !(s->options->float_mul_add32 & nir_float_muladd_support_has_ffma))
+         return;
+     nir_shader_alu_pass(s,grid,nir_metadata_control_flow,nullptr);
+-    Stats stats{};
++    Stats stats{};stats.allow_bytes=allow_bytes;
+     if (nir_shader_alu_pass(s, quantize, nir_metadata_control_flow, &stats))
+         nir_validate_shader(s,"V3D bounded integer rounding");
+     if (nir_shader_alu_pass(s, pair_root, nir_metadata_control_flow, nullptr))
+--- a/src/gallium/drivers/v3d/patches/dispatch.cpp
++++ b/src/gallium/drivers/v3d/patches/dispatch.cpp
+@@ -53,10 +53,13 @@
+ }
+ 
+ 
+-extern "C" bool v3d_prepare_shader5(nir_shader *s,unsigned limit) {
++extern "C" bool command_byte_candidate(nir_shader *s) {
++    return binary32::may_use_byte_weights(s);
++}
++extern "C" bool command_prepare_variant(nir_shader *s,unsigned limit,bool bytes) {
+     lower_graphics_votes(s);
+     if (!vertex64::split(s)) return false;
+-    binary32::lower(s);
++    binary32::lower(s,bytes);
+     shader5::lower_fma(s);
+     if (!mesh::indexed::lower(s,limit)) return false;
+     // Front-end division must survive through the arithmetic pass.
+@@ -73,6 +76,9 @@
+     return true;
+ }
+ 
++extern "C" bool v3d_prepare_shader5(nir_shader *s,unsigned limit) {
++    return command_prepare_variant(s,limit,false);
++}
+ extern "C" unsigned v3d_capture_cursor(unsigned cursor,unsigned rows,unsigned instances,
+                                        unsigned words,unsigned bytes,enum mesa_prim mode){
+     return mesh::feedback::advance_cursor(cursor,rows,instances,words,bytes,mode);
+--- a/src/gallium/drivers/v3d/v3d_context.h
++++ b/src/gallium/drivers/v3d/v3d_context.h
+@@ -253,6 +253,8 @@
+ 
+         uint64_t command_image_mask;
+         uint32_t command_geometry_stride;
++        struct nir_shader *byte_nir;
++        unsigned char byte_digest[BLAKE3_KEY_LEN];
+         struct nir_shader *patch_gs;
+         const struct pipe_stream_output_info *linked_capture;
+         /* For caching */
+--- a/src/gallium/drivers/v3d/v3d_program.c
++++ b/src/gallium/drivers/v3d/v3d_program.c
+@@ -331,14 +331,20 @@
+                                    nir_metadata_control_flow, NULL);
+ }
+ 
+-static void *
+-v3d_uncompiled_shader_create(struct pipe_context *pctx,
+-                             enum pipe_shader_ir type, void *ir)
++extern bool command_byte_candidate(nir_shader *);
++extern bool command_prepare_variant(nir_shader *, unsigned, bool);
++
++static struct v3d_uncompiled_shader *
++command_uncompiled(struct pipe_context *pctx,
++                   enum pipe_shader_ir type, void *ir, bool bytes)
+ {
+         struct v3d_context *v3d = v3d_context(pctx);
+         struct v3d_uncompiled_shader *so = CALLOC_STRUCT(v3d_uncompiled_shader);
+-        if (!so)
++        if (!so) {
++                if (bytes)
++                        ralloc_free(ir);
+                 return NULL;
++        }
+ 
+         so->program_id = v3d->next_uncompiled_program_id++;
+ 
+@@ -378,7 +384,7 @@
+         }
+ 
+         /* Lower FMA and resolve sampler arrays before specialization and hashing. */
+-        if (!v3d_prepare_shader5(s, V3D_MAX_TEXTURE_SAMPLERS)) {
++        if (!command_prepare_variant(s, V3D_MAX_TEXTURE_SAMPLERS, bytes)) {
+                 ralloc_free(s);
+                 free(so);
+                 return NULL;
+@@ -447,9 +453,38 @@
+                 nir_log_shaderi(s);
+         }
+ 
+-        if (V3D_DBG(PRECOMPILE))
++        if (!bytes && V3D_DBG(PRECOMPILE))
+                 v3d_shader_precompile(v3d, so);
++
++        return so;
++}
++
++static void *
++v3d_uncompiled_shader_create(struct pipe_context *pctx,
++                             enum pipe_shader_ir type, void *ir)
++{
++        nir_shader *copy = NULL;
++        if (type == PIPE_SHADER_IR_NIR &&
++            v3d_context(pctx)->screen->devinfo.ver == 71 &&
++            command_byte_candidate(ir))
++                copy = nir_shader_clone(NULL, ir);
+ 
++        struct v3d_uncompiled_shader *so = command_uncompiled(pctx, type, ir, false);
++        if (!copy || !so) {
++                ralloc_free(copy);
++                return so;
++        }
++        struct v3d_uncompiled_shader *alt =
++                command_uncompiled(pctx, type, copy, true);
++        if (alt) {
++                unsigned char pair[2 * BLAKE3_KEY_LEN];
++                memcpy(pair, so->blake3, BLAKE3_KEY_LEN);
++                memcpy(pair + BLAKE3_KEY_LEN, alt->blake3, BLAKE3_KEY_LEN);
++                _mesa_blake3_compute(pair, sizeof(pair), so->byte_digest);
++                ralloc_steal(so->base.ir.nir, alt->base.ir.nir);
++                so->byte_nir = alt->base.ir.nir;
++                free(alt);
++        }
+         return so;
+ }
+ 
+@@ -562,6 +597,13 @@
+                                               textures->textures[0] : NULL;
+                 if (p) {
+                         unsigned mode = v3d_sampler_view(p)->point_mode;
++                        if (uncompiled->byte_nir && mode == POINT_NORMAL &&
++                            p->target == PIPE_TEXTURE_2D &&
++                            p->format == PIPE_FORMAT_R8G8B8A8_UINT) {
++                                s = uncompiled->byte_nir;
++                                memcpy(cache_key.blake3, uncompiled->byte_digest,
++                                       sizeof(cache_key.blake3));
++                        }
+                         if (mode != POINT_NORMAL && mode != POINT_DENY) {
+                                 enum v3d_point_mode candidate =
+                                         v3d_point_variant(s, mode,

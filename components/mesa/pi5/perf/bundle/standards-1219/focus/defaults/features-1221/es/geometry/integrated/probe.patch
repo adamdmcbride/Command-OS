@@ -1,0 +1,58 @@
+--- a/gs.cpp
++++ b/gs.cpp
+@@ -111,12 +111,14 @@
+ static constexpr GLuint sentinel=0x77777777u;
+ using Data=std::array<GLuint,32>;
+ int main(int argc, char **argv) {
+-    require(argc==2 && access("/dev/dri", F_OK)<0 && errno==ENOENT, "offline only");
++    require((argc==2 || argc==3) && access("/dev/dri", F_OK)<0 && errno==ENOENT, "offline only");
+     const std::string mode = argv[1];
+     const bool desktop = mode=="reference" || mode=="desktop";
+     const bool pixels = mode=="reference" || mode=="software-es";
+     const bool listed = !desktop;
+     require(pixels || mode=="updated" || mode=="desktop", "mode");
++    const std::string selected=argc==3 ? argv[2] : "batch";
++    require(!pixels, "shim variant only");
+     auto d = eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA,nullptr,nullptr);
+     require(d!=EGL_NO_DISPLAY && eglInitialize(d,nullptr,nullptr), "display");
+     require(eglBindAPI(desktop ? EGL_OPENGL_API : EGL_OPENGL_ES_API), "api");
+@@ -201,12 +203,13 @@
+     };
+     unsigned cases=0, words=0;
+     auto test = [&](const char *label, unsigned count, unsigned instances, auto submit) {
++        if(selected!="batch" && selected!=label) return;
+         glTexSubImage2D(GL_TEXTURE_2D,0,0,0,8,4,GL_RED_INTEGER,GL_UNSIGNED_INT,initial.data());
+         check("upload");
+         std::fprintf(stderr,"GS_BEGIN %s count=%u instances=%u\n",label,count,instances);
+         submit();
+         glMemoryBarrier(GL_ALL_BARRIER_BITS);
+-        glFinish();
++        // The test double cannot export a fence. Finish only at the boundary.
+         check(label);
+         if (pixels) {
+             std::array<GLuint,128> rgba{};
+@@ -225,18 +228,20 @@
+         }
+         ++cases;
+     };
+-    capture(5);
++    if (selected!="replaced" && selected!="empty") capture(5);
+     test("ordinary",5,1,[&]{ glDrawArrays(GL_POINTS,0,5); });
+     test("replay",5,1,[&]{ draw(GL_POINTS,objects[0]); });
+     test("ordinary3",5,3,[&]{ glDrawArraysInstanced(GL_POINTS,0,5,3); });
+     test("replay3",5,3,[&]{ multi(GL_POINTS,objects[0],3); });
+     test("zero",5,0,[&]{ multi(GL_POINTS,objects[0],0); });
+-    capture(2);
++    if(selected=="batch" || selected=="replaced") capture(2);
+     test("replaced",2,2,[&]{ multi(GL_POINTS,objects[0],2); });
+-    capture(0);
++    if(selected=="batch" || selected=="empty") capture(0);
+     test("empty",0,1,[&]{ draw(GL_POINTS,objects[0]); });
+     test("after",5,1,[&]{ glDrawArrays(GL_POINTS,0,5); });
+-    require(cases==8 && words==(pixels?256u:0u),"totals");
++    glFinish();
++    check("finish");
++    require(cases==(selected=="batch" ? 8u : 1u) && words==0,"totals");
+     glUseProgram(0);
+     glDeleteProgram(gs);
+     glDeleteProgram(p);

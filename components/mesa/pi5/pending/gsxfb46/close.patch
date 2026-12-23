@@ -1,0 +1,15 @@
+--- a/src/gallium/drivers/v3d/v3dx_draw.c
++++ b/src/gallium/drivers/v3d/v3dx_draw.c
+@@ -950,7 +950,11 @@
+         if (!v3d->active_queries)
+                 return;
+ 
+-        uint32_t prims = u_prims_for_vertices(info->mode, vertex_count);
++        /* A two-vertex loop emits a second edge back to its start.
++         * Count the same lines as u_stream_outputs_for_vertices. */
++        uint32_t prims = info->mode == MESA_PRIM_LINE_LOOP && vertex_count == 2 ?
++                         u_decomposed_prims_for_vertices(info->mode, vertex_count) :
++                         u_prims_for_vertices(info->mode, vertex_count);
+         v3d->prims_generated += prims * info->instance_count;
+ }
+ 

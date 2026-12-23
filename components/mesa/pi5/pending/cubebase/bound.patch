@@ -1,0 +1,74 @@
+--- a/src/gallium/drivers/v3d/v3d_point.cpp
++++ b/src/gallium/drivers/v3d/v3d_point.cpp
+@@ -100,7 +100,8 @@
+             u.last_level<=t.last_level &&
+             r->slices[1].offset%4096==0)
+             return POINT_TAIL;
+-        if (t.last_level==14 && u.first_level==0 && u.last_level==14 &&
++        if (t.last_level==14 && u.first_level==0 && u.last_level>=1 &&
++            u.last_level<=t.last_level &&
+             r->slices[1].offset%4096==0) {
+             *shape={8192,1024,16384};
+             return POINT_CHAIN;
+@@ -544,6 +545,21 @@
+     return mix(mix(p,q,s.weight),mix(r,d,s.weight),t.weight);
+ }
+ 
++// The sampler can be reused across views. Read the bound logical level
++// count at draw time, before choosing integer coordinates for the tail.
++static nir_def *
++chain_levels(nir_builder *b)
++{
++    auto *q = nir_tex_instr_create(b->shader,0);
++    q->op = nir_texop_query_levels;
++    q->sampler_dim = GLSL_SAMPLER_DIM_2D;
++    q->coord_components = 2;
++    q->dest_type = nir_type_int32;
++    nir_def_init(&q->instr,&q->def,1,32);
++    nir_builder_instr_insert(b,&q->instr);
++    return &q->def;
++}
++
+ static void
+ filtered_2d_or_cube(nir_builder *b, nir_tex_instr *t, nir_def *uv, unsigned mode, bool tall, unsigned extent)
+ {
+@@ -623,10 +639,11 @@
+             base = nir_bcsel(b, nir_fge(b,nir_imm_float(b,0),lod),
+                              mag_point ? nearest : linear, base);
+ 
++        auto *last = nir_i2f32(b,nir_iadd_imm(b,chain_levels(b),-1));
++        auto *limited = nir_fmin(b,nir_fmax(b,lod,nir_imm_float(b,0)),last);
+         nir_def *at_base = nullptr;
+         if (mip_point) {
+             // Preferred half-level tie rule in GL 4.6 equation 8.14.
+-            auto *limited = nir_fmin(b,nir_fmax(b,lod,nir_imm_float(b,0)),nir_imm_float(b,14));
+             auto *d = nir_f2u32(b,nir_fceil(b,nir_fadd_imm(b,limited,-0.5f)));
+             at_base = nir_ieq_imm(b,d,0);
+             auto *native_level = nir_bcsel(b,at_base,nir_imm_int(b,0),nir_iadd_imm(b,d,-1));
+@@ -642,7 +659,7 @@
+                 nir_src_rewrite(&level,nir_u2f32(b,native_level));
+             }
+         } else {
+-            auto *shift = nir_fmax(b,nir_fadd_imm(b,lod,-1.f),nir_imm_float(b,0));
++            auto *shift = nir_fmax(b,nir_fadd_imm(b,limited,-1.f),nir_imm_float(b,0));
+             nir_src_rewrite(&level,shift);
+         }
+         BITSET_SET(b->shader->info.textures_used,1);
+@@ -697,7 +714,7 @@
+         // mip and must never inherit the current sampler's LOD/filtering.
+         auto &level = t->src[nir_tex_instr_src_index(t,nir_tex_src_lod)].src;
+         auto *zero = nir_imm_int(b,0);
+-        auto *valid = nir_ult_imm(b,level.ssa,15);
++        auto *valid = nir_ult(b,level.ssa,chain_levels(b));
+         auto *d = nir_bcsel(b,valid,level.ssa,zero);
+         auto *size = nir_ushr(b,nir_imm_int(b,16384),d);
+         auto *in = nir_iand(b,valid,nir_iand(b,nir_ult(b,x,size),nir_ult(b,y,size)));
+@@ -771,7 +788,7 @@
+ {
+     blake3_hasher h;
+     _mesa_blake3_init(&h);
+-    constexpr char version[] = "v3d-71-point-fragment-fetch-v19";
++    constexpr char version[] = "v3d-71-point-fragment-fetch-v20";
+     _mesa_blake3_update(&h,version,sizeof version);
+     _mesa_blake3_update(&h,key,BLAKE3_KEY_LEN);
+     _mesa_blake3_update(&h,&mode,sizeof mode);

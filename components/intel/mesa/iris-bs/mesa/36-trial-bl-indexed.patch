@@ -1,0 +1,127 @@
+--- a/src/gallium/drivers/crocus/crocus_order.cpp
++++ b/src/gallium/drivers/crocus/crocus_order.cpp
+@@ -6,7 +6,10 @@
+ #include "util/u_debug.h"
+ #include <limits>
+ 
+-#include "crocus_primitive.hpp"
++#include "crocus_index.hpp"
++#include "util/u_inlines.h"
++#include <memory>
++#include <new>
+ 
+ using Emit = decltype(pipe_context::draw_vbo);
+ extern "C" bool
+@@ -15,7 +18,7 @@
+                     Emit emit, bool first, bool stippled) {
+    static const bool enabled =
+        debug_get_bool_option("CROCUS_HSW_ORDER_DIRECT", false);
+-   if (!enabled || info->instance_count != 1 || info->primitive_restart ||
++   if (!enabled || info->instance_count != 1 ||
+        info->was_line_loop || !pipe->texture_barrier || (info->index_size && info->has_user_indices))
+       return false;
+ 
+@@ -24,7 +27,7 @@
+        info->mode == MESA_PRIM_LINE_STRIP) {
+       const bool lines = info->mode == MESA_PRIM_LINE_STRIP;
+       const unsigned vertices = lines ? 2 : 3;
+-      if (info->index_size || (stippled && lines) || draw->count < vertices ||
++      if ((stippled && lines) || draw->count < vertices ||
+           draw->count - 1 > std::numeric_limits<unsigned>::max() - draw->start)
+          return false;
+ 
+@@ -38,6 +41,36 @@
+       single.index_bias_varies = false;
+       pipe_draw_start_count_bias piece{};
+       piece.count = vertices;
++      if (info->index_size) {
++         auto *buffer = info->index.resource;
++         hsw::Range r{};
++         if (!buffer || !hsw::index_range(info->index_size, draw->start,
++                                           draw->count, buffer->width0, r))
++            return false;
++
++         // A strip needs adjacent indices in a different order on odd
++         // triangles. Snapshot once before the first draw, never while
++         // emitting. If mapping fails the original draw is still intact.
++         std::unique_ptr<unsigned char[]> bytes(new (std::nothrow) unsigned char[r.bytes]);
++         if (!bytes) return false;
++         pipe_transfer *transfer = nullptr;
++         const void *mapped = pipe_buffer_map_range(pipe, buffer, r.offset,
++                                                     r.bytes, PIPE_MAP_READ, &transfer);
++         if (!mapped) return false;
++         std::memcpy(bytes.get(), mapped, r.bytes);
++         pipe_buffer_unmap(pipe, transfer);
++         single.primitive_restart = false;
++         piece.index_bias = draw->index_bias;
++         hsw::walk(bytes.get(), info->index_size, draw->count,
++                   info->primitive_restart, info->primitive_restart ? info->restart_index : 0, lines,
++                   info->mode == MESA_PRIM_TRIANGLE_FAN, first,
++                   [&](const auto &ids) {
++                      single.index.user = ids.data();
++                      pipe->texture_barrier(pipe, PIPE_TEXTURE_BARRIER_FRAMEBUFFER);
++                      emit(pipe, &single, draw_id, nullptr, &piece, 1);
++                   });
++         return true;
++      }
+       for (unsigned i = 0; i < draw->count - (vertices - 1); ++i) {
+          const auto indices = hsw::indices(draw->start, i, lines,
+                                     info->mode == MESA_PRIM_TRIANGLE_FAN, first);
+@@ -48,6 +81,7 @@
+       return true;
+    }
+ 
++   if (info->primitive_restart) return false;
+    unsigned width;
+    switch (info->mode) {
+    case MESA_PRIM_TRIANGLES: width = 3; break;
+--- /dev/null
++++ b/src/gallium/drivers/crocus/crocus_index.hpp
+@@ -0,0 +1,47 @@
++// SPDX-License-Identifier: MIT
++#pragma once
++#include "crocus_primitive.hpp"
++#include <cstring>
++#include <limits>
++
++namespace hsw {
++struct Range { unsigned offset, bytes; };
++inline bool index_range(unsigned width, unsigned start, unsigned count,
++                        uint64_t size, Range &out) {
++   if ((width != 1 && width != 2 && width != 4) || !count)
++      return false;
++   const uint64_t begin = uint64_t(width)*start;
++   const uint64_t bytes = uint64_t(width)*count;
++   // pipe_box has signed coordinates. Bound staging even on a huge buffer.
++   if (bytes > 1024*1024 || begin+bytes > size ||
++       begin+bytes > uint64_t(std::numeric_limits<int>::max()))
++      return false;
++   out = {unsigned(begin), unsigned(bytes)};
++   return true;
++}
++
++// Haswell is little endian. memcpy allows unaligned byte and short indices.
++template<class Fn>
++inline void walk(const unsigned char *src, unsigned width, unsigned count,
++                 bool restart, unsigned marker, bool lines, bool fan,
++                 bool first, Fn emit) {
++   const auto read = [&](unsigned pos) {
++      uint32_t v = 0;
++      std::memcpy(&v, src + size_t(pos)*width, width);
++      return v;
++   };
++   const unsigned vertices = lines ? 2 : 3;
++   unsigned base = 0;
++   for (unsigned pos = 0; pos < count; ++pos) {
++      if (restart && read(pos) == marker) {
++         base = pos + 1;
++         continue;
++      }
++      if (pos + 1 - base < vertices) continue;
++      const unsigned i = pos + 1 - base - vertices;
++      auto v = indices(base, i, lines, fan, first);
++      for (unsigned j = 0; j < vertices; ++j) v[j] = read(v[j]);
++      emit(v);
++   }
++}
++}

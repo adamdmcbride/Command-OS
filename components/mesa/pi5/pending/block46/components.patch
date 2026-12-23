@@ -1,0 +1,55 @@
+--- a/src/compiler/glsl/gl_nir_link_varyings.c
++++ b/src/compiler/glsl/gl_nir_link_varyings.c
+@@ -462,7 +462,14 @@
+          glsl_base_type_get_bit_size(glsl_get_base_type(type_without_array));
+    }
+ 
++   /* Each dvec3 (including each matrix column) occupies four components
++    * then two. Restart at full width for the next element. */
++   const unsigned start_location = location;
+    while (location < location_limit) {
++      unsigned end = last_comp;
++      if (last_comp > 4 && ((location - start_location) & 1))
++         end -= 4;
++
+       unsigned comp = 0;
+       while (comp < 4) {
+          struct explicit_location_info *info =
+@@ -484,7 +491,7 @@
+                             is_struct ? var->name : info->var->name,
+                             location);
+                return false;
+-            } else if (comp >= component && comp < last_comp) {
++            } else if (comp >= component && comp < end) {
+                /* Component aliasing is not allowed */
+                linker_error(prog,
+                             "%s shader has multiple %sputs explicitly "
+@@ -558,7 +565,7 @@
+                   return false;
+                }
+             }
+-         } else if (comp >= component && comp < last_comp) {
++         } else if (comp >= component && comp < end) {
+             info->var = var;
+             info->base_type_is_integer = base_type_is_integer;
+             info->base_type_bit_size = base_type_bit_size;
+@@ -570,19 +577,6 @@
+          }
+ 
+          comp++;
+-
+-         /* We need to do some special handling for doubles as dvec3 and
+-          * dvec4 consume two consecutive locations. We don't need to
+-          * worry about components beginning at anything other than 0 as
+-          * the spec does not allow this for dvec3 and dvec4.
+-          */
+-         if (comp == 4 && last_comp > 4) {
+-            last_comp = last_comp - 4;
+-            /* Bump location index and reset the component index */
+-            location++;
+-            comp = 0;
+-            component = 0;
+-         }
+       }
+ 
+       location++;

@@ -1,0 +1,31 @@
+--- a/src/gallium/drivers/v3d/patches/binary32.hpp
++++ b/src/gallium/drivers/v3d/patches/binary32.hpp
+@@ -24,20 +24,20 @@
+         const W a=mantissa(ax), b=mantissa(ay);
+         const W difference=a-b;
+         const W less=difference>>c(31);
+-        // Seed reciprocal at 16 fractional bits. Two fixed-point Newton
+-        // refinements use only 32-bit products. The host proof checks
+-        // every denominator and bounds the truncated remainder below.
++        // Complete the square in a quadratic estimate of 2^31 / d.
++        // One integer Newton step, then a 2-unit bias. The exhaustive
++        // denominator proof covers truncation and both signs of error.
+         const W d=b>>c(8);
+-        W recip=((c(98304)-d)*c(61681))>>c(16);
+-        for (unsigned i=0; i<2; ++i)
+-            recip=(recip*(c(65536)-((d*recip)>>c(16))))>>c(15);
++        const W v=c(73728)-d;
++        const W r=c(31775)+((((v*v)>>c(15))*c(42367))>>c(16));
++        const W recip=((r*(c(65536)-((d*r)>>c(16))))>>c(15))+c(2);
+         const W n=a<<less;
+         const W initial=((n>>c(9))*recip)>>c(16);
+         const W err=(n<<c(14))-initial*b;
+         // Floor the signed residual directly. The discarded fraction is
+         // strictly below one in magnitude even for a negative residual.
+-        // The signed product stays within +/- 736 million.
+-        const W delta=floor_shift(floor_shift(err,12)*recip,18);
++        // The signed product stays within +/- 2,028 million.
++        const W delta=floor_shift(floor_shift(err,11)*recip,19);
+         W q=(initial<<c(9))+delta;
+         const W residual=(n<<c(23))-q*b;
+         // Before flooring, the correction error is strictly below 1/2.

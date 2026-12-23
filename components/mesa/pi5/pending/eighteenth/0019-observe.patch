@@ -1,0 +1,32 @@
+diff --git a/src/gallium/drivers/v3d/register.cpp b/src/gallium/drivers/v3d/register.cpp
+index acdefb4..e768bcd 100644
+--- a/src/gallium/drivers/v3d/register.cpp
++++ b/src/gallium/drivers/v3d/register.cpp
+@@ -57,3 +57,14 @@ extern "C" bool register_trial_stages(pipe_screen *dev,bool noop,pipe_shader_cap
+     fprintf(stderr,"PRIVATE_STAGE_REGISTRATION %s\n",name);
+     return true;
+ }
++// SPDX-License-Identifier: MIT
++// Record the program handed to v3d_upload_shader_code in the offline fixture.
++// The compiler may have emitted disassembly for several discarded attempts.
++extern "C" void fixture_selected(const uint64_t *code, uint32_t bytes) {
++    const auto debug=std::getenv("V3D_DEBUG");
++    if(!debug||std::strcmp(debug,"shaderdb,qpu"))return;
++    if(!code||!bytes||(bytes&7u))std::abort();
++    std::fprintf(stderr,"SELECTED %u ",bytes);
++    for(uint32_t i=0;i<bytes/8;i++)std::fprintf(stderr,"%016llx",(unsigned long long)code[i]);
++    std::fputc('\n',stderr);
++}
+diff --git a/src/gallium/drivers/v3d/v3d_program.c b/src/gallium/drivers/v3d/v3d_program.c
+index 5fac0da..5dc7a88 100644
+--- a/src/gallium/drivers/v3d/v3d_program.c
++++ b/src/gallium/drivers/v3d/v3d_program.c
+@@ -532,6 +532,8 @@ v3d_get_compiled_shader(struct v3d_context *v3d,
+                 ralloc_steal(shader, shader->prog_data.base);
+ 
+                 if (shader->qpu_size) {
++                        extern void fixture_selected(const uint64_t *, uint32_t);
++                        fixture_selected(qpu_insts, shader->qpu_size);
+                         v3d_upload_shader_code(v3d, shader, qpu_insts,
+                                                shader->qpu_size);
+                 }

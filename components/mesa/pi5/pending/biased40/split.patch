@@ -1,0 +1,23 @@
+--- a/src/gallium/drivers/v3d/patches/binary32.hpp
++++ b/src/gallium/drivers/v3d/patches/binary32.hpp
+@@ -105,7 +105,10 @@
+         const W e=exponent(x);
+         // Q13 input on [1,4). A quadratic seed and two fixed-point
+         // Newton steps estimate reciprocal sqrt at 14 fractional bits.
+-        const W a=mantissa(x) << ((e+one)&one);
++        // Bias once for ordinary roots. Keep the independent shift for
++        // inverse roots to shorten their exponent dependency chain.
++        const W biased=e+c(125);
++        const W a=mantissa(x) << ((reciprocal ? e+one:biased)&one);
+         const W y=a>>c(10);
+         const W d=c(31480)-y;
+         W r=c(8400)+((d*d)>>c(16));
+@@ -124,7 +127,7 @@
+         W q=(h<<c(8))+step;
+         const W gap=(a<<c(23))-q*q;
+         q=q+((q-gap)>>c(31));
+-        W result=((((e+c(127))>>one)-one)<<c(23))+q;
++        W result=((biased>>one)<<c(23))+q;
+         if (reciprocal) {
+             // q is the rounded root significand. Reuse the Q14 estimate
+             // to compute round(2^47/q), preserving the second rounding.

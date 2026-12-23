@@ -1,0 +1,48 @@
+--- a/check.cpp
++++ b/check.cpp
+@@ -3,7 +3,7 @@
+ #include <X11/Xlib.h>
+ #include <X11/Xutil.h>
+ #include <EGL/egl.h>
+-#include <GLES2/gl2.h>
++#include "arithmetic.hpp"
+ #include <array>
+ #include <cstdio>
+ #include <cstdint>
+@@ -102,8 +102,8 @@
+ 
+ int main(int argc, char **argv) {
+     if (argc==2 && !std::strcmp(argv[1],"--selftest")) {
+-        if (!selftest()) return 1;
+-        std::puts("SELFTEST frames=3 rejects=21");
++        if (!selftest() || !arithmetic::selftest()) return 1;
++        std::puts("SELFTEST frames=3 rejects=21 arithmetic_rejects=6");
+         return 0;
+     }
+     if (argc != 2 || std::strcmp(argv[1],"--nested")) return 2;
+@@ -117,7 +117,7 @@
+     REQUIRE(egl!=EGL_NO_DISPLAY && eglInitialize(egl,nullptr,nullptr));
+     REQUIRE(eglBindAPI(EGL_OPENGL_ES_API));
+     const EGLint attributes[] = {EGL_SURFACE_TYPE,EGL_WINDOW_BIT,EGL_RENDERABLE_TYPE,
+-        EGL_OPENGL_ES2_BIT,EGL_RED_SIZE,8,EGL_GREEN_SIZE,8,EGL_BLUE_SIZE,8,
++        EGL_OPENGL_ES3_BIT,EGL_RED_SIZE,8,EGL_GREEN_SIZE,8,EGL_BLUE_SIZE,8,
+         EGL_ALPHA_SIZE,8,EGL_DEPTH_SIZE,32,EGL_STENCIL_SIZE,0,EGL_NONE};
+     EGLConfig cfg{};
+     EGLint count=0, visual=0;
+@@ -138,7 +138,7 @@
+     XMapWindow(d,w);
+     XSync(d,False);
+     auto surf=eglCreateWindowSurface(egl,cfg,w,nullptr);
+-    const EGLint attrs[]={EGL_CONTEXT_CLIENT_VERSION,2,EGL_NONE};
++    const EGLint attrs[]={EGL_CONTEXT_CLIENT_VERSION,3,EGL_NONE};
+     auto ctx=eglCreateContext(egl,cfg,EGL_NO_CONTEXT,attrs);
+     REQUIRE(surf!=EGL_NO_SURFACE && ctx!=EGL_NO_CONTEXT && eglMakeCurrent(egl,surf,surf,ctx));
+     REQUIRE(eglSwapInterval(egl,0));
+@@ -210,6 +210,7 @@
+         REQUIRE(match);
+         std::printf("FRAME %d rgba=%zu rgb=%zu\n",frame,pixels,pixels);
+     }
++    REQUIRE(arithmetic::run());
+     glUseProgram(0);
+     glDeleteProgram(program);
+     glDeleteShader(vs);

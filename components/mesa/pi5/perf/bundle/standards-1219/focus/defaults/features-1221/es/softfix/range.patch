@@ -1,0 +1,43 @@
+--- a/feedback.cpp
++++ b/feedback.cpp
+@@ -68,7 +68,8 @@
+         glMapBufferRange(GL_COPY_READ_BUFFER, 0, sizeof(Data), GL_MAP_READ_BIT));
+     require(words, "map");
+     for (unsigned i=0;i<Data{}.size();++i) {
+-        const auto expected = i<count*instances ? 0xabc00000u+256*(i/count)+i%count : sentinel;
++        const unsigned v = i - 4;
++        const auto expected = v<count*instances ? 0xabc00000u+256*(v/count)+v%count : sentinel;
+         if (words[i]!=expected)
+             std::fprintf(stderr, "word %u actual=%08x expected=%08x\n", i, words[i], expected);
+         require(words[i]==expected, "readback");
+@@ -84,7 +85,7 @@
+     const bool desktop = mode=="reference";
+     const bool pixels = desktop || mode=="software-es";
+     const bool listed = !desktop && mode!="parent";
+-    require(pixels || mode=="updated" || mode=="parent", "mode");
++    require(pixels, "software modes only");
+     auto d = eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA,nullptr,nullptr);
+     require(d!=EGL_NO_DISPLAY && eglInitialize(d,nullptr,nullptr), "display");
+     require(eglBindAPI(desktop ? EGL_OPENGL_API : EGL_OPENGL_ES_API), "api");
+@@ -126,14 +127,19 @@
+         glBindTransformFeedback(GL_TRANSFORM_FEEDBACK,objects[index]);
+         glBindBuffer(GL_TRANSFORM_FEEDBACK_BUFFER,buffers[index]);
+         glBufferData(GL_TRANSFORM_FEEDBACK_BUFFER,sizeof(Data),initial.data(),GL_DYNAMIC_READ);
+-        glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER,0,buffers[index]);
++        glBindBufferRange(GL_TRANSFORM_FEEDBACK_BUFFER,0,buffers[index],16,15*sizeof(GLuint));
+         glBindBuffer(GL_TRANSFORM_FEEDBACK_BUFFER,0);
+         check("prepare");
+     };
+     auto capture = [&](unsigned count) {
+         prepare(0);
+         glBeginTransformFeedback(GL_POINTS);
+-        glDrawArrays(GL_POINTS,0,count);
++        const unsigned first = count/2;
++        glDrawArrays(GL_POINTS,0,first);
++        glPauseTransformFeedback();
++        glDrawArrays(GL_POINTS,20,3);
++        glResumeTransformFeedback();
++        glDrawArrays(GL_POINTS,first,count-first);
+         glEndTransformFeedback();
+         check("capture");
+         if (pixels) verify(buffers[0],count,1);

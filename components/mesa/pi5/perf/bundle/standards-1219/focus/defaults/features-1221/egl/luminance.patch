@@ -1,0 +1,69 @@
+--- a/src/egl/drivers/dri2/wl_color.cpp
++++ b/src/egl/drivers/dri2/wl_color.cpp
+@@ -88,6 +88,7 @@
+ 
+ struct dri2_wl_color {
+    wp_color_manager_v1 *manager = nullptr;
++   uint32_t version = 1;
+    std::vector<uint32_t> primaries, tfs;
+    bool parametric = false, mastering = false, extended = false, windows_scrgb = false;
+    bool done = false;
+@@ -165,19 +166,30 @@
+    .done = on_done,
+ };
+ 
+-/* The checks Mesa's Vulkan WSI makes so the compositor never sees metadata
+- * that the protocol rejects (luminance ordering). */
++/* Validate the quantized wire values. An invalid_luminance protocol error
++ * disconnects the client before image-description fallback can run. */
+ bool
+-metadata_legal(const _egl_color_target &t)
++metadata_legal(const dri2_wl_color &c, const Mapping &m, const _egl_color_target &t)
+ {
+-   const uint64_t min = t.has_luminance ? t.min_lum : 0;
+-   const uint32_t max = t.has_luminance ? t.max_lum : 0;
+-   if (t.has_cll && (uint64_t(t.max_cll) * 10000 < min || (max && t.max_cll > max)))
++   const bool explicit_range = c.mastering && t.has_luminance;
++   if (explicit_range && uint64_t(t.max_lum) * 10000 <= t.min_lum)
+       return false;
+-   if (t.has_fall && (uint64_t(t.max_fall) * 10000 < min || (max && t.max_fall > max) ||
+-                      (t.has_cll && t.max_fall > t.max_cll)))
++   if (t.has_cll && t.has_fall && t.max_fall > t.max_cll)
+       return false;
+-   return !max || uint64_t(max) * 10000 > min;
++   if (c.version >= 2)
++      return true;
++
++   /* Only version 1 requires CTA light levels in (min L, max L]. Without
++    * set_mastering_luminance the named TF determines the default range.
++    * Both default minima (0.005 and 0.2) exclude exactly zero whole nits. */
++   const uint32_t min = explicit_range ? t.min_lum : 0;
++   const uint32_t max = explicit_range ? t.max_lum :
++      m.tf == WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_ST2084_PQ ? 10000 :
++      m.tf == WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_HLG ? 1000 : 80;
++   auto in_range = [=](uint32_t level) {
++      return uint64_t(level) * 10000 > min && level <= max;
++   };
++   return (!t.has_cll || in_range(t.max_cll)) && (!t.has_fall || in_range(t.max_fall));
+ }
+ 
+ wp_image_description_v1 *
+@@ -222,6 +234,7 @@
+       delete c;
+       return nullptr;
+    }
++   c->version = v;
+    wp_color_manager_v1_add_listener(c->manager, &manager_listener, c);
+    return c;
+ }
+@@ -295,8 +308,8 @@
+    /* The applied target already suppresses unchanged swaps after fallback.
+     * A refusal of one description must not suppress a later target. */
+    bool with_metadata = t.has_primaries || t.has_luminance || t.has_cll || t.has_fall;
+-   if (with_metadata && !metadata_legal(t)) {
+-      mesa_log_once(MESA_LOG_WARN, "EGL HDR metadata out of order; not sent to the compositor");
++   if (with_metadata && !metadata_legal(*c, *m, t)) {
++      mesa_log_once(MESA_LOG_WARN, "EGL HDR metadata outside Wayland luminance limits");
+       with_metadata = false;
+    }
+    bool ok = false;

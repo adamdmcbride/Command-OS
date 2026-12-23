@@ -1,0 +1,37 @@
+--- a/src/gallium/frontends/rusticl/core/memory.rs
++++ b/src/gallium/frontends/rusticl/core/memory.rs
+@@ -1364,7 +1364,7 @@
+         let mut dst_offset = self.apply_offset(dst_offset)?;
+         let dst_res = dst.get_res_for_access(ctx, RWFlags::WR)?;
+ 
+-        if src_row_pitch == dst_row_pitch && region[1] == src_row_pitch {
++        if src_row_pitch == dst_row_pitch && region[0] == src_row_pitch {
+             let slice_size = (region[0] * region[1]).try_into_with_err(CL_OUT_OF_RESOURCES)?;
+             for _ in 0..region[2] {
+                 ctx.resource_copy_buffer(
+@@ -1438,12 +1438,14 @@
+ 
+         // If image is created from a buffer do a simple rect copy.
+         if let Some(Mem::Buffer(buffer)) = dst.parent() {
+-            // need to update the dst origin to account for the pixel size.
++            // copy_rect takes both the X origin and the width in bytes.
++            let mut byte_region = *region;
++            byte_region[0] = src_pitch[1];
+             dst_origin[0] *= bpp;
+             return self.copy_rect(
+                 buffer,
+                 ctx,
+-                region,
++                &byte_region,
+                 &CLVec::new([src_offset, 0, 0]),
+                 src_pitch[1],
+                 src_pitch[2],
+@@ -1466,7 +1468,7 @@
+         }
+ 
+         let size = CLVec::calc_size(region, src_pitch);
+-        let src_offset = self.apply_offset(src_offset)?;
++        // tx applies the sub-buffer base when mapping the source.
+         let tx_src = self.tx(ctx, src_offset, size, RWFlags::RD)?;
+         let tx_dst = dst.tx_image_level(
+             ctx,

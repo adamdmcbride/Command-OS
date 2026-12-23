@@ -1,0 +1,27 @@
+#version 450
+#extension GL_KHR_shader_subgroup_basic : require
+layout(local_size_x_id=0,local_size_y_id=1) in;
+layout(set=0,binding=0,std430) buffer Out { uint a[]; };
+#if OP==0 || OP==2
+shared uint tile[256];
+#endif
+void main(){
+    uint width=gl_WorkGroupSize.x*gl_WorkGroupSize.y;
+    uint lane=gl_LocalInvocationIndex;
+    uint i=gl_WorkGroupID.x*width+lane;
+#if OP==0
+    // GLSL 450 memory qualifiers are not portable on shared variables.
+    // Keep real shared accesses via atomic operations, one private slot per lane.
+    uint slot=(lane+gl_WorkGroupID.x)%width;
+    atomicExchange(tile[slot],i^0x31ab0000u);
+    a[i]=atomicAdd(tile[slot],0u);
+#elif OP==1
+    a[i]=((gl_SubgroupID+1u)<<16)|i;
+#elif OP==2
+    tile[lane]=i^0x7bec0000u;
+    barrier();
+    a[i]=tile[(lane+1u)%width];
+#else
+#error Unsupported OP
+#endif
+}

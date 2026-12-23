@@ -1,0 +1,68 @@
+--- a/client.cpp
++++ b/client.cpp
+@@ -345,6 +345,20 @@
+   }
+ }
+ 
++struct Reference {
++  uint64_t count = 0, hist[4]{};
++  static constexpr U seed = 1614676838u;
++  U x = (0u-seed)^123456789u, y = 362436069u*seed,
++    z = 521288629u^(seed>>7), w = 88675123u^(seed<<3);
++  U next() {
++    if (!(count%4)) {
++      U t=x^(x<<11); x=y; y=z; z=w; w=w^(w>>19)^t^(t>>8);
++    }
++    U state=(w>>(2*(count++%4)))&3u;
++    ++hist[state];
++    return (state&1u)*2u;
++  }
++};
+ void Lab::run(bool full) {
+   constexpr U level=15,total=1u<<30;
+   require(maxLevel >= level, "unsupported depth");
+@@ -428,8 +442,7 @@
+   for (U axis=0; axis<3; ++axis)
+     inst.transform.matrix[axis][axis] = 1;
+   inst.mask = 255;
+-  inst.flags = VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR |
+-               VK_GEOMETRY_INSTANCE_DISABLE_OPACITY_MICROMAPS_BIT_EXT;
++  inst.flags = 0;
+   inst.accelerationStructureReference =
+       GetAccelerationStructureDeviceAddressKHR(device, &address);
+   VkAccelerationStructureGeometryKHR ig{
+@@ -487,7 +500,7 @@
+   } else {
+     // A regenerable source and a validating sink avoid materializing
+     // 20 GiB on a small disk. Neither provider knows the GPU budget.
+-    uint64_t produced=0,consumed=0;
++    uint64_t produced=0; Reference reference; auto &consumed=reference.count;
+     hsw::Logical src{&produced,16*G,
+       [](void *ctx,uint64_t pos,void *data,size_t bytes) {
+         auto &index=*static_cast<uint64_t*>(ctx);
+@@ -497,13 +510,13 @@
+         index+=bytes/16;
+         return 0;
+       },nullptr};
+-    hsw::Logical dst{&consumed,4*G,nullptr,
++    hsw::Logical dst{&reference,4*G,nullptr,
+       [](void *ctx,uint64_t pos,const void *data,size_t bytes) {
+-        auto &index=*static_cast<uint64_t*>(ctx);
++        auto &ref=*static_cast<Reference*>(ctx); auto index=ref.count;
+         if (pos!=index*4 || bytes%4) return 1;
+         auto *in=static_cast<const U*>(data);
+-        for (size_t k=0;k<bytes/4;k++) if (in[k]!=2) return 2;
+-        index+=bytes/4;
++        for (size_t k=0;k<bytes/4;k++) if (in[k]!=ref.next()) {std::cerr<<"mismatch "<<index+k<<" got "<<in[k]<<std::endl;return 2;}
++        // reference advanced by next
+         return 0;
+       }};
+     hsw::Dispatch job{vkGetInstanceProcAddr,instance,gpu,device,queue,cb,top,module,
+@@ -511,6 +524,7 @@
+     VK(dispatch(&job,&report));
+     require(report.limit==total && report.completed==total && report.submissions==128 &&
+             report.peak==job.budget && consumed==total && produced==total,"stream");
++    for (auto count : reference.hist) std::cout<<"state_count="<<count<<std::endl;
+     std::cout<<"PASS stream abi="<<sizeof(void*)*8<<" calls=1 submits="<<report.submissions
+              <<" checked="<<report.completed<<" peak="<<report.peak
+              <<" input="<<produced*16<<" output="<<consumed*4<<std::endl;

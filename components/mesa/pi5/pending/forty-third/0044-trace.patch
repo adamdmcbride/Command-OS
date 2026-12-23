@@ -1,0 +1,22 @@
+--- a/src/gallium/drivers/v3d/patches/dispatch.cpp
++++ b/src/gallium/drivers/v3d/patches/dispatch.cpp
+@@ -349,2 +349,3 @@
+             }
++            fprintf(stderr,"STAGE %u %u %u %u %u\n",stage,(unsigned)g.restart,lanes,info.grid[0],info.grid[1]);
+             ctx->bind_compute_state(ctx,cs[stage]);
+--- a/src/gallium/drivers/v3d/v3dx_draw.c
++++ b/src/gallium/drivers/v3d/v3dx_draw.c
+@@ -1692,6 +1692,13 @@
+         if (!V3D_DBG(NORAST)) {
+                 int ret = v3d_ioctl(screen->fd, DRM_IOCTL_V3D_SUBMIT_CSD,
+                                     &submit);
++                fprintf(stderr, "BATCH %u %u %u %u %u %u %u %u %u %u %u %d\n",
++                        (unsigned)compute->can_use_supergroups,
++                        (unsigned)compute->base.has_control_barrier,
++                        (unsigned)compute->base.threads,
++                        (unsigned)v3d->screen->devinfo.qpu_count,
++                        num_wgs, wg_size, submit.cfg[0], submit.cfg[1],
++                        submit.cfg[2], submit.cfg[3], submit.cfg[4], ret);
+                 if (ret) {
+                         mesa_loge_once("CSD submit call returned %s. Expect corruption.",
+                                        strerror(errno));

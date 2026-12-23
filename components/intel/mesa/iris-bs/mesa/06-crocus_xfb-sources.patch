@@ -1,0 +1,50 @@
+diff --git a/src/gallium/drivers/crocus/crocus_xfb.cpp b/src/gallium/drivers/crocus/crocus_xfb.cpp
+new file mode 100644
+index 0000000..95253c1
+--- /dev/null
++++ b/src/gallium/drivers/crocus/crocus_xfb.cpp
+@@ -0,0 +1,26 @@
++// SPDX-License-Identifier: MIT
++#include "crocus_xfb.h"
++#include "pipe/p_state.h"
++#include "util/u_debug.h"
++extern "C" bool crocus_hsw_wide_xfb() {
++   static const bool enabled = debug_get_bool_option("CROCUS_HSW_XFB128", false);
++   return enabled;
++}
++// Gen7+ SO_DECL_LIST needs a separate declaration for every group
++// of up to four skipped components. Count before packing the packet.
++extern "C" bool crocus_xfb_fits(const pipe_stream_output_info *info) {
++   unsigned pos[PIPE_MAX_SO_BUFFERS] = {};
++   unsigned used[PIPE_MAX_VERTEX_STREAMS] = {};
++   if (info->num_outputs > PIPE_MAX_SO_OUTPUTS) return false;
++   for (unsigned i=0; i<info->num_outputs; ++i) {
++      const auto &v=info->output[i];
++      const unsigned b=v.output_buffer, s=v.stream, dst=v.dst_offset;
++      if (b>=PIPE_MAX_SO_BUFFERS || s>=PIPE_MAX_VERTEX_STREAMS ||
++          v.num_components==0 || v.start_component+v.num_components>4 ||
++          dst<pos[b]) return false;
++      used[s] += 1+(dst-pos[b]+3)/4;
++      if (used[s]>128) return false;
++      pos[b]=dst+v.num_components;
++   }
++   return true;
++}
+diff --git a/src/gallium/drivers/crocus/crocus_xfb.h b/src/gallium/drivers/crocus/crocus_xfb.h
+new file mode 100644
+index 0000000..6415815
+--- /dev/null
++++ b/src/gallium/drivers/crocus/crocus_xfb.h
+@@ -0,0 +1,12 @@
++/* SPDX-License-Identifier: MIT */
++#pragma once
++#include <stdbool.h>
++#ifdef __cplusplus
++extern "C" {
++#endif
++struct pipe_stream_output_info;
++bool crocus_hsw_wide_xfb(void);
++bool crocus_xfb_fits(const struct pipe_stream_output_info *info);
++#ifdef __cplusplus
++}
++#endif

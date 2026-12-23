@@ -1,0 +1,132 @@
+diff --git a/src/gallium/frontends/rusticl/api/icd.rs b/src/gallium/frontends/rusticl/api/icd.rs
+index 7c554ed..9ed25dc 100644
+--- a/src/gallium/frontends/rusticl/api/icd.rs
++++ b/src/gallium/frontends/rusticl/api/icd.rs
+@@ -540,6 +540,8 @@ pub extern "C" fn clGetExtensionFunctionAddress(
+         return ptr::null_mut();
+     }
+     match unsafe { CStr::from_ptr(function_name) }.to_str().unwrap() {
++        "clEnqueueMigrateMemObjectEXT" => cl_ext_func!(clEnqueueMigrateMemObjectEXT: clEnqueueMigrateMemObjectEXT_fn),
++
+         // cl_khr_command_buffer
+         "clCreateCommandBufferKHR" => cl_ext_func!(clCreateCommandBufferKHR: clCreateCommandBufferKHR_fn),
+         "clFinalizeCommandBufferKHR" => cl_ext_func!(clFinalizeCommandBufferKHR: clFinalizeCommandBufferKHR_fn),
+diff --git a/src/gallium/frontends/rusticl/api/memory.rs b/src/gallium/frontends/rusticl/api/memory.rs
+index 57d0f32..2682206 100644
+--- a/src/gallium/frontends/rusticl/api/memory.rs
++++ b/src/gallium/frontends/rusticl/api/memory.rs
+@@ -2653,6 +2653,44 @@ fn enqueue_unmap_mem_object(
+     )
+ }
+ 
++// Unlike core, EXT accepts only the host bit and returns a distinct event type.
++#[cl_entrypoint(clEnqueueMigrateMemObjectEXT)]
++fn enqueue_migrate_mem_object_ext(
++    command_queue: cl_command_queue,
++    num_mem_objects: cl_uint,
++    mem_objects: *const cl_mem,
++    flags: cl_mem_migration_flags,
++    num_events_in_wait_list: cl_uint,
++    event_wait_list: *const cl_event,
++    event: *mut cl_event,
++) -> CLResult<()> {
++    let q = Queue::arc_from_raw(command_queue)?;
++    if q.props & cl_command_queue_properties::from(CL_QUEUE_ON_DEVICE) != 0 {
++        return Err(CL_INVALID_COMMAND_QUEUE);
++    }
++    if !q.device.supports_ext_migration() {
++        return Err(CL_INVALID_OPERATION);
++    }
++    if num_mem_objects == 0 || mem_objects.is_null()
++        || (flags != 0 && flags != cl_mem_migration_flags::from(CL_MIGRATE_MEM_OBJECT_HOST))
++    {
++        return Err(CL_INVALID_VALUE);
++    }
++    let deps = event_list_from_cl(&q, num_events_in_wait_list, event_wait_list)?;
++    let objects = MemBase::arcs_from_arr(mem_objects, num_mem_objects)?;
++    if objects.iter().any(|obj| obj.context != q.context) {
++        return Err(CL_INVALID_CONTEXT);
++    }
++    // Retain the objects until the worker has resolved all prerequisites.
++    let work: EventSig = Box::new(move |_, state| {
++        for obj in &objects {
++            obj.migrate_for_queue(state.ctx, flags != 0)?;
++        }
++        Ok(())
++    });
++    create_and_queue(q, CL_COMMAND_MIGRATE_MEM_OBJECT_EXT, deps, event, false, Some(work))
++}
++
+ #[cl_entrypoint(clEnqueueMigrateMemObjects)]
+ fn enqueue_migrate_mem_objects(
+     command_queue: cl_command_queue,
+diff --git a/src/gallium/frontends/rusticl/core/device.rs b/src/gallium/frontends/rusticl/core/device.rs
+index 6a4e213..2f450c4 100644
+--- a/src/gallium/frontends/rusticl/core/device.rs
++++ b/src/gallium/frontends/rusticl/core/device.rs
+@@ -642,6 +642,10 @@ impl DeviceBase {
+             spirv_caps_vec.push(cap);
+         };
+ 
++        if self.supports_ext_migration() {
++            add_ext(1, 0, 0, "cl_ext_migrate_memobject");
++        }
++
+         // add extensions all drivers support for now
+         add_ext(1, 0, 0, "cl_khr_byte_addressable_store");
+         add_ext(1, 0, 0, "cl_khr_create_command_queue");
+@@ -1541,6 +1545,10 @@ impl DeviceBase {
+         Some((NonZeroU64::new(min)?, NonZeroU64::new(max)?))
+     }
+ 
++    pub fn supports_ext_migration(&self) -> bool {
++        self.screen.driver_name() == c"v3d" && self.unified_memory()
++    }
++
+     pub fn unified_memory(&self) -> bool {
+         self.screen.caps().uma
+     }
+diff --git a/src/gallium/frontends/rusticl/core/memory.rs b/src/gallium/frontends/rusticl/core/memory.rs
+index 6064443..fc2cbf4 100644
+--- a/src/gallium/frontends/rusticl/core/memory.rs
++++ b/src/gallium/frontends/rusticl/core/memory.rs
+@@ -580,6 +580,39 @@ impl Deref for Mem {
+ }
+ 
+ impl Mem {
++    /// V3D uses shared system memory. Preserve the allocation of each alias.
++    pub fn migrate_for_queue(&self, ctx: &QueueContext, host: bool) -> CLResult<()> {
++        if !host {
++            return self.get_res_for_access(ctx, RWFlags::RD).map(|_| ());
++        }
++        let resource = self.alloc.get_res_of_dev(ctx.dev).ok_or(CL_OUT_OF_RESOURCES)?;
++        if resource.is_buffer() {
++            return self.alloc.migrate_to_hostptr(ctx, RWFlags::RD);
++        }
++
++        // Buffer migration cannot copy a tiled image. Follow an image view
++        // to the root so that we use the original host layout and extent.
++        let mut root = self;
++        while let Some(parent) = root.parent() {
++            root = parent;
++        }
++        let Self::Image(image) = root else {
++            return Err(CL_INVALID_MEM_OBJECT);
++        };
++        if image.host_ptr().is_null() || image.is_pure_user_memory(ctx.dev) {
++            return image.get_res_for_access(ctx, RWFlags::RD).map(|_| ());
++        }
++        // A use-host-pointer image has a base-level host layout only.
++        if image.is_mipmapped() {
++            return Err(CL_INVALID_OPERATION);
++        }
++        let (row, slice) = image.level_pitches(0)?;
++        // SAFETY: the event owns the image until the read returns. The
++        // host allocation covers level zero and the original row/slice pitches.
++        let dst = unsafe { MutMemoryPtr::from_ptr(image.host_ptr()) };
++        image.read(dst, ctx, &image.level_size(0), &CLVec::default(), row, slice, 0)
++    }
++
+     pub fn is_mapped_ptr(&self, ptr: *mut c_void) -> bool {
+         match self {
+             Self::Buffer(b) => b.is_mapped_ptr(ptr),

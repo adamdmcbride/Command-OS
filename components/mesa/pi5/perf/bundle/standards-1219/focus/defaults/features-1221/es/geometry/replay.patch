@@ -1,0 +1,26 @@
+--- a/src/gallium/drivers/v3d/v3dx_draw.c
++++ b/src/gallium/drivers/v3d/v3dx_draw.c
+@@ -1787,6 +1787,23 @@
+                   const struct pipe_draw_start_count_bias *draws, unsigned shader_bias)
+ {
+         struct v3d_context *v3d = v3d_context(pctx);
++
++        /* A GS that writes images allocates a record per input primitive.
++         * Feedback replay has no indirect command buffer. EndTransformFeedback
++         * already retired its target, so use the saved count for both record
++         * allocation and packet emission, including direct primitive trimming.
++         */
++        struct pipe_draw_start_count_bias replay = { 0 };
++        if (indirect && !indirect->buffer && indirect->count_from_stream_output &&
++            !info->index_size && v3d->prog.bind_gs &&
++            v3d->prog.bind_gs->command_geometry_stride) {
++                replay.count = v3d_stream_output_target_get_vertex_count(
++                        indirect->count_from_stream_output);
++                if (!replay.count || !info->instance_count)
++                        return;
++                draws = &replay;
++                indirect = NULL;
++        }
+ #endif
+         const enum mesa_prim eff_mode = v3d_effective_prim(v3d, info->mode);
+ 

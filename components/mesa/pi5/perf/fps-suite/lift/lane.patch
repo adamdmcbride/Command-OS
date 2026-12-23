@@ -1,0 +1,84 @@
+--- a/cold.rs
++++ b/cold.rs
+@@ -21,9 +21,9 @@
+ fn main() {
+     let args = std::env::args().skip(1).collect::<Vec<_>>();
+     assert_eq!(args.len(), 1);
+-    let split = match args[0].as_str() {
++    let stream = match args[0].as_str() {
+         "serial" => false,
+-        "split" => true,
++        "stream" => true,
+         _ => panic!("mode"),
+     };
+     let avail = std::thread::available_parallelism().unwrap().get();
+@@ -31,15 +31,14 @@
+     let _ = stats();
+     let old = stats();
+     let start = Instant::now();
+-    let (data, used) = if split {
+-        dense::generate(N, true, |n| n as u64)
++    let data = if stream {
++        dense::generate(N, |n| n as u64)
+     } else {
+-        ((0..N as u64).collect::<Vec<_>>(), false)
++        (0..N as u64).collect::<Vec<_>>()
+     };
+     let v = black_box(&data);
+     let fill = start.elapsed().as_nanos();
+     let new = stats();
+-    assert_eq!(used, split);
+     assert_eq!(v.len(), N);
+     assert!(new.0 > old.0 && new.1 > old.1 && new.2 == old.2);
+     assert!(v.iter().enumerate().all(|(i, &v)| i as u64 == v));
+@@ -52,9 +51,11 @@
+             let time = stats().0;
+             let begin = Instant::now();
+             let sum: u64 = if k == 0 {
+-                let (value, active) = dense::sum(a, split);
+-                assert_eq!(active, split);
+-                value
++                if stream {
++                    dense::sum(a)
++                } else {
++                    a.iter().copied().fold(0, u64::wrapping_add)
++                }
+             } else {
+                 (0..N).map(|i| a[(i * 4051) & (N - 1)]).sum()
+             };
+--- a/cold_report.rs
++++ b/cold_report.rs
+@@ -6,7 +6,7 @@
+     let mut rows: [[Vec<u64>; 6]; 2] = Default::default();
+     for arm in [0, 1, 1, 0, 1, 0, 0, 1] {
+         let mut fields = lines.next()?.split(' ');
+-        if fields.next()? != ["serial", "split"][arm] || fields.next()? != "2" {
++        if fields.next()? != ["serial", "stream"][arm] || fields.next()? != "2" {
+             return None;
+         }
+         for column in &mut rows[arm] {
+@@ -32,7 +32,7 @@
+ fn main() {
+     let mut data = String::new();
+     io::stdin().read_to_string(&mut data).unwrap();
+-    for (name, mut rows) in ["serial", "split"]
++    for (name, mut rows) in ["serial", "stream"]
+         .into_iter()
+         .zip(parse(&data).expect("invalid cold log"))
+     {
+@@ -47,13 +47,13 @@
+ #[test]
+ fn validate() {
+     let good = [
+-        "serial", "split", "split", "serial", "split", "serial", "serial", "split",
++        "serial", "stream", "stream", "serial", "stream", "serial", "serial", "stream",
+     ]
+     .map(|m| format!("{m} 2 100 190 32 78 310 200 2097152 2199022206976\n"))
+     .concat();
+     assert!(parse(&good).is_some());
+     for bad in [
+-        good.replacen("serial", "split", 1),
++        good.replacen("serial", "stream", 1),
+         good.replace(" 2 ", " 1 "),
+         good.replace(" 100 ", " 0 "),
+         good.replace(" 32 ", " -1 "),

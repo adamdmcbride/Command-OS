@@ -1,0 +1,52 @@
+diff --git a/src/gallium/drivers/v3d/patch_caps.cpp b/src/gallium/drivers/v3d/patch_caps.cpp
+index 98d4cd0..cd46f4d 100644
+--- a/src/gallium/drivers/v3d/patch_caps.cpp
++++ b/src/gallium/drivers/v3d/patch_caps.cpp
+@@ -3,6 +3,39 @@
+ #include "pipe/p_screen.h"
+ #include "patches/route.hpp"
+ 
++
++// This private feature path is entered only on the 7.1.10.2 patch + FP64
++// screen. Keep compatibility profiles and the ESSL feature level independent.
++static bool shader5_ready(const pipe_screen *dev, const pipe_caps &c,
++                          const pipe_shader_caps *stages)
++{
++    if (c.glsl_feature_level != 330 || !dev->load_fp64_library ||
++        !c.patch_restart_on_gpu || !c.sample_shading || !c.fs_sample_variables ||
++        !c.cube_map_array || !c.texture_multisample || !c.texture_query_lod ||
++        c.max_gs_invocations < 32 || c.max_geometry_output_vertices < 256 ||
++        c.max_geometry_total_output_components < 1024 ||
++        c.max_texture_gather_components < 4 || c.min_texture_gather_offset > -8 ||
++        c.max_texture_gather_offset < 7 || c.max_stream_output_buffers < 4 ||
++        c.max_shader_patch_varyings < 30)
++        return false;
++    for (auto s : { MESA_SHADER_VERTEX, MESA_SHADER_TESS_CTRL,
++                    MESA_SHADER_TESS_EVAL, MESA_SHADER_GEOMETRY, MESA_SHADER_FRAGMENT }) {
++        const auto &a = stages[s];
++        const auto *n = dev->nir_options[s];
++        if (!n || !a.integers || !a.indirect_const_addr ||
++            !(a.supported_irs & (1u << PIPE_SHADER_IR_NIR)) ||
++            a.max_const_buffers < 13 || a.max_texture_samplers < 16 ||
++            a.max_sampler_views < 16 || !n->lower_interpolate_at ||
++            !n->lower_mul_high || !n->lower_bitfield_insert ||
++            !n->lower_bitfield_extract || !n->lower_bitfield_reverse ||
++            !n->lower_bit_count || !n->lower_find_lsb || !n->lower_ufind_msb ||
++            !n->lower_ifind_msb || !n->force_indirect_unrolling_sampler ||
++            !(n->lower_doubles_options & nir_lower_fp64_full_software))
++            return false;
++    }
++    return true;
++}
++
+ extern "C" bool
+ v3d_init_patch_caps(const pipe_screen *dev, pipe_shader_caps *out, pipe_caps *base)
+ {
+@@ -45,5 +78,7 @@ v3d_init_patch_caps(const pipe_screen *dev, pipe_shader_caps *out, pipe_caps *ba
+     base->supported_prim_modes |= BITFIELD_BIT(MESA_PRIM_PATCHES);
+     base->supported_prim_modes_with_restart |= BITFIELD_BIT(MESA_PRIM_PATCHES);
+     base->patch_restart_on_gpu = true;
++    if (shader5_ready(dev, *base, out))
++        base->glsl_feature_level = 400;
+     return true;
+ }

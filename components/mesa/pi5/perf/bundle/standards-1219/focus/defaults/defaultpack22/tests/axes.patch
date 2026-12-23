@@ -1,0 +1,22 @@
+--- a/src/gallium/frontends/rusticl/api/memory.rs
++++ b/src/gallium/frontends/rusticl/api/memory.rs
+@@ -946,6 +946,19 @@
+ 
+     let (dims, array) = desc.type_info();
+ 
++    // Ignore axes absent from this image type before computing pitches
++    // or retaining the API descriptor for maps and host migrations.
++    // Gallium's allocation copy separately converts absent axes to one.
++    if dims < 2 {
++        desc.image_height = 0;
++    }
++    if dims < 3 {
++        desc.image_depth = 0;
++    }
++    if !array {
++        desc.image_array_size = 0;
++    }
++
+     // image_width is the width of the image in pixels. For a 2D image and image array, the image
+     // width must be a value ≥ 1 and ≤ CL_DEVICE_IMAGE2D_MAX_WIDTH. For a 3D image, the image width
+     // must be a value ≥ 1 and ≤ CL_DEVICE_IMAGE3D_MAX_WIDTH. For a 1D image buffer, the image width

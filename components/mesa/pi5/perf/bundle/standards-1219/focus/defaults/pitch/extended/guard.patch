@@ -1,0 +1,35 @@
+--- a/checks.cpp
++++ b/checks.cpp
+@@ -167,0 +168,29 @@
++    for (size_t b = 0; b < row_bytes; ++b)
++        expected[100+b] = static_cast<cl_uchar>(color[b % 4]);
++    bool filled = true;
++    for (size_t layer = 0; layer < 5; ++layer) {
++        const size_t at[] = {0, layer, 0}, full[] = {6, 1, 1};
++        std::array<cl_uchar, 32> result;
++        result.fill(pad);
++        CL_CHECK(clEnqueueReadImage(queue, image, CL_TRUE, at, full,
++                                    0, 0, result.data()+4, 0, nullptr, nullptr));
++        filled &= std::memcmp(result.data()+4, expected.data()+layer*96, 24) == 0;
++        for (size_t k = 0; k < 4; ++k)
++            filled &= result[k] == pad && result[28+k] == pad;
++    }
++    // A second mapping shares the original origin but changes the extent.
++    const size_t smaller[] = {2, 2, 1};
++    ptr = static_cast<unsigned char *>(clEnqueueMapImage(
++        queue, image, CL_TRUE, CL_MAP_READ, origin, smaller, &row, &slice,
++        0, nullptr, &event, &rc));
++    CL_CHECK(rc);
++    errors += !command(event, CL_COMMAND_MAP_IMAGE);
++    bool remap = ptr == host.data()+100 && row == 32 && slice == 96;
++    if (remap) {
++        for (size_t layer = 0; layer < 2; ++layer)
++            remap &= !std::memcmp(ptr+layer*slice, expected.data()+100+layer*96, 8);
++    }
++    CL_CHECK(clEnqueueUnmapMemObject(queue, image, ptr, 0, nullptr, &event));
++    errors += !command(event, CL_COMMAND_UNMAP_MEM_OBJECT);
++    std::printf("guarded_fill=%u remap=%u\n", unsigned(filled), unsigned(remap));
++    errors += !filled + !remap;
+@@ -249 +278 @@
+-    std::printf("transfers=%u dimensions=10 mapped=1 events=5 failures=%u\n", n, failures);
++    std::printf("transfers=%u dimensions=10 mapped=2 events=7 failures=%u\n", n, failures);

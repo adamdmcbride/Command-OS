@@ -1,0 +1,58 @@
+{
+  "host": "Pi 5 · boardup2",
+  "gpu": "V3D 7.1.10.2",
+  "tier": "probe",
+  "benchmark": "willems-headless",
+  "case": "renderheadless",
+  "quality": "Upstream GLSL with supplied SPIR-V",
+  "resolution": "1024x1024",
+  "executable": {
+    "path": "/suite/fixed",
+    "sha256": "bc7c75b416a9769718066c9566296d5aefc55b5ba315d1d54fcac66eee212fe0"
+  },
+  "loader": {
+    "path": "/usr/lib/libvulkan.so.1.4.309",
+    "sha256": "ab5faeca1e636dcefeb7563da5ff73a8175fc7d14ed90c887e31ab430cfa24a4"
+  },
+  "original": {
+    "label": "Debian Mesa 25.0.7-2+deb13u1",
+    "library": {
+      "path": "/suite/original/libvulkan_broadcom.so",
+      "sha256": "30ee2fd61aa7f1db971304d8b10b4349d32325177e3d7f2dd965228cfbeb8c39"
+    },
+    "driver_info": "V3DV Mesa / Mesa 25.0.7-2+deb13u1",
+    "icd": {
+      "path": "/suite/original.json",
+      "sha256": "cc6a39be2dbda588408330cb0172f97f4d1eab44de94c92a894913d0d817246e"
+    }
+  },
+  "modified": {
+    "label": "Command de4ef02374f7",
+    "library": {
+      "path": "/suite/modified/libvulkan_broadcom.so",
+      "sha256": "e7bd83995c5f5df680df59a97fa14e532fd7bc971b5a1835dc0043c66b38ffbe"
+    },
+    "driver_info": "V3DV Mesa / Mesa 27.0.0-devel (git-5040b58efe)",
+    "icd": {
+      "path": "/suite/modified.json",
+      "sha256": "a4bb12ac6ffeaed4bfb4312614f7c56d5aaed06da2831fa7398e29050c7ace10"
+    }
+  },
+  "args": [],
+  "timeout_s": 15,
+  "assets": [
+    {
+      "path": "/suite/modified/libdisplay-info.so.2",
+      "sha256": "f0eb42a867019d823099d5f50b943c54e47a06dfe0729ebc83ead2271ffbc49d"
+    },
+    {
+      "path": "/suite/shaders/glsl/renderheadless/triangle.frag.spv",
+      "sha256": "b558b35e356673ce4b4dcf9890907e3f16382878278f940649589c8ec9f7d416"
+    },
+    {
+      "path": "/suite/shaders/glsl/renderheadless/triangle.vert.spv",
+      "sha256": "a92c2361d6dbe3b122794cc07161ed39270739395c15f5ee65ed6df275a5bbd2"
+    }
+  ],
+  "image": "headless.ppm"
+}

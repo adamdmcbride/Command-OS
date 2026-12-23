@@ -1,0 +1,155 @@
+diff --git a/src/broadcom/drm-shim/v3d_noop.c b/src/broadcom/drm-shim/v3d_noop.c
+index c22ca7fed8f..222a6fbc90f 100644
+--- a/src/broadcom/drm-shim/v3d_noop.c
++++ b/src/broadcom/drm-shim/v3d_noop.c
+@@ -47,7 +47,7 @@ static const struct v3d_shim_gpu gpus[] = {
+                         [DRM_V3D_PARAM_V3D_UIFCFG]       = 0x00000045,
+                         [DRM_V3D_PARAM_V3D_HUB_IDENT1]   = 0x00081117,
+                         [DRM_V3D_PARAM_V3D_HUB_IDENT2]   = 0x00001900,
+-                        [DRM_V3D_PARAM_V3D_HUB_IDENT3]   = 0x00000700,
++                        [DRM_V3D_PARAM_V3D_HUB_IDENT3]   = 0x00020a00,
+                         [DRM_V3D_PARAM_V3D_CORE0_IDENT0] = 0x07443356,
+                         [DRM_V3D_PARAM_V3D_CORE0_IDENT1] = 0x81001441,
+                         [DRM_V3D_PARAM_V3D_CORE0_IDENT2] = 0xc0078101,
+diff --git a/src/gallium/auxiliary/draw/draw_vs_exec.c b/src/gallium/auxiliary/draw/draw_vs_exec.c
+index 961c2477834..3d22c467fc0 100644
+--- a/src/gallium/auxiliary/draw/draw_vs_exec.c
++++ b/src/gallium/auxiliary/draw/draw_vs_exec.c
+@@ -210,6 +210,9 @@ vs_exec_run_linear(struct draw_context *draw,
+ static void
+ vs_exec_delete(UNUSED struct draw_context *draw, struct draw_vertex_shader *dvs)
+ {
++   struct tgsi_exec_machine *machine = exec_vertex_shader(dvs)->machine;
++   if (machine->Tokens == dvs->state.tokens)
++      tgsi_exec_machine_bind_shader(machine, NULL, NULL, NULL, NULL);
+    FREE((void*) dvs->state.tokens);
+    FREE(dvs);
+ }
+diff --git a/src/gallium/drivers/softpipe/meson.build b/src/gallium/drivers/softpipe/meson.build
+index 6b180efa591..12f12b57ae8 100644
+--- a/src/gallium/drivers/softpipe/meson.build
++++ b/src/gallium/drivers/softpipe/meson.build
+@@ -34,6 +34,8 @@ files_softpipe = files(
+   'sp_screen.c',
+   'sp_screen.h',
+   'sp_setup.c',
++  'sp_scan.cpp',
++  'sp_scan.h',
+   'sp_setup.h',
+   'sp_state_blend.c',
+   'sp_state_clip.c',
+diff --git a/src/gallium/drivers/softpipe/sp_setup.c b/src/gallium/drivers/softpipe/sp_setup.c
+index 4bc0dfc8f57..c7c341816e7 100644
+--- a/src/gallium/drivers/softpipe/sp_setup.c
++++ b/src/gallium/drivers/softpipe/sp_setup.c
+@@ -51,11 +51,12 @@
+ /**
+  * Triangle edge info
+  */
++#include "sp_scan.h"
+ struct edge {
+    float dx;		/**< X(v1) - X(v0), used only during setup */
+    float dy;		/**< Y(v1) - Y(v0), used only during setup */
+-   float dxdy;		/**< dx/dy */
+-   float sx, sy;	/**< first sample point coord */
++   struct sp_span_edge span;
++   int sy;
+    int lines;		/**< number of lines on this edge */
+ };
+ 
+@@ -618,27 +619,20 @@ setup_tri_coefficients(struct setup_context *setup)
+ static void
+ setup_tri_edges(struct setup_context *setup)
+ {
+-   float vmin_x = setup->vmin[0][0] + setup->pixel_offset;
+-   float vmid_x = setup->vmid[0][0] + setup->pixel_offset;
+-
+-   float vmin_y = setup->vmin[0][1] - setup->pixel_offset;
+-   float vmid_y = setup->vmid[0][1] - setup->pixel_offset;
+-   float vmax_y = setup->vmax[0][1] - setup->pixel_offset;
+-
+-   setup->emaj.sy = ceilf(vmin_y);
+-   setup->emaj.lines = (int) ceilf(vmax_y - setup->emaj.sy);
+-   setup->emaj.dxdy = setup->emaj.dy ? setup->emaj.dx / setup->emaj.dy : .0f;
+-   setup->emaj.sx = vmin_x + (setup->emaj.sy - vmin_y) * setup->emaj.dxdy;
+-
+-   setup->etop.sy = ceilf(vmid_y);
+-   setup->etop.lines = (int) ceilf(vmax_y - setup->etop.sy);
+-   setup->etop.dxdy = setup->etop.dy ? setup->etop.dx / setup->etop.dy : .0f;
+-   setup->etop.sx = vmid_x + (setup->etop.sy - vmid_y) * setup->etop.dxdy;
+-
+-   setup->ebot.sy = ceilf(vmin_y);
+-   setup->ebot.lines = (int) ceilf(vmid_y - setup->ebot.sy);
+-   setup->ebot.dxdy = setup->ebot.dy ? setup->ebot.dx / setup->ebot.dy : .0f;
+-   setup->ebot.sx = vmin_x + (setup->ebot.sy - vmin_y) * setup->ebot.dxdy;
++   unsigned bits = setup->softpipe->pipe.screen->caps.rasterizer_subpixel_bits;
++   int bottom = setup->softpipe->rasterizer->bottom_edge_rule;
++   float center = setup->pixel_offset;
++   int lo = sp_first_sample(setup->vmin[0][1], center, bits, bottom);
++   int mid = sp_first_sample(setup->vmid[0][1], center, bits, bottom);
++   int hi = sp_first_sample(setup->vmax[0][1], center, bits, bottom);
++   setup->emaj.sy = setup->ebot.sy = lo;
++   setup->etop.sy = mid;
++   setup->emaj.lines = hi - lo;
++   setup->ebot.lines = mid - lo;
++   setup->etop.lines = hi - mid;
++   sp_span_init(&setup->emaj.span, setup->vmin[0], setup->vmax[0], lo, center, bits);
++   sp_span_init(&setup->ebot.span, setup->vmin[0], setup->vmid[0], lo, center, bits);
++   sp_span_init(&setup->etop.span, setup->vmid[0], setup->vmax[0], mid, center, bits);
+ }
+ 
+ 
+@@ -659,9 +653,15 @@ subtriangle(struct setup_context *setup,
+    const int miny = (int) cliprect->miny;
+    const int maxy = (int) cliprect->maxy;
+    int y, start_y, finish_y;
+-   int sy = (int)eleft->sy;
++   /* Keep the major edge origin fixed across both halves. Restarting it
++    * from a rounded intermediate X can disagree with the adjacent triangle.
++    */
++   int sy = MAX2((int)eleft->sy, (int)eright->sy);
++   int left_offset = sy - (int)eleft->sy;
++   int right_offset = sy - (int)eright->sy;
+ 
+-   assert((int)eleft->sy == (int) eright->sy);
++   assert(!left_offset || eleft == &setup->emaj);
++   assert(!right_offset || eright == &setup->emaj);
+    assert(lines >= 0);
+ 
+    /* clip top/bottom */
+@@ -688,8 +688,8 @@ subtriangle(struct setup_context *setup,
+        *
+        * this is all drowned out by the attribute interpolation anyway.
+        */
+-      int left = (int)(eleft->sx + y * eleft->dxdy);
+-      int right = (int)(eright->sx + y * eright->dxdy);
++      int left = sp_span_column(&eleft->span, y + left_offset);
++      int right = sp_span_column(&eright->span, y + right_offset);
+ 
+       /* clip left/right */
+       if (left < minx)
+@@ -708,14 +708,6 @@ subtriangle(struct setup_context *setup,
+          setup->span.right[_y&1] = right;
+       }
+    }
+-
+-
+-   /* save the values so that emaj can be restarted:
+-    */
+-   eleft->sx += lines * eleft->dxdy;
+-   eright->sx += lines * eright->dxdy;
+-   eleft->sy += lines;
+-   eright->sy += lines;
+ }
+ 
+ 
+diff --git a/src/gallium/meson.build b/src/gallium/meson.build
+index 0a89af7eb29..47443de2707 100644
+--- a/src/gallium/meson.build
++++ b/src/gallium/meson.build
+@@ -268,3 +268,5 @@ if with_torx
+   subdir('frontends/torx')
+   subdir('targets/torx')
+ endif
++
++subdir('patch-pipeline')

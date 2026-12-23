@@ -1,0 +1,5 @@
+524f084a1ac17d83e15ce0bb46a12e1dfb9ce0fb841bea9a1b484e9e23d323c5  ../synchronization/vk/errors.patch
+5d5751ca9ad1697ab7f92163bdec3a2da5adf6448736238ee72164ee1cd9b449  ../synchronization/vk/carry.patch
+c12e843d686d60ed075f75b518622c05b15d9d6c4902563f0fffd1cd5ed24f6f  ../synchronization/vk/mixed.patch
+03bf8f94dde0a32b2bbd29233822a5af82344101cbd0deb5b07a4bf5bb78cf0d  ../domain-origin/origin.patch
+4d0cd9577c0139d0dd0c180de6fdb86b0d38a5527af5518072dcba6fcfe35a55  ../features-1221/vk/points.patch

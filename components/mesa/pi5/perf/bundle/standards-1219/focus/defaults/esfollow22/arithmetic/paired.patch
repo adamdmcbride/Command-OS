@@ -1,0 +1,106 @@
+--- a/src/gallium/drivers/v3d/patches/binary32.hpp
++++ b/src/gallium/drivers/v3d/patches/binary32.hpp
+@@ -244,7 +244,7 @@
+     }
+ 
+     W root(W x, bool reciprocal=false, int scale=0,
+-           RootDomain domain=RootDomain::general) const {
++           RootDomain domain=RootDomain::general, W *raw_seed=nullptr) const {
+         const W zero=c(0), one=c(1), inf=c(0x7f800000), nan=c(0x7fc00000);
+         const bool squares=domain==RootDomain::squares;
+         const bool finite=domain!=RootDomain::general && !squares;
+@@ -262,6 +262,7 @@
+         const W low=x << (c(23)+odd);
+         const W t=mant+offset;
+         const W s=estimate(t,true);
++        if (raw_seed) *raw_seed=s;
+         // A normalized product can amplify the inverse-root error.
+         // Bound the product directly so the signed residual still fits.
+         const W r=(!compact || vertex) ? upper_clamp(s-c(125u<<23),c(0xffffff)) : s-c((125u<<23)+32);
+--- a/src/gallium/drivers/v3d/patches/binary32_nir.hpp
++++ b/src/gallium/drivers/v3d/patches/binary32_nir.hpp
+@@ -245,11 +245,34 @@
+     // Scaling [2^-12,1] by 2^[-62,62] keeps every result normal.
+     return scale ? nir_iadd_imm(b,rec,int32_t(uint32_t(scale)<<23)) : rec;
+ }
++
++struct Stats {
++    unsigned div, rcp, root, rsq;
++    unsigned vertex_cost;
++    unsigned count;
++    bool allow_bytes;
++    unsigned *slot;
++    const nir_def *intensity[32];unsigned nlight;
++    const nir_def *quantized[32];
++
++    // Quantization has already reserved its entries. If full, retain
++    // the old nested correction for any remaining paired roots.
++    void paired(const nir_def *seed, unsigned stage) {
++        if (stage==MESA_SHADER_FRAGMENT && count<32)
++            quantized[count++]=seed;
++    }
++    bool internal(const nir_alu_instr *alu) const {
++        if (alu->op==nir_op_frcp || alu->op==nir_op_frsq)
++            for (unsigned j=0;j<count;++j)
++                if (quantized[j]==&alu->def) return true;
++        return false;
++    }
++};
+ 
+ // The integer rsqrt implementation rounds sqrt and then the division.
+ // Recognize the explicit expression before lowering destroys that link.
+ // Resolve both source swizzles and require exact positive powers of two.
+-inline bool pair_root(nir_builder *b, nir_alu_instr *alu, void *)
++inline bool pair_root(nir_builder *b, nir_alu_instr *alu, void *data)
+ {
+     if (alu->def.bit_size != 32 ||
+         (alu->op != nir_op_fdiv && alu->op != nir_op_frcp))
+@@ -284,23 +307,18 @@
+         unsigned lane = arg.swizzle[den.swizzle[i]];
+         out[i]=integer_root(b,arg,den.swizzle[i],true,scale[i],true);
+         if (out[i]) continue;
++        // The paired expression already corrects this particular
++        // estimate. Leave application frsq instructions on rewrite.
++        shader5::WordIR seed{b,nullptr};
+         out[i] = math.root({b, nir_channel(b, arg.src.ssa, lane)},true,scale[i],
+-                           root_domain(arg,den.swizzle[i],b->shader->info.stage)).v;
++                           root_domain(arg,den.swizzle[i],b->shader->info.stage),&seed).v;
++        static_cast<Stats *>(data)->paired(seed.v,b->shader->info.stage);
+     }
+     nir_def_rewrite_uses(&alu->def, nir_vec(b, out, n));
+     nir_instr_remove(&alu->instr);
+     return true;
+ }
+ 
+-struct Stats {
+-    unsigned div, rcp, root, rsq;
+-    unsigned vertex_cost;
+-    unsigned count;
+-    bool allow_bytes;
+-    unsigned *slot;
+-    const nir_def *intensity[32];unsigned nlight;
+-    const nir_def *quantized[32];
+-};
+ // Only skip the floating correction when its exact integer consumer
+ // is known. Keep other uses of the source float intact.
+ struct Component {
+@@ -687,9 +705,7 @@
+         alu->def.num_components>NIR_MAX_VEC_COMPONENTS)
+         return false;
+     auto &count = *static_cast<Stats *>(data);
+-    if (alu->op==nir_op_frcp || alu->op==nir_op_frsq)
+-        for(unsigned j=0;j<count.count;++j)
+-            if(count.quantized[j]==&alu->def)return false;
++    if (count.internal(alu)) return false;
+     const unsigned n = alu->def.num_components;
+     switch (alu->op) {
+     case nir_op_fdiv: count.div += n; break;
+@@ -877,7 +893,7 @@
+     Stats stats{};stats.slot=slot;stats.allow_bytes=use_variant && s->info.stage==MESA_SHADER_FRAGMENT;
+     if (nir_shader_alu_pass(s, quantize, nir_metadata_control_flow, &stats))
+         nir_validate_shader(s,"V3D bounded integer rounding");
+-    if (nir_shader_alu_pass(s, pair_root, nir_metadata_control_flow, nullptr))
++    if (nir_shader_alu_pass(s, pair_root, nir_metadata_control_flow, &stats))
+         nir_validate_shader(s, "V3D reciprocal of rounded root");
+     if (nir_shader_alu_pass(s, rewrite, nir_metadata_control_flow, &stats))
+         nir_validate_shader(s, "V3D binary32 quotient and square root");

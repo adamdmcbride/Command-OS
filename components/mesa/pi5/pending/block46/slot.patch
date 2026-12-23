@@ -1,0 +1,57 @@
+--- a/src/gallium/auxiliary/gallivm/lp_bld_nir_soa.c
++++ b/src/gallium/auxiliary/gallivm/lp_bld_nir_soa.c
+@@ -740,20 +740,51 @@
+ 
+          if (bld->gs_iface) {
+             LLVMValueRef vertex_index_val = lp_build_const_int32(gallivm, vertex_index);
+-            LLVMValueRef attrib_index_val = lp_build_const_int32(gallivm, comp_loc);
++            /* Vertex and varying slot are independent. get_deref_offset
++             * already included any constant part of a dynamic offset.
++             * Compact built-ins use channel offsets instead.
++             */
++            const bool indirect_attr = indir_index && !var->data.compact;
++            LLVMValueRef attrib_index_val;
++            if (indirect_attr) {
++               struct lp_build_context *u = &bld->uint_bld;
++               const struct glsl_type *type = var->type;
++               if (nir_is_arrayed_io(var, bld->shader->info.stage))
++                  type = glsl_get_array_element(type);
++               /* Constrain inactive lanes to this input too, accounting for
++                * the second attribute slot of wide 64-bit vectors.
++                */
++               unsigned slots = glsl_count_attribute_slots(type, false);
++               unsigned end = MIN2(location + slots, PIPE_MAX_SHADER_INPUTS);
++               if ((unsigned)comp_loc >= end) {
++                  struct lp_build_context *ub =
++                     get_int_bld(bld, true, bit_size, true);
++                  result[i] = LLVMGetUndef(ub->vec_type);
++                  continue;
++               }
++               LLVMValueRef offset =
++                  lp_build_min(u, indir_index,
++                               lp_build_const_int_vec(gallivm, u->type,
++                                                      end - comp_loc - 1));
++               attrib_index_val =
++                  lp_build_add(u, offset,
++                               lp_build_const_int_vec(gallivm, u->type, comp_loc));
++            } else {
++               attrib_index_val = lp_build_const_int32(gallivm, comp_loc);
++            }
+             LLVMValueRef swizzle_index_val = lp_build_const_int32(gallivm, idx);
+             LLVMValueRef result2;
+ 
+             result[i] = bld->gs_iface->fetch_input(bld->gs_iface, &bld->base,
+                                                    indir_vertex_index ? true : false,
+                                                    indir_vertex_index ? indir_vertex_index : vertex_index_val,
+-                                                   0, attrib_index_val, swizzle_index_val);
++                                                   indirect_attr, attrib_index_val, swizzle_index_val);
+             if (bit_size == 64) {
+                LLVMValueRef swizzle_index_val = lp_build_const_int32(gallivm, idx + 1);
+                result2 = bld->gs_iface->fetch_input(bld->gs_iface, &bld->base,
+                                                     indir_vertex_index ? true : false,
+                                                     indir_vertex_index ? indir_vertex_index : vertex_index_val,
+-                                                    0, attrib_index_val, swizzle_index_val);
++                                                    indirect_attr, attrib_index_val, swizzle_index_val);
+                result[i] = emit_fetch_64bit(bld, result[i], result2);
+             }
+          } else if (bld->tes_iface) {

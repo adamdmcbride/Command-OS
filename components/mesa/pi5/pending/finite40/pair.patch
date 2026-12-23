@@ -1,0 +1,53 @@
+--- a/src/gallium/drivers/v3d/patches/binary32_nir.hpp
++++ b/src/gallium/drivers/v3d/patches/binary32_nir.hpp
+@@ -57,6 +57,41 @@
+     return {1+(l.upper>r.upper ? l.upper : r.upper),l.positive || r.positive};
+ }
+ 
++// The integer rsqrt implementation rounds sqrt and then the division.
++// Recognize the explicit expression before lowering destroys that link.
++// Resolve both source swizzles and require +1 in every consumed lane.
++inline bool pair_root(nir_builder *b, nir_alu_instr *alu, void *)
++{
++    if (alu->def.bit_size != 32 ||
++        (alu->op != nir_op_fdiv && alu->op != nir_op_frcp))
++        return false;
++    const bool div = alu->op == nir_op_fdiv;
++    const auto &den = alu->src[div ? 1 : 0];
++    const auto *instr = nir_def_instr(den.src.ssa);
++    if (instr->type != nir_instr_type_alu) return false;
++    const auto *root = nir_instr_as_alu(instr);
++    if (root->op != nir_op_fsqrt || root->def.bit_size != 32) return false;
++    const unsigned n = alu->def.num_components;
++    if (div) {
++        const auto &num = alu->src[0];
++        if (!nir_src_is_const(num.src)) return false;
++        const auto *k = nir_src_as_const_value(num.src);
++        for (unsigned i=0; i<n; ++i)
++            if (k[num.swizzle[i]].u32 != 0x3f800000u) return false;
++    }
++    b->cursor = nir_before_instr(&alu->instr);
++    const Normal<shader5::Emit> math{{b}};
++    nir_def *out[NIR_MAX_VEC_COMPONENTS];
++    const auto &arg = root->src[0];
++    for (unsigned i=0; i<n; ++i) {
++        unsigned lane = arg.swizzle[den.swizzle[i]];
++        out[i] = math.rsqrt({b, nir_channel(b, arg.src.ssa, lane)}).v;
++    }
++    nir_def_rewrite_uses(&alu->def, nir_vec(b, out, n));
++    nir_instr_remove(&alu->instr);
++    return true;
++}
++
+ struct Stats {
+     unsigned div, rcp, root, rsq;
+ };
+@@ -125,6 +160,8 @@
+     if (s->options->lower_fdiv || s->options->lower_fsqrt ||
+         !(s->options->float_mul_add32 & nir_float_muladd_support_has_ffma))
+         return;
++    if (nir_shader_alu_pass(s, pair_root, nir_metadata_control_flow, nullptr))
++        nir_validate_shader(s, "V3D reciprocal of rounded root");
+     Stats stats{};
+     if (nir_shader_alu_pass(s, rewrite, nir_metadata_control_flow, &stats))
+         nir_validate_shader(s, "V3D binary32 quotient and square root");

@@ -1,0 +1,14 @@
+diff --git a/src/gallium/drivers/v3d/register.cpp b/src/gallium/drivers/v3d/register.cpp
+index 4ccafcd..ffa4d12 100644
+--- a/src/gallium/drivers/v3d/register.cpp
++++ b/src/gallium/drivers/v3d/register.cpp
+@@ -54,6 +54,9 @@ extern "C" bool register_trial_stages(pipe_screen *dev,bool noop,pipe_shader_cap
+     base->max_shader_patch_varyings=30;
+     base->supported_prim_modes|=BITFIELD_BIT(MESA_PRIM_PATCHES);
+     base->patch_restart_on_gpu=true;
++    // Offline parser coverage for draw IDs and indirect counters on PATCHES only.
++    base->draw_parameters=true;
++    base->multi_draw_indirect_params=true;
+     base->supported_prim_modes_with_restart|=BITFIELD_BIT(MESA_PRIM_PATCHES);
+     fprintf(stderr,"PRIVATE_STAGE_REGISTRATION %s\n",name);
+     return true;

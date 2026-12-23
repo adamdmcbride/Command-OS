@@ -1,0 +1,19 @@
+--- a/standard.cpp
++++ b/standard.cpp
+@@ -343,6 +343,16 @@
+ 
+ void Lab::run(bool render) {
+   constexpr VkDeviceSize G=1ull<<30;
++  // Live device-address ranges from the independent host tracing layer.
++  // Keep all three alive across the ordinary storage allocation probes.
++  constexpr VkDeviceSize bytes[]={268436480,268435712,268435616};
++  constexpr U roles[]={8519680,16908288,1179648};
++  for (U i=0;i<3;i++) {
++    std::cout<<"address request "<<i<<" bytes="<<bytes[i]<<" usage="<<roles[i]<<std::endl;
++    auto object=buffer(bytes[i],roles[i],i==0);
++    require(object.address!=0,"device address");
++    std::cout<<"bound "<<i<<" address="<<object.address<<std::endl;
++  }
+   auto store=[&](VkDeviceSize bytes){
+     Buffer b{};b.size=bytes;
+     VkBufferCreateInfo ci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,nullptr,0,bytes,VK_BUFFER_USAGE_STORAGE_BUFFER_BIT};

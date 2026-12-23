@@ -1,0 +1,13 @@
+--- a/src/compiler/glsl/ast_to_hir.cpp
++++ b/src/compiler/glsl/ast_to_hir.cpp
+@@ -8995,6 +8995,10 @@
+          var->data.patch = fields[i].patch;
+          var->data.stream = qual_stream;
+          var->data.location = fields[i].location;
++         if (fields[i].component >= 0) {
++            var->data.explicit_component = true;
++            var->data.location_frac = fields[i].component;
++         }
+          var->data.per_primitive = fields[i].per_primitive;
+ 
+          if (fields[i].location != -1)

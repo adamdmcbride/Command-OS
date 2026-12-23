@@ -1,0 +1,24 @@
+diff --git a/src/mesa/main/queryobj.c b/src/mesa/main/queryobj.c
+index d547223..20cae5b 100644
+--- a/src/mesa/main/queryobj.c
++++ b/src/mesa/main/queryobj.c
+@@ -405,11 +405,19 @@ _mesa_wait_query(struct gl_context *ctx, struct gl_query_object *q)
+ }
+ 
+ 
++/* Offline assertion diagnostic. Keep all Mesa data layouts unchanged. */
++#undef NDEBUG
++#include <assert.h>
++#include <stdio.h>
++#include <stdlib.h>
+ void
+ _mesa_check_query(struct gl_context *ctx, struct gl_query_object *q)
+ {
+    struct pipe_context *pipe = ctx->pipe;
+    assert(!q->Ready);   /* we should not get called if Ready is TRUE */
++   fprintf(stderr, "DIAGNOSTIC polling=%u\n", (unsigned)q->Target);
++   if (getenv("OFFLINE_QUERY_WAIT"))
++      return;
+    q->Ready = get_query_result(pipe, q, false);
+ }
+ 

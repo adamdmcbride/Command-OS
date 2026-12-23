@@ -1,0 +1,93 @@
+--- a/src/gallium/drivers/v3d/patches/binary32.hpp
++++ b/src/gallium/drivers/v3d/patches/binary32.hpp
+@@ -16,10 +16,10 @@
+     W mantissa(W x) const { return (x & c(0x7fffff)) | c(0x800000); }
+     W exponent(W x) const { return (x >> c(23)) & c(255); }
+     W choose(W t, W yes, W no) const { return op.pick(t, yes, no); }
+-    W div(W x, W y) const {
++    W div(W x, W y, bool positive_normal=false) const {
+         const W zero=c(0), one=c(1), inf=c(0x7f800000), nan=c(0x7fc00000);
+-        const W sign=(x^y) & c(0x80000000);
+-        const W ax=x & c(0x7fffffff), ay=y & c(0x7fffffff);
++        const W sign=(positive_normal ? y : x^y) & c(0x80000000);
++        const W ax=positive_normal ? x : x & c(0x7fffffff), ay=y & c(0x7fffffff);
+         const W a=mantissa(ax), b=mantissa(ay);
+         const W difference=a-b;
+         const W less=difference>>c(31);
+@@ -59,6 +59,8 @@
+         result=choose(code<unit,edge,result);
+         // Signed FTZ, infinities and invalid operations.
+         result=choose(ay<unit,inf,choose(ay<inf,result,zero));
++        if (positive_normal)
++            return choose(inf<ay,nan,result) | sign;
+         result=choose(ax<unit,zero,choose(ax<inf,result,inf));
+         result=choose((ax|ay)<unit,nan,result);
+         result=choose((ax&ay)<inf,result,nan);
+--- a/src/gallium/drivers/v3d/patches/binary32_nir.hpp
++++ b/src/gallium/drivers/v3d/patches/binary32_nir.hpp
+@@ -11,6 +11,49 @@
+ }
+ 
+ namespace binary32 {
++// Prove a nonnegative, finite expression for one actual source channel.
++// A positive leaf is at least 1/2. With <=5 arithmetic levels the
++// smallest positive product is >=2^-32. Reject intermediates above
++// 2^64. Each upper bound is an exactly representable power of two.
++struct Range {
++    unsigned upper;
++    bool positive;
++    bool valid() const { return upper <= 64; }
++};
++inline Range dividend_range(const nir_alu_src &in, unsigned lane, unsigned depth=5)
++{
++    constexpr Range unknown{65,false};
++    const auto *v=in.src.ssa;
++    if (!v || v->bit_size!=32 || lane>=NIR_MAX_VEC_COMPONENTS)
++        return unknown;
++    const unsigned i=in.swizzle[lane];
++    if (i>=v->num_components) return unknown;
++    if (nir_src_is_const(in.src)) {
++        const auto k=nir_src_as_const_value(in.src)[i].u32;
++        if (k>=0x3f000000u && k<=0x40000000u) return {1,true};
++        return unknown;
++    }
++    auto *instr=nir_def_instr(in.src.ssa);
++    if (instr->type!=nir_instr_type_alu) return unknown;
++    const auto *a=nir_instr_as_alu(instr);
++    if (a->op==nir_op_u2f32 && a->src[0].src.ssa->bit_size<=32)
++        return {32,false};
++    if (!depth) return unknown;
++    switch (a->op) {
++    case nir_op_mov: return dividend_range(a->src[0],i,depth-1);
++    case nir_op_vec2: case nir_op_vec3: case nir_op_vec4:
++        return dividend_range(a->src[i],0,depth-1);
++    case nir_op_fmul: case nir_op_fadd: break;
++    default: return unknown;
++    }
++    const Range l=dividend_range(a->src[0],i,depth-1);
++    if (!l.valid()) return unknown;
++    const Range r=dividend_range(a->src[1],i,depth-1);
++    if (!r.valid()) return unknown;
++    if (a->op==nir_op_fmul) return {l.upper+r.upper,l.positive && r.positive};
++    return {1+(l.upper>r.upper ? l.upper : r.upper),l.positive || r.positive};
++}
++
+ struct Stats {
+     unsigned div, rcp, root, rsq;
+ };
+@@ -49,7 +92,14 @@
+                     break;
+                 }
+             }
+-            out[i] = math.div(x, {b, nir_channel(b, den, i)}).v;
++            // Leave constants to normal folding. Specializing 1/y in a
++            // mixed shader increased the measured vertex program size.
++            bool specialize=false;
++            if (!nir_src_is_const(alu->src[0].src)) {
++                const Range range=dividend_range(alu->src[0],i);
++                specialize=range.valid() && range.positive;
++            }
++            out[i] = math.div(x, {b, nir_channel(b, den, i)}, specialize).v;
+             break;
+         }
+         case nir_op_frcp: out[i] = math.div(one, x).v; break;

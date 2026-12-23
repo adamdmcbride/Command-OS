@@ -1,0 +1,46 @@
+diff --git a/src/gallium/drivers/softpipe/sp_scan.cpp b/src/gallium/drivers/softpipe/sp_scan.cpp
+index 6de2a83..d37e84c 100644
+--- a/src/gallium/drivers/softpipe/sp_scan.cpp
++++ b/src/gallium/drivers/softpipe/sp_scan.cpp
+@@ -41,3 +41,9 @@ int sp_span_column(const sp_span_edge *e,int row_offset){
+     if(e->scale<=0)return 0;
+     return ceil_div(e->start+e->delta*row_offset,e->scale);
+ }
++// Quantize to the same grid used by triangle coverage before choosing
++// Bresenham endpoints. Leave attribute interpolation in window space.
++int sp_line_endpoint(float x,unsigned bits){
++    const auto s=unit(bits);
++    return int(quantize(x,0,s)/s);
++}
+diff --git a/src/gallium/drivers/softpipe/sp_scan.h b/src/gallium/drivers/softpipe/sp_scan.h
+index 2ead71f..5820c9e 100644
+--- a/src/gallium/drivers/softpipe/sp_scan.h
++++ b/src/gallium/drivers/softpipe/sp_scan.h
+@@ -7,6 +7,7 @@ extern "C" {
+ struct sp_span_edge {
+    int64_t start, delta, scale;
+ };
++int sp_line_endpoint(float x, unsigned bits);
+ int sp_first_sample(float y, float center, unsigned bits, int bottom);
+ void sp_span_init(struct sp_span_edge *edge, const float *a, const float *b,
+                   int row, float center, unsigned bits);
+diff --git a/src/gallium/drivers/softpipe/sp_setup.c b/src/gallium/drivers/softpipe/sp_setup.c
+index c7c3418..dc6e5bf 100644
+--- a/src/gallium/drivers/softpipe/sp_setup.c
++++ b/src/gallium/drivers/softpipe/sp_setup.c
+@@ -991,10 +991,11 @@ sp_setup_line(struct setup_context *setup,
+               const float (*v0)[4],
+               const float (*v1)[4])
+ {
+-   int x0 = (int) v0[0][0];
+-   int x1 = (int) v1[0][0];
+-   int y0 = (int) v0[0][1];
+-   int y1 = (int) v1[0][1];
++   const unsigned bits = setup->softpipe->pipe.screen->caps.rasterizer_subpixel_bits;
++   int x0 = sp_line_endpoint(v0[0][0], bits);
++   int x1 = sp_line_endpoint(v1[0][0], bits);
++   int y0 = sp_line_endpoint(v0[0][1], bits);
++   int y1 = sp_line_endpoint(v1[0][1], bits);
+    int dx = x1 - x0;
+    int dy = y1 - y0;
+    int xstep, ystep;

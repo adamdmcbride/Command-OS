@@ -1,0 +1,35 @@
+diff --git a/src/gallium/drivers/v3d/patches/route.hpp b/src/gallium/drivers/v3d/patches/route.hpp
+index cd912fe..b5fb568 100644
+--- a/src/gallium/drivers/v3d/patches/route.hpp
++++ b/src/gallium/drivers/v3d/patches/route.hpp
+@@ -56,6 +56,30 @@ struct Route {
+         state.last=execute(c,state,input,*info,*range);
+         patch_bindings restored{};
+         lookup(c,&restored);
++        // Test-only check on both the V3D no-op device and Softpipe.
++        if(restored.vs!=snapshot.vs || restored.ve!=snapshot.ve || restored.cs!=snapshot.cs ||
++           restored.vb_count!=snapshot.vb_count || restored.elements!=snapshot.elements ||
++           restored.elements>PATCH_ATTRIBUTES || restored.vb_count>PIPE_MAX_ATTRIBS)abort();
++        for(unsigned i=0;i<snapshot.vb_count;i++){
++            const auto &a=snapshot.vb[i];const auto &b=restored.vb[i];
++            if(a.is_user_buffer||b.is_user_buffer||a.buffer.resource!=b.buffer.resource||
++               a.buffer_offset!=b.buffer_offset)abort();
++        }
++        unsigned occupied=0;
++        for(unsigned i=0;i<PATCH_BUFFERS;i++){
++            const auto &a=snapshot.ssbo[i];const auto &b=restored.ssbo[i];
++            if(a.buffer!=b.buffer || a.buffer_offset!=b.buffer_offset ||a.buffer_size!=b.buffer_size)abort();
++            if(a.buffer)occupied|=1u<<i;
++        }
++        if(getenv("RECORD_VERTEX_SLOTS")){
++            fprintf(stderr,"STREAMS elements=%u buffers=%u restored_mask=%x",snapshot.elements,snapshot.vb_count,occupied);
++            for(unsigned i=0;i<snapshot.elements;++i){
++                const auto &a=snapshot.input[i];
++                fprintf(stderr," %u/%u/%u/%u/%u",a.vertex_buffer_index,a.src_format,
++                    snapshot.vb[a.vertex_buffer_index].buffer_offset+a.src_offset,a.src_stride,a.instance_divisor);
++            }
++            fprintf(stderr,"\n");
++        }
+         for(unsigned sh=0;sh<=MESA_SHADER_COMPUTE;++sh) {
+             auto &a=snapshot.tex[sh];
+             auto &b=restored.tex[sh];

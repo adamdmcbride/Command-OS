@@ -1,0 +1,420 @@
+--- /dev/null
++++ b/src/gallium/drivers/v3d/patches/margin.hpp
+@@ -0,0 +1,38 @@
++// SPDX-License-Identifier: MIT
++#pragma once
++#include <cstdint>
++namespace stable_ratio {
++// Require a margin around every possible half-integer boundary. The minimum
++// |4K^2 - n(2j+1)^2| occurs at j=floor(K/sqrt(n)) or its predecessor.
++// A relative error in the final scaled product below 13 ppm cannot cross
++// any boundary with this gap, including the rounding of the final add.
++constexpr bool separated(unsigned k,unsigned z) {
++    if(!k || k>8192 || z<16 || z>128)return false;
++    const uint64_t lhs=4ull*k*k;
++    for(unsigned x=0;x<=32;++x) {
++        uint64_t j=k/z;
++        for(unsigned y=0;y<=x;++y) {
++            uint64_t n=z*z+x*x+y*y;
++            while(j*j*n>uint64_t(k)*k) --j;
++            auto close=[&](uint64_t odd){
++                uint64_t rhs=odd*odd*n;
++                return (lhs>rhs?lhs-rhs:rhs-lhs)*38000<=lhs;
++            };
++            if(close(2*j+1) || (j && close(2*j-1)))return false;
++        }
++    }
++    return true;
++}
++// Scalar uniform slots have 16-byte stride. The offset is stored plus one
++// so zero means there is no draw-time dependency.
++inline bool allowed(const void *data,unsigned bytes,unsigned slot) {
++    if(!slot || !data || slot>4096)return false;
++    unsigned off=(slot-1)*16;
++    if(bytes<off+4)return false;
++    uint32_t d;
++    __builtin_memcpy(&d,static_cast<const unsigned char*>(data)+off,4);
++    if(d<0x3f800000u || d>0x41880000u)return false;
++    unsigned e=(d>>23)-127;
++    return !(d&((1u<<(23-e))-1));
++}
++}
+--- a/src/gallium/drivers/v3d/patches/binary32_nir.hpp
++++ b/src/gallium/drivers/v3d/patches/binary32_nir.hpp
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: MIT
+ #pragma once
+ #include "binary32.hpp"
++#include "margin.hpp"
+ #include "fused_nir.hpp"
+ 
+ namespace shader5 {
+@@ -239,6 +240,8 @@
+     unsigned div, rcp, root, rsq;
+     unsigned count;
+     bool allow_bytes;
++    unsigned *slot;
++    const nir_def *intensity[32];unsigned nlight;
+     const nir_def *quantized[32];
+ };
+ // Only skip the floating correction when its exact integer consumer
+@@ -341,11 +344,8 @@
+ 
+ // Only the additional variant selected for a bound RGBA8UI 2D view
+ // may replace this integer consumer. Preserve all floating uses.
+-struct ByteWeight { Component first,second,den; };
+-inline bool byte_fetch(Component x,Component &out) {
+-    auto *a=x.op();
+-    if(!a || a->op!=nir_op_u2f32)return false;
+-    x=Component::read(a->src[0],x.lane);
++struct ByteWeight { Component first,second,den; unsigned slot; bool twice; };
++inline bool byte_channel(Component x,Component &out) {
+     if(!x.v || x.v->bit_size!=32 || x.lane>=x.v->num_components)return false;
+     auto *ins=nir_def_instr(x.v);
+     if(ins->type!=nir_instr_type_tex)return false;
+@@ -358,15 +358,36 @@
+             return false;
+     out=x;return true;
+ }
++inline bool byte_fetch(Component x,Component &out) {
++    auto *a=x.op();
++    return a && a->op==nir_op_u2f32 && byte_channel(Component::read(a->src[0],x.lane),out);
++}
+ inline bool byte_plan(Component v,ByteWeight &plan) {
+     auto *p=v.op();
+-    if(!p || p->op!=nir_op_fmul)return false;
++    if(!p || (p->op!=nir_op_fmul && p->op!=nir_op_fdiv))return false;
+     auto lhs=Component::read(p->src[0],v.lane);
+     auto rhs=Component::read(p->src[1],v.lane);
+-    if(lhs.op() && lhs.op()->op==nir_op_frcp){auto tmp=lhs;lhs=rhs;rhs=tmp;}
+-    auto *r=rhs.op();
+-    if(!r || r->op!=nir_op_frcp ||
+-       !integer_denominator(r->src[0],rhs.lane,MESA_SHADER_FRAGMENT,17))return false;
++    ByteWeight test{};
++    if(p->op==nir_op_fmul) {
++        if(lhs.op() && lhs.op()->op==nir_op_frcp){auto tmp=lhs;lhs=rhs;rhs=tmp;}
++        auto *r=rhs.op();
++        if(!r || r->op!=nir_op_frcp ||
++           !integer_denominator(r->src[0],rhs.lane,MESA_SHADER_FRAGMENT,17))return false;
++        test.den=Component::read(r->src[0],rhs.lane);
++    } else {
++        if(!rhs.v || rhs.v->bit_size!=32 || rhs.lane>=rhs.v->num_components)return false;
++        if(!integer_denominator(p->src[1],v.lane,MESA_SHADER_FRAGMENT,17)) {
++            // Only direct uniform scalars. Dynamic offsets and UBOs use full precision.
++            auto *i=nir_def_instr(rhs.v);
++            if(i->type!=nir_instr_type_intrinsic || rhs.lane || rhs.v->num_components!=1)return false;
++            auto *u=nir_instr_as_intrinsic(i);
++            if(u->intrinsic!=nir_intrinsic_load_uniform ||
++               !nir_src_is_const(u->src[0]) || nir_src_as_uint(u->src[0]) ||
++               nir_intrinsic_base(u)>=4096)return false;
++            test.slot=nir_intrinsic_base(u)+1;
++        }
++        test.den=rhs;
++    }
+     auto *sum=lhs.op();
+     if(!sum || sum->op!=nir_op_fadd)return false;
+     auto l=Component::read(sum->src[0],lhs.lane);
+@@ -379,17 +400,26 @@
+     if(a.bits()==0x3f000000u)a=h;
+     else if(b.bits()==0x3f000000u)b=h;
+     else if(h.bits()!=0x3f000000u)return false;
+-    ByteWeight test{};
++    if(b.op() && b.op()->op==nir_op_fmul){auto tmp=a;a=b;b=tmp;}
++    if(a.op() && a.op()->op==nir_op_fmul) {
++        auto *scale=a.op();
++        auto x=Component::read(scale->src[0],a.lane),y=Component::read(scale->src[1],a.lane);
++        if(x.bits()==0x40000000u)a=y;
++        else if(y.bits()==0x40000000u)a=x;
++        else return false;
++        test.twice=true;
++    }
+     if(!byte_fetch(a,test.first)||!byte_fetch(b,test.second))return false;
+-    test.den=Component::read(r->src[0],rhs.lane);
+     plan=test;return true;
+ }
++inline bool light_candidate(const nir_alu_instr *a);
+ inline bool may_use_byte_weights(nir_shader *s) {
+     if(s->info.stage!=MESA_SHADER_FRAGMENT || s->info.num_images ||
+        s->info.num_ssbos || !BITSET_TEST(s->info.textures_used,0))return false;
+     nir_foreach_function_impl(impl,s) nir_foreach_block(block,impl) nir_foreach_instr(inst,block) {
+         if(inst->type!=nir_instr_type_alu)continue;
+         auto *a=nir_instr_as_alu(inst);
++        if(a->op==nir_op_imul && light_candidate(a))return true;
+         if(a->op!=nir_op_f2u32 || a->src[0].src.ssa->bit_size!=32)continue;
+         ByteWeight test{};
+         for(unsigned i=0;i<a->def.num_components;++i)
+@@ -435,20 +465,114 @@
+     const auto bounds=uint_bounds(a->src[0],x.lane);
+     if (!bounds.lo || bounds.hi>k) return false;
+     out.value=l;return true;
++}
++// Prove squared integer components in [-32,32]. Every multiply and
++// addition in this length expression is exactly representable.
++inline bool centered_square(Component x) {
++    auto *a=x.op();
++    if(!a || a->op!=nir_op_fmul)return false;
++    auto l=Component::read(a->src[0],x.lane),r=Component::read(a->src[1],x.lane);
++    if(l.v!=r.v || l.lane!=r.lane)return false;
++    x=l;a=x.op();
++    if(!a || a->op!=nir_op_fadd)return false;
++    l=Component::read(a->src[0],x.lane);r=Component::read(a->src[1],x.lane);
++    if(l.bits()==0xc2000000u)x=r;
++    else if(r.bits()==0xc2000000u)x=l;
++    else return false;
++    a=x.op();
++    return a && a->op==nir_op_u2f32 && uint_bounds(a->src[0],x.lane).hi<=64;
++}
++inline unsigned positive_integer(Component c) {
++    uint32_t u=c.bits();
++    if(u<0x3f800000u || u>0x46800000u)return 0;
++    unsigned shift=150-(u>>23);
++    if(u&((1u<<shift)-1))return 0;
++    return ((u&0x7fffffu)|0x800000u)>>shift;
++}
++inline bool lighting(Component x,Rounded &out) {
++    auto split=[](Component &v,nir_op op,Component &literal) {
++        auto *a=v.op();
++        if(!a || a->op!=op)return false;
++        auto l=Component::read(a->src[0],v.lane),r=Component::read(a->src[1],v.lane);
++        if(l.bits()!=~0u){literal=l;v=r;}else{literal=r;v=l;}
++        return true;
++    };
++    Component bias{},scale{},z2{};
++    if(!split(x,nir_op_fadd,bias)||bias.bits()!=0x3f000000u||
++       !split(x,nir_op_fmul,scale))return false;
++    unsigned k=positive_integer(scale);
++    auto *a=x.op();if(!k||!a||a->op!=nir_op_frsq)return false;
++    Component norm=Component::read(a->src[0],x.lane);
++    a=norm.op();if(!a||a->op!=nir_op_fadd)return false;
++    auto l=Component::read(a->src[0],norm.lane),r=Component::read(a->src[1],norm.lane);
++    if(!centered_square(l)){auto tmp=l;l=r;r=tmp;}
++    if(!centered_square(l)||!split(r,nir_op_fadd,z2)||!centered_square(r))return false;
++    unsigned c=positive_integer(z2),z=16;
++    while(z<128 && z*z<c)++z;
++    if(z*z!=c||!stable_ratio::separated(k,z))return false;
++    out={norm,scale.bits()};
++    return true;
+ }
++// Only the bound 8-bit view can use this lowering. The rounding proof
++// caps a light value at 512. The extra integer bias cannot exceed 65535.
++inline bool color_inputs(const nir_alu_instr *a,Component &source,Component &rounded) {
++    if(a->def.bit_size!=32 || a->def.num_components!=1)return false;
++    for(unsigned i=0;i<2;++i) {
++        if(!byte_channel(Component::read(a->src[i],0),source))continue;
++        auto v=Component::read(a->src[1-i],0);
++        auto *op=v.op();
++        if(!op || op->op!=nir_op_iadd)return false;
++        auto l=Component::read(op->src[0],v.lane),r=Component::read(op->src[1],v.lane);
++        if(l.bits()<=65535)rounded=r;
++        else if(r.bits()<=65535)rounded=l;
++        else return false;
++        return rounded.v && rounded.v->bit_size==32;
++    }
++    return false;
++}
++inline bool light_candidate(const nir_alu_instr *a) {
++    Component source{},value{}; Rounded plan{};
++    if(!color_inputs(a,source,value))return false;
++    auto *rounded=value.op();
++    return rounded && rounded->op==nir_op_f2u32 &&
++           lighting(Component::read(rounded->src[0],value.lane),plan);
++}
+ inline bool quantize(nir_builder *b,nir_alu_instr *alu,void *data)
+ {
+     const auto stage=b->shader->info.stage;
++    auto &context=*static_cast<Stats*>(data);
++    if(context.allow_bytes && context.nlight && alu->op==nir_op_imul){
++        Component source{},intensity{};
++        if(!color_inputs(alu,source,intensity))return false;
++        for(unsigned j=0;j<context.nlight;++j)if(intensity.v==context.intensity[j]){
++            b->cursor=nir_before_instr(&alu->instr);
++            auto get=[&](unsigned i){return nir_channel(b,alu->src[i].src.ssa,alu->src[i].swizzle[0]);};
++            auto *v=nir_umul24(b,get(0),get(1));
++            nir_def_rewrite_uses(&alu->def,v);
++            nir_instr_remove(&alu->instr);
++            return true;
++        }
++        return false;
++    }
+     if ((stage!=MESA_SHADER_VERTEX && stage!=MESA_SHADER_FRAGMENT) ||
+         alu->op!=nir_op_f2u32 || alu->src[0].src.ssa->bit_size!=32) return false;
+     auto &stats=*static_cast<Stats*>(data);
+     const unsigned n=alu->def.num_components;
+     if (stats.count+n>32) return false;
+     ByteWeight weights[NIR_MAX_VEC_COMPONENTS]{};
++    Rounded lights[NIR_MAX_VEC_COMPONENTS]{};
+     Rounded plans[NIR_MAX_VEC_COMPONENTS]{};
+     bool any=false;
+     for (unsigned i=0;i<n;++i) {
+         if(stats.allow_bytes && byte_plan(Component::read(alu->src[0],i),weights[i])) {
++            unsigned slot=weights[i].slot;
++            if(!slot){any=true;continue;}
++            if(stats.slot && (!*stats.slot || *stats.slot==slot)){
++                *stats.slot=slot;any=true;continue;
++            }
++            weights[i]={};
++        }
++        if(stats.slot && stage==MESA_SHADER_FRAGMENT && lighting(Component::read(alu->src[0],i),lights[i])){
+             any=true;continue;
+         }
+         Rounded p{};
+@@ -465,11 +589,18 @@
+         if(weights[i].den.v) {
+             const auto &w=weights[i];
+             auto ch=[&](Component c){return nir_channel(b,c.v,c.lane);};
+-            auto *sum=nir_iadd(b,ch(w.first),ch(w.second));
++            auto *left=ch(w.first);
++            if(w.twice)left=nir_iadd(b,left,left);
++            auto *sum=nir_iadd(b,left,ch(w.second));
+             auto *half=nir_fadd_imm(b,nir_u2f32(b,sum),0.5f);
+             auto *inv=nir_frcp(b,ch(w.den));
+             stats.quantized[stats.count++]=inv;
+             v=nir_fmul(b,half,inv);
++        } else if (lights[i].value.v) {
++            auto c=lights[i].value;
++            auto *inv=nir_frsq(b,nir_channel(b,c.v,c.lane));
++            stats.quantized[stats.count++]=inv;
++            v=nir_fadd_imm(b,nir_fmul(b,inv,nir_imm_int(b,int32_t(lights[i].scale))),0.5f);
+         } else if (p.value.v) {
+             auto *x=nir_u2f32(b,nir_channel(b,p.value.v,p.value.lane));
+             auto *estimate=nir_frcp(b,x);
+@@ -477,6 +608,7 @@
+             v=nir_fadd_imm(b,nir_fmul(b,estimate,nir_imm_int(b,int32_t(p.scale))),0.5f);
+         } else v=nir_channel(b,alu->src[0].src.ssa,alu->src[0].swizzle[i]);
+         out[i]=nir_f2u32(b,v);
++        if(lights[i].value.v)stats.intensity[stats.nlight++]=out[i];
+     }
+     nir_def_rewrite_uses(&alu->def,nir_vec(b,out,n));
+     nir_instr_remove(&alu->instr);
+@@ -489,7 +621,7 @@
+         alu->def.num_components>NIR_MAX_VEC_COMPONENTS)
+         return false;
+     auto &count = *static_cast<Stats *>(data);
+-    if (alu->op==nir_op_frcp)
++    if (alu->op==nir_op_frcp || alu->op==nir_op_frsq)
+         for(unsigned j=0;j<count.count;++j)
+             if(count.quantized[j]==&alu->def)return false;
+     const unsigned n = alu->def.num_components;
+@@ -663,14 +795,14 @@
+     nir_instr_remove(&a->instr);
+     return true;
+ }
+-inline void lower(nir_shader *s,bool use_variant=false)
++inline void lower(nir_shader *s,bool use_variant=false,unsigned *slot=nullptr)
+ {
+     if (s->options->lower_fdiv || s->options->lower_fsqrt ||
+         !(s->options->float_mul_add32 & nir_float_muladd_support_has_ffma))
+         return;
+     const bool vertex=s->info.stage==MESA_SHADER_VERTEX;
+     nir_shader_alu_pass(s,grid,nir_metadata_control_flow,vertex && use_variant ? s : nullptr);
+-    Stats stats{};stats.allow_bytes=use_variant && s->info.stage==MESA_SHADER_FRAGMENT;
++    Stats stats{};stats.slot=slot;stats.allow_bytes=use_variant && s->info.stage==MESA_SHADER_FRAGMENT;
+     if (nir_shader_alu_pass(s, quantize, nir_metadata_control_flow, &stats))
+         nir_validate_shader(s,"V3D bounded integer rounding");
+     if (nir_shader_alu_pass(s, pair_root, nir_metadata_control_flow, nullptr))
+--- a/src/gallium/drivers/v3d/patches/dispatch.cpp
++++ b/src/gallium/drivers/v3d/patches/dispatch.cpp
+@@ -60,10 +60,13 @@
+ extern "C" bool command_variant_candidate(nir_shader *s) {
+     return binary32::grid_candidate(s) || binary32::may_use_byte_weights(s);
+ }
+-extern "C" bool command_prepare_variant(nir_shader *s,unsigned limit,bool use_variant) {
++extern "C" bool command_valid_divisor(const void *data,unsigned bytes,unsigned slot) {
++    return stable_ratio::allowed(data,bytes,slot);
++}
++extern "C" bool command_prepare_variant(nir_shader *s,unsigned limit,bool use_variant,unsigned *slot) {
+     lower_graphics_votes(s);
+     if (!vertex64::split(s)) return false;
+-    binary32::lower(s,use_variant);
++    binary32::lower(s,use_variant,slot);
+     shader5::lower_fma(s);
+     if (!mesh::indexed::lower(s,limit)) return false;
+     // Front-end division must survive through the arithmetic pass.
+@@ -81,7 +84,7 @@
+ }
+ 
+ extern "C" bool v3d_prepare_shader5(nir_shader *s,unsigned limit) {
+-    return command_prepare_variant(s,limit,false);
++    return command_prepare_variant(s,limit,false,nullptr);
+ }
+ extern "C" unsigned v3d_capture_cursor(unsigned cursor,unsigned rows,unsigned instances,
+                                        unsigned words,unsigned bytes,enum mesa_prim mode){
+--- a/src/gallium/drivers/v3d/v3d_context.h
++++ b/src/gallium/drivers/v3d/v3d_context.h
+@@ -253,6 +253,7 @@
+ 
+         uint64_t command_image_mask;
+         uint32_t command_geometry_stride;
++        unsigned divisor_slot;
+         struct nir_shader *bounded_nir;
+         unsigned char bounded_digest[BLAKE3_KEY_LEN];
+         struct nir_shader *patch_gs;
+@@ -620,6 +621,7 @@
+         const struct v3d_clear_region *clear_region;
+         bool clear_region_drawn;
+         bool small_vertex_ids;
++        bool bounded_divisor;
+         /* Distinguish a submitted piece from a recorded one even if the
+          * job was retired inside draw_vbo. Context-local, never reset. */
+         uint64_t cl_failures;
+--- a/src/gallium/drivers/v3d/v3d_program.c
++++ b/src/gallium/drivers/v3d/v3d_program.c
+@@ -332,7 +332,8 @@
+ }
+ 
+ extern bool command_variant_candidate(nir_shader *);
+-extern bool command_prepare_variant(nir_shader *, unsigned, bool);
++extern bool command_prepare_variant(nir_shader *, unsigned, bool, unsigned *);
++extern bool command_valid_divisor(const void *, unsigned, unsigned);
+ 
+ static struct v3d_uncompiled_shader *
+ command_uncompiled(struct pipe_context *pctx,
+@@ -384,7 +385,8 @@
+         }
+ 
+         /* Lower FMA and resolve sampler arrays before specialization and hashing. */
+-        if (!command_prepare_variant(s, V3D_MAX_TEXTURE_SAMPLERS, use_variant)) {
++        if (!command_prepare_variant(s, V3D_MAX_TEXTURE_SAMPLERS, use_variant,
++                                     v3d->screen->devinfo.ver == 71 ? &so->divisor_slot : NULL)) {
+                 ralloc_free(s);
+                 free(so);
+                 return NULL;
+@@ -483,6 +485,7 @@
+                 _mesa_blake3_compute(pair, sizeof(pair), so->bounded_digest);
+                 ralloc_steal(so->base.ir.nir, alt->base.ir.nir);
+                 so->bounded_nir = alt->base.ir.nir;
++                so->divisor_slot = alt->divisor_slot;
+                 free(alt);
+         }
+         return so;
+@@ -604,6 +607,8 @@
+                 if (p) {
+                         unsigned mode = v3d_sampler_view(p)->point_mode;
+                         if (uncompiled->bounded_nir && mode == POINT_NORMAL &&
++                            (!uncompiled->divisor_slot || (v3d->bounded_divisor &&
++                             uncompiled == v3d->prog.bind_fs)) &&
+                             p->target == PIPE_TEXTURE_2D &&
+                             p->format == PIPE_FORMAT_R8G8B8A8_UINT) {
+                                 s = uncompiled->bounded_nir;
+@@ -845,6 +850,21 @@
+         struct v3d_fs_key local_key;
+         struct v3d_fs_key *key = &local_key;
+         nir_shader *s = v3d->prog.bind_fs->base.ir.nir;
++
++        /* Value changes can cross the arithmetic guard without a sampler
++         * or shader rebind. Never map a resource to decide eligibility. */
++        unsigned slot = v3d->prog.bind_fs->divisor_slot;
++        if (slot || v3d->bounded_divisor) {
++                struct v3d_constbuf_stateobj *state = &v3d->constbuf[MESA_SHADER_FRAGMENT];
++                const struct pipe_constant_buffer *cb = &state->cb[0];
++                bool use = slot && BITSET_TEST(state->enabled_mask, 0) &&
++                           !cb->buffer && !cb->buffer_offset &&
++                           command_valid_divisor(cb->user_buffer, cb->buffer_size, slot);
++                if (use != v3d->bounded_divisor) {
++                        v3d->bounded_divisor = use;
++                        v3d->dirty |= V3D_DIRTY_UNCOMPILED_FS;
++                }
++        }
+ 
+         if (!(v3d->dirty & (V3D_DIRTY_PRIM_MODE |
+                             V3D_DIRTY_BLEND |

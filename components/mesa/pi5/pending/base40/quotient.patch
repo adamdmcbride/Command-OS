@@ -1,0 +1,33 @@
+--- a/src/gallium/drivers/v3d/patches/binary32.hpp
++++ b/src/gallium/drivers/v3d/patches/binary32.hpp
+@@ -39,15 +39,13 @@
+         W q=signed_step(initial<<c(9),err,refine);
+         const W residual=(n<<c(23))-q*b;
+         const W twice=magnitude(residual)<<one;
+-        // Correct the last bit using the exact remainder. Normal inputs
+-        // cannot have an exact halfway quotient, retain ties-to-even.
+-        const W step=choose(b<twice,one,choose(twice==b,q&one,zero));
++        // A halfway quotient requires (2*q +/- 1)*b divisible by
++        // 2^24, impossible for 0 < b < 2^24.
++        const W step=choose(b<twice,one,zero);
+         q=signed_step(q,residual,step);
+-        // At exponent zero the normal boundary falls exactly at 0xffffff
+-        // in this scale. Compare against it before rounding to subnormal.
+-        const W gap=(n<<c(23))-c(0xffffff)*b;
+-        const W rounds_to_normal=choose(q<c(0xffffff),zero,
+-                                  choose(q==c(0xffffff),choose(gap<c(0x80000000),one,zero),one));
++        // n*2^23/b reaches 2^24-1 only at the extreme a,b below.
++        // For a < b it is at most 2^24 - 2^24/b, strictly smaller.
++        const W rounds_to_normal=((a^c(0xffffff)) | (b^c(0x800000)))==zero;
+         // q includes the leading one and any rounding carry. Compare
+         // exponents before packing so signed underflow cannot wrap to Inf.
+         const W biased=ex+c(127)-less;
+@@ -55,7 +53,7 @@
+         W result=((e-one)<<c(23))+q;
+         result=choose(e<c(255), result, inf);
+         result=choose(biased<ey, zero, result);
+-        result=choose(e==zero, choose(rounds_to_normal==one, c(0x800000), zero), result);
++        result=choose(e==zero, choose(rounds_to_normal, c(0x800000), zero), result);
+         // Flush denormal inputs and outputs to zero. Signed zero division
+         // produces signed infinity. Invalid operands produce a quiet NaN.
+         result=choose(ey==c(255), zero, result);

@@ -1,0 +1,486 @@
+--- /dev/null
++++ b/src/gallium/drivers/crocus/crocus_ms.cpp
+@@ -0,0 +1,86 @@
++/* SPDX-License-Identifier: MIT
++ * Haswell stores uncompressed color samples as adjacent physical layers.
++ * Only the dataport binding sees this alternate view. The sampler and
++ * render target continue to use the original multisampled layout.
++ */
++#include "crocus_ms.h"
++#include "compiler/nir/nir_builder.h"
++#include "isl/isl.h"
++#include "util/u_debug.h"
++
++extern "C" bool crocus_ms_enabled() {
++   static const bool enabled = debug_get_bool_option("CROCUS_HSW_MS_IMAGES", false);
++   return enabled;
++}
++
++extern "C" bool crocus_ms_view(isl_surf *surf, isl_view *view) {
++   if (surf->samples <= 1)
++      return true;
++   const unsigned n = surf->samples;
++   if (surf->msaa_layout != ISL_MSAA_LAYOUT_ARRAY || surf->levels != 1 ||
++       surf->array_pitch_span != ISL_ARRAY_PITCH_SPAN_COMPACT ||
++       surf->logical_level0_px.array_len > 2048 / n ||
++       view->base_array_layer >= surf->logical_level0_px.array_len ||
++       view->array_len > surf->logical_level0_px.array_len - view->base_array_layer)
++      return false;
++   surf->logical_level0_px.array_len *= n;
++   surf->samples = 1;
++   surf->msaa_layout = ISL_MSAA_LAYOUT_NONE;
++   view->base_array_layer *= n;
++   view->array_len *= n;
++   return true;
++}
++
++static bool lower(nir_builder *b, nir_intrinsic_instr *in, void *) {
++   switch (in->intrinsic) {
++   case nir_intrinsic_image_deref_load:
++   case nir_intrinsic_image_deref_store:
++   case nir_intrinsic_image_deref_atomic:
++   case nir_intrinsic_image_deref_atomic_swap:
++   case nir_intrinsic_image_deref_samples:
++   case nir_intrinsic_image_deref_size:
++      break;
++   default:
++      return false;
++   }
++   if (nir_intrinsic_image_dim(in) != GLSL_SAMPLER_DIM_MS)
++      return false;
++
++   b->cursor = nir_before_instr(&in->instr);
++   nir_def *img = in->src[0].ssa;
++   // For 2D images the X slice stride is unused. It carries sample count.
++   nir_def *strides = nir_image_deref_load_param_intel(b, 4, 32, img,
++                                      .base = ISL_IMAGE_PARAM_STRIDE_OFFSET / 4);
++   nir_def *n = nir_channel(b, strides, 2);
++   if (in->intrinsic == nir_intrinsic_image_deref_samples) {
++      nir_def_replace(&in->def, n);
++      return true;
++   }
++   nir_def *size = nir_image_deref_load_param_intel(b, 3, 32, img,
++                                     .base = ISL_IMAGE_PARAM_SIZE_OFFSET / 4);
++   // Each legal sample count is a power of two. A null view has size zero.
++   nir_def *shift = nir_find_lsb(b, nir_umax(b, n, nir_imm_int(b, 1)));
++   nir_def *layers = nir_ushr(b, nir_channel(b, size, 2), shift);
++   if (in->intrinsic == nir_intrinsic_image_deref_size) {
++      nir_def *v = nir_vec3(b, nir_channel(b, size, 0), nir_channel(b, size, 1), layers);
++      nir_def_replace(&in->def, nir_trim_vector(b, v, in->def.num_components));
++      return true;
++   }
++   nir_def *pos = in->src[1].ssa;
++   nir_def *sample = in->src[2].ssa;
++   nir_def *layer = nir_intrinsic_image_array(in) ? nir_channel(b, pos, 2) : nir_imm_int(b, 0);
++   nir_def *ok = nir_iand(b, nir_ult(b, sample, n), nir_ult(b, layer, layers));
++   nir_def *slice = nir_iadd(b, nir_ishl(b, layer, shift), sample);
++   // Force an invalid index beyond the X bound rather than into a neighbour.
++   nir_def *x = nir_bcsel(b, ok, nir_channel(b, pos, 0), nir_channel(b, size, 0));
++   nir_def *coords = nir_vec4(b, x, nir_channel(b, pos, 1), slice, nir_imm_int(b, 0));
++   nir_src_rewrite(&in->src[1], coords);
++   nir_src_rewrite(&in->src[2], nir_imm_int(b, 0));
++   nir_intrinsic_set_image_dim(in, GLSL_SAMPLER_DIM_2D);
++   nir_intrinsic_set_image_array(in, true);
++   return true;
++}
++
++extern "C" bool crocus_ms_lower(nir_shader *nir) {
++   return nir_shader_intrinsics_pass(nir, lower, nir_metadata_control_flow, nullptr);
++}
+--- /dev/null
++++ b/src/gallium/drivers/crocus/crocus_ms.h
+@@ -0,0 +1,15 @@
++/* SPDX-License-Identifier: MIT */
++#pragma once
++#include <stdbool.h>
++#ifdef __cplusplus
++extern "C" {
++#endif
++struct nir_shader;
++struct isl_surf;
++struct isl_view;
++bool crocus_ms_enabled(void);
++bool crocus_ms_lower(struct nir_shader *);
++bool crocus_ms_view(struct isl_surf *, struct isl_view *);
++#ifdef __cplusplus
++}
++#endif
+--- a/src/gallium/drivers/crocus/meson.build
++++ b/src/gallium/drivers/crocus/meson.build
+@@ -14,6 +14,7 @@
+   'crocus_clear.c',
+   'crocus_cl.cpp',
+   'crocus_nir_atomics.cpp',
++  'crocus_ms.cpp',
+   'crocus_cl.h',
+   'crocus_context.c',
+   'crocus_context.h',
+--- a/src/gallium/drivers/crocus/crocus_resource.c
++++ b/src/gallium/drivers/crocus/crocus_resource.c
+@@ -28,6 +28,7 @@
+  * XXX: explain resources
+  */
+ 
++#include "crocus_ms.h"
+ #include <stdio.h>
+ #include <errno.h>
+ #include "pipe/p_defines.h"
+@@ -434,6 +435,7 @@
+           !isl_drm_modifier_has_aux(res->mod_info->modifier));
+ 
+    const bool has_mcs = devinfo->ver >= 7 && !res->mod_info &&
++      !(devinfo->verx10 == 75 && res->surf.samples == 4 && crocus_ms_enabled()) &&
+       isl_surf_get_mcs_surf(&screen->isl_dev, &res->surf, &res->aux.surf);
+ 
+    const bool has_hiz = devinfo->ver >= 6 && !res->mod_info &&
+--- a/src/gallium/drivers/crocus/crocus_formats.c
++++ b/src/gallium/drivers/crocus/crocus_formats.c
+@@ -27,6 +27,7 @@
+  * Provides information about which formats support what features.
+  */
+ 
++#include "crocus_ms.h"
+ #include "util/bitscan.h"
+ #include "util/macros.h"
+ #include "util/format/u_format.h"
+@@ -517,7 +518,9 @@
+       /* Dataport doesn't support compression, and we can't resolve an MCS
+        * compressed surface.  (Buffer images may have sample count of 0.)
+        */
+-      supported &= sample_count == 0;
++      supported &= sample_count == 0 || (devinfo->verx10 == 75 && crocus_ms_enabled() &&
++                    (sample_count == 1 || sample_count == 4) &&
++                    (target == PIPE_TEXTURE_2D || target == PIPE_TEXTURE_2D_ARRAY));
+ 
+       supported &= isl_format_supports_typed_writes(devinfo, format);
+       /* Formats with no typed-read equivalent (128 bpb on Haswell) are still
+--- a/src/gallium/drivers/crocus/crocus_state.c
++++ b/src/gallium/drivers/crocus/crocus_state.c
+@@ -70,6 +70,7 @@
+  * the context state and emit the commands into the actual batch.
+  */
+ 
++#include "crocus_ms.h"
+ #include <errno.h>
+ #include <stdio.h>
+ 
+@@ -3122,9 +3123,17 @@
+ 
+             iv->view = view;
+ 
+-            isl_surf_fill_image_param(&screen->isl_dev,
+-                                      &image_params[start_slot + i],
+-                                      &res->surf, &view);
++            struct isl_surf surf = res->surf;
++            struct isl_image_param *param = &image_params[start_slot + i];
++            const bool use_ms = devinfo->verx10 == 75 && crocus_ms_enabled() && surf.samples > 1;
++            if (use_ms && (res->aux.usage != ISL_AUX_USAGE_NONE || !crocus_ms_view(&surf, &view))) {
++               memset(param, 0, sizeof(*param));
++               fprintf(stderr, "Crocus rejected incompatible multisample view\n");
++               continue;
++            }
++            isl_surf_fill_image_param(&screen->isl_dev, param, &surf, &view);
++            if (devinfo->verx10 == 75 && crocus_ms_enabled() && surf.dim == ISL_SURF_DIM_2D)
++               param->stride[2] = res->surf.samples;
+          } else {
+             struct isl_view view = {
+                .format = fmt.fmt,
+@@ -5398,6 +5407,13 @@
+                                        isl_dev->ss.align, &offset);
+    bool write = iv->base.shader_access & PIPE_IMAGE_ACCESS_WRITE;
+    uint32_t reloc = RELOC_32BIT | (write ? RELOC_WRITE : 0);
++   struct isl_surf image_surf = res->surf;
++   struct isl_view image_view = iv->view;
++   if (isl_dev->info->verx10 == 75 && crocus_ms_enabled() && image_surf.samples > 1 &&
++       (res->aux.usage != ISL_AUX_USAGE_NONE || !crocus_ms_view(&image_surf, &image_view))) {
++      emit_null_surface(batch, &offset);
++      return offset;
++   }
+    if (res->base.b.target == PIPE_BUFFER) {
+       const struct isl_format_layout *fmtl = isl_format_get_layout(iv->view.format);
+       const unsigned cpp = iv->view.format == ISL_FORMAT_RAW ? 1 : fmtl->bpb / 8;
+@@ -5430,7 +5446,7 @@
+ 
+       } else {
+          emit_surface_state(batch, res,
+-                            &res->surf, false, &iv->view,
++                            &image_surf, false, &image_view,
+                             write, 0, false,
+                             0, surf_state, offset);
+       }
+--- a/src/gallium/drivers/crocus/crocus_program.c
++++ b/src/gallium/drivers/crocus/crocus_program.c
+@@ -29,6 +29,7 @@
+  * compiled shaders are stored.
+  */
+ 
++#include "crocus_ms.h"
+ #include <stdio.h>
+ #include <errno.h>
+ #include "pipe/p_defines.h"
+@@ -2740,6 +2741,9 @@
+    struct elk_nir_compiler_opts opts = {};
+    elk_preprocess_nir(screen->compiler, nir, &opts);
+ 
++   if (devinfo->verx10 == 75 && crocus_ms_enabled())
++      NIR_PASS(_, nir, crocus_ms_lower);
++
+    NIR_PASS(_, nir, elk_nir_lower_storage_image,
+               &(struct elk_nir_lower_storage_image_opts) {
+                  .devinfo = devinfo,
+--- a/src/intel/compiler/elk/elk_nir_lower_storage_image.c
++++ b/src/intel/compiler/elk/elk_nir_lower_storage_image.c
+@@ -81,6 +81,8 @@
+                           nir_channel(b, coord, 1));
+    } else {
+       unsigned dims = glsl_get_sampler_coordinate_components(deref->type);
++      if (devinfo->verx10 == 75 && glsl_get_sampler_dim(deref->type) == GLSL_SAMPLER_DIM_MS)
++         dims = 3;
+       coord = nir_trim_vector(b, coord, dims);
+    }
+ 
+--- a/src/intel/vulkan_hasvk/meson.build
++++ b/src/intel/vulkan_hasvk/meson.build
+@@ -149,6 +149,7 @@
+   'anv_command_border.cpp',
+   'anv_command_pipeline_binary.cpp',
+   'anv_command_host_copy.cpp',
++  'anv_hsw_blocks.cpp',
+   'anv_command_fsr.cpp',
+   'anv_command_copy_indirect.cpp',
+   'anv_command_check.cpp',
+--- a/src/intel/vulkan_hasvk/anv_formats.c
++++ b/src/intel/vulkan_hasvk/anv_formats.c
+@@ -30,6 +30,7 @@
+ #include "vk_enum_defines.h"
+ #include "vk_enum_to_str.h"
+ #include "vk_format.h"
++#include "anv_hsw_blocks.h"
+ #include "vk_util.h"
+ 
+ /*
+@@ -589,6 +590,11 @@
+       anv_get_image_format_features2_base(devinfo, vk_format, anv_format,
+                                           vk_tiling, isl_mod_info);
+ 
++   if (!flags && devinfo->platform == INTEL_PLATFORM_HSW && !isl_mod_info &&
++       anv_format && anv_format->n_planes == 1 && anv_hsw_copy_blocks(vk_format, vk_tiling))
++      return VK_FORMAT_FEATURE_2_TRANSFER_SRC_BIT | VK_FORMAT_FEATURE_2_TRANSFER_DST_BIT |
++             VK_FORMAT_FEATURE_2_COPY_IMAGE_INDIRECT_DST_BIT_KHR;
++
+    if (hsw_alpha_bits(devinfo, vk_format, vk_tiling))
+       return flags; /* Host copies need the same packing conversion. */
+ 
+@@ -1189,6 +1195,13 @@
+     * There is one exception to this below for storage.
+     */
+    const VkImageUsageFlags image_usage = info->usage;
++   const bool raw_copy = devinfo->platform == INTEL_PLATFORM_HSW &&
++      anv_hsw_copy_blocks(info->format, info->tiling) &&
++      format_feature_flags == (VK_FORMAT_FEATURE_2_TRANSFER_SRC_BIT | VK_FORMAT_FEATURE_2_TRANSFER_DST_BIT |
++                               VK_FORMAT_FEATURE_2_COPY_IMAGE_INDIRECT_DST_BIT_KHR);
++   if (raw_copy && (!anv_hsw_copy_only(image_usage) ||
++       (info->flags & (VK_IMAGE_CREATE_EXTENDED_USAGE_BIT | VK_IMAGE_CREATE_SPARSE_BINDING_BIT))))
++      goto unsupported;
+    VkImageUsageFlags view_usage = image_usage;
+    if (info->flags & VK_IMAGE_CREATE_EXTENDED_USAGE_BIT)
+       view_usage = 0;
+@@ -1223,7 +1236,7 @@
+     *       if the Surface Type is SURFTYPE_1D.
+     *    * This field cannot be ASTC format if the Surface Type is SURFTYPE_1D.
+     */
+-   if (info->type == VK_IMAGE_TYPE_1D &&
++   if (!raw_copy && info->type == VK_IMAGE_TYPE_1D &&
+        isl_format_is_compressed(format->planes[0].isl_format)) {
+        goto unsupported;
+    }
+--- a/src/intel/vulkan_hasvk/anv_image.c
++++ b/src/intel/vulkan_hasvk/anv_image.c
+@@ -38,6 +38,7 @@
+ #include "util/u_math.h"
+ 
+ #include "vk_format.h"
++#include "anv_hsw_blocks.h"
+ 
+ #define ANV_OFFSET_IMPLICIT UINT64_MAX
+ 
+@@ -721,8 +722,15 @@
+       plane_format.isl_format = anv_msaa_layout_format(
+          device->info, plane_format.isl_format, image->vk.usage);
+ 
+-   ok = isl_surf_init(&device->isl_dev, &anv_surf->isl,
+-      .dim = vk_to_isl_surf_dim[image->vk.image_type],
++   /* A 1D compressed texture is illegal in SURFACE_STATE. Layout transfer-only
++    * resources as single-row 2D arrays for the integer copy engine. */
++   const bool row_copy = device->info->platform == INTEL_PLATFORM_HSW &&
++      image->vk.image_type == VK_IMAGE_TYPE_1D &&
++      isl_format_is_compressed(plane_format.isl_format) &&
++      anv_hsw_copy_blocks(image->vk.format, image->vk.tiling) &&
++      anv_hsw_copy_only(image->vk.usage);
++   struct isl_surf_init_info primary = {
++      .dim = row_copy ? ISL_SURF_DIM_2D : vk_to_isl_surf_dim[image->vk.image_type],
+       .format = plane_format.isl_format,
+       .width = image->vk.extent.width / plane_format.denominator_scales[0],
+       .height = image->vk.extent.height / plane_format.denominator_scales[1],
+@@ -733,7 +741,21 @@
+       .min_alignment_B = 0,
+       .row_pitch_B = stride,
+       .usage = isl_usage,
+-      .tiling_flags = isl_tiling_flags);
++      .tiling_flags = isl_tiling_flags };
++   ok = isl_surf_init_s(&device->isl_dev, &anv_surf->isl, &primary);
++
++   /* With an exact 64 KiB linear pitch, Haswell returned incorrect 1D
++    * sampler results on nonzero mips or layers. Pad internal layouts only.
++    * Recompute all size and layer offsets through ISL before allocation. */
++   if (ok && device->info->platform == INTEL_PLATFORM_HSW &&
++       primary.dim == ISL_SURF_DIM_1D && image->vk.tiling == VK_IMAGE_TILING_OPTIMAL &&
++       stride == 0 && anv_surf->isl.tiling == ISL_TILING_LINEAR &&
++       anv_surf->isl.row_pitch_B == 65536 &&
++       (primary.levels > 1 || primary.array_len > 1)) {
++      primary.tiling_flags = ISL_TILING_LINEAR_BIT;
++      primary.row_pitch_B = 65536 + 128;
++      ok = isl_surf_init_s(&device->isl_dev, &anv_surf->isl, &primary);
++   }
+ 
+    if (!ok) {
+       /* TODO: Should return
+--- a/src/intel/vulkan_hasvk/anv_device.c
++++ b/src/intel/vulkan_hasvk/anv_device.c
+@@ -237,6 +237,8 @@
+       /* Compute copies through 64-bit addresses (anv_command_copy_indirect.cpp). */
+       .KHR_copy_memory_indirect              = device->info.platform == INTEL_PLATFORM_HSW,
+       .KHR_maintenance9                      = device->info.platform == INTEL_PLATFORM_HSW,
++      .KHR_maintenance11 = device->info.platform == INTEL_PLATFORM_HSW &&
++                           debug_get_bool_option("HASVK_HSW_M11", false),
+       .KHR_shader_maximal_reconvergence      = device->info.platform == INTEL_PLATFORM_HSW,
+       .KHR_shader_quad_control               = device->info.platform == INTEL_PLATFORM_HSW,
+       .KHR_ray_query                         = device->info.platform == INTEL_PLATFORM_HSW,
+@@ -870,6 +872,8 @@
+       .indirectMemoryCopy = pdevice->info.platform == INTEL_PLATFORM_HSW,
+       .indirectMemoryToImageCopy = pdevice->info.platform == INTEL_PLATFORM_HSW,
+       .maintenance9 = pdevice->info.platform == INTEL_PLATFORM_HSW,
++      .maintenance11 = pdevice->info.platform == INTEL_PLATFORM_HSW &&
++                       debug_get_bool_option("HASVK_HSW_M11", false),
+ 
+       /* VK_KHR_shader_maximal_reconvergence, VK_KHR_shader_quad_control */
+       .shaderMaximalReconvergence = pdevice->info.platform == INTEL_PLATFORM_HSW,
+@@ -2641,6 +2645,13 @@
+ 
+          vk_foreach_struct(sType, ext, p->pNext) {
+             switch (sType) {
++            case VK_STRUCTURE_TYPE_QUEUE_FAMILY_OPTIMAL_IMAGE_TRANSFER_GRANULARITY_PROPERTIES_KHR: {
++               VkQueueFamilyOptimalImageTransferGranularityPropertiesKHR *optimal =
++                  (VkQueueFamilyOptimalImageTransferGranularityPropertiesKHR *)ext;
++               optimal->optimalImageTransferGranularity = p->queueFamilyProperties.minImageTransferGranularity;
++               break;
++            }
++
+             case VK_STRUCTURE_TYPE_QUEUE_FAMILY_GLOBAL_PRIORITY_PROPERTIES_KHR: {
+                VkQueueFamilyGlobalPriorityPropertiesKHR *properties =
+                   (VkQueueFamilyGlobalPriorityPropertiesKHR *)ext;
+--- a/src/intel/vulkan_hasvk/anv_hsw_shader.cpp
++++ b/src/intel/vulkan_hasvk/anv_hsw_shader.cpp
+@@ -28,6 +28,9 @@
+    VkSpecializationInfo spec;
+    VkPipelineShaderStageRequiredSubgroupSizeCreateInfo subgroup;
+    VkPipelineLayout layout;
++   VkDescriptorSetLayout sets[32];
++   uint32_t set_count;
++   VkShaderCreateFlagsEXT create_flags;
+    VkPipeline compute;
+    Binary binary;
+    const void *code;
+@@ -71,6 +74,7 @@
+       return VK_ERROR_OUT_OF_HOST_MEMORY;
+    const char *name=ci.pName ? ci.pName : "main";
+    const size_t len=strlen(name)+1;
++   if (ci.setLayoutCount > 32) return VK_ERROR_INITIALIZATION_FAILED;
+    size_t bytes=sizeof(Object);
+    if (__builtin_add_overflow(bytes,entries,&bytes) ||
+        __builtin_add_overflow(bytes,size,&bytes) ||
+@@ -117,6 +121,11 @@
+    VkResult r=vk_common_CreateShaderModule(dev,&module,alloc,&s->info.module);
+    VkPipelineLayoutCreateInfo layout{};
+    layout.sType=VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
++   s->create_flags=ci.flags;
++   s->set_count=ci.setLayoutCount;
++   for (uint32_t i=0;i<s->set_count;++i) s->sets[i]=ci.pSetLayouts[i];
++   if (ci.flags & VK_SHADER_CREATE_INDEPENDENT_SETS_BIT_KHR)
++      layout.flags|=VK_PIPELINE_LAYOUT_CREATE_INDEPENDENT_SETS_BIT_EXT;
+    layout.setLayoutCount=ci.setLayoutCount;
+    layout.pSetLayouts=ci.pSetLayouts;
+    layout.pushConstantRangeCount=ci.pushConstantRangeCount;
+@@ -312,7 +321,32 @@
+    g.pDynamicState=&dyn;
+    void *mem=vk_alloc(hsw_allocator(dev),sizeof(hsw_variants),alignof(hsw_variants),VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
+    if (!mem) return VK_ERROR_OUT_OF_HOST_MEMORY;
++   // Each object retains its own pipeline layout, which retains its set
++   // layouts. Preserve holes and original set numbers through compilation.
++   VkPipelineLayout joined = VK_NULL_HANDLE;
++   VkDescriptorSetLayout sets[32]{};
++   uint32_t count = 0;
++   bool independent = false;
++   for (auto h : k.stages) {
++      if (!h) continue;
++      const Object *s = get(h);
++      independent |= (s->create_flags & VK_SHADER_CREATE_INDEPENDENT_SETS_BIT_KHR) != 0;
++      for (uint32_t i=0; i<s->set_count; ++i)
++         if (s->sets[i] && !sets[i]) sets[i]=s->sets[i];
++      if (count < s->set_count) count=s->set_count;
++   }
++   if (independent) {
++      VkPipelineLayoutCreateInfo layout{};
++      layout.sType=VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
++      layout.flags=VK_PIPELINE_LAYOUT_CREATE_INDEPENDENT_SETS_BIT_EXT;
++      layout.setLayoutCount=count;
++      layout.pSetLayouts=sets;
++      VkResult status=anv_CreatePipelineLayout(dev,&layout,nullptr,&joined);
++      if (status!=VK_SUCCESS) { vk_free(hsw_allocator(dev),mem); return status; }
++      g.layout=joined;
++   }
+    VkResult r=anv_CreateGraphicsPipelines(dev,VK_NULL_HANDLE,1,&g,nullptr,out);
++   if (joined) anv_DestroyPipelineLayout(dev,joined,nullptr);
+    if (r!=VK_SUCCESS) { vk_free(hsw_allocator(dev),mem); return r; }
+    auto *v=new(mem) hsw_variants{};
+    memcpy(&v->key,key,sizeof(*key));
+--- /dev/null
++++ b/src/intel/vulkan_hasvk/anv_hsw_blocks.h
+@@ -0,0 +1,12 @@
++/* SPDX-License-Identifier: MIT */
++#pragma once
++#include <vulkan/vulkan_core.h>
++#include <stdbool.h>
++#ifdef __cplusplus
++extern "C" {
++#endif
++bool anv_hsw_copy_blocks(VkFormat format, VkImageTiling tiling);
++bool anv_hsw_copy_only(VkImageUsageFlags usage);
++#ifdef __cplusplus
++}
++#endif
+--- /dev/null
++++ b/src/intel/vulkan_hasvk/anv_hsw_blocks.cpp
+@@ -0,0 +1,22 @@
++/* SPDX-License-Identifier: MIT
++ * A transfer surface carries opaque 8 or 16 byte elements. Haswell BLORP
++ * copies these through integer views, without using the texture decoder.
++ * Never derive sampler, storage, attachment or blit flags from this path.
++ */
++#include "anv_hsw_blocks.h"
++#include "util/u_debug.h"
++
++extern "C" bool anv_hsw_copy_blocks(VkFormat format, VkImageTiling tiling) {
++   static const bool enabled = debug_get_bool_option("HASVK_HSW_COPY_BLOCKS", false);
++   if (!enabled || (tiling != VK_IMAGE_TILING_OPTIMAL && tiling != VK_IMAGE_TILING_LINEAR))
++      return false;
++   return format == VK_FORMAT_R64_UINT || format == VK_FORMAT_R64_SINT ||
++          (format >= VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK &&
++           format <= VK_FORMAT_ASTC_12x12_SRGB_BLOCK);
++}
++
++extern "C" bool anv_hsw_copy_only(VkImageUsageFlags usage) {
++   constexpr VkImageUsageFlags mask = VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
++                                      VK_IMAGE_USAGE_TRANSFER_DST_BIT;
++   return usage && !(usage & ~mask);
++}

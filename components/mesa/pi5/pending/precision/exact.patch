@@ -1,0 +1,196 @@
+diff --git a/src/gallium/drivers/v3d/patches/binary32.hpp b/src/gallium/drivers/v3d/patches/binary32.hpp
+new file mode 100644
+index 0000000..71faf07
+--- /dev/null
++++ b/src/gallium/drivers/v3d/patches/binary32.hpp
+@@ -0,0 +1,76 @@
++// SPDX-License-Identifier: MIT
++#pragma once
++#include <cstdint>
++
++// Exact reference lowering. The same code emits scalar 32-bit NIR for V3D
++// and executes with unsigned integers in the standalone oracle comparison.
++namespace binary32 {
++template<class Ops> struct Normal {
++    using W = typename Ops::Word;
++    Ops op;
++    W c(uint32_t n) const { return op.constant(n); }
++    W mantissa(W x) const { return (x & c(0x7fffff)) | c(0x800000); }
++    W exponent(W x) const { return (x >> c(23)) & c(255); }
++    W choose(W t, W yes, W no) const { return op.pick(t, yes, no); }
++    W div(W x, W y) const {
++        const W zero=c(0), one=c(1), inf=c(0x7f800000), nan=c(0x7fc00000);
++        const W sign=(x^y) & c(0x80000000);
++        const W ax=x & c(0x7fffffff), ay=y & c(0x7fffffff);
++        const W ex=exponent(ax), ey=exponent(ay);
++        const W a=mantissa(ax), b=mantissa(ay);
++        const W less=choose(a<b, one, zero);
++        // Compute (a/b)*2^(23+less), one bit per exact unsigned step.
++        // At every step 0 <= r < b and 2*r is at most 25 bits.
++        W r=(a << less)-b, q=one;
++        for (int i=0; i<23; ++i) {
++            const W t=r+r;
++            q=(q+q) | choose(t<b, zero, one);
++            r=choose(t<b, t, t-b);
++        }
++        // For biased exponent zero the subnormal grid is twice as wide.
++        // The exact midpoint rounds to the even smallest normal, not zero.
++        const W rounds_to_normal=q==c(0xffffff);
++        const W twice=r+r;
++        q=q+choose(b<twice, one, choose(twice==b, q&one, zero));
++        // q includes the leading one and any rounding carry. Compare
++        // exponents before packing so signed underflow cannot wrap to Inf.
++        const W biased=ex+c(127)-less;
++        const W e=biased-ey;
++        W result=((e-one)<<c(23))+q;
++        result=choose(e<c(255), result, inf);
++        result=choose(biased<ey, zero, result);
++        result=choose(e==zero, choose(rounds_to_normal, c(0x800000), zero), result);
++        // Flush denormal inputs and outputs to zero. Signed zero division
++        // produces signed infinity. Invalid operands produce a quiet NaN.
++        result=choose(ey==c(255), zero, result);
++        result=choose(ex==c(255), inf, result);
++        result=choose(ey==zero, inf, result);
++        result=choose(ex==zero, zero, result);
++        result=choose(ex==ey, choose(ex==zero, nan, choose(ex==c(255), nan, result)), result);
++        result=choose(inf<ax, nan, choose(inf<ay, nan, result));
++        return result | sign;
++    }
++
++    W root(W x) const {
++        const W zero=c(0), one=c(1), inf=c(0x7f800000), nan=c(0x7fc00000);
++        const W e=exponent(x);
++        // Normalize to [1,4), then take the root of the 48-bit fixed-point
++        // radicand, two input bits per step. Only the next 23 nonzero bits
++        // must be kept after consuming the first pair.
++        const W a=mantissa(x) << ((e+one)&one);
++        W q=one, r=(a>>c(23))-one, lo=a<<c(9);
++        for (int i=0; i<23; ++i) {
++            const W t=(r<<c(2)) | (lo>>c(30));
++            const W trial=(q<<c(2)) | one;
++            q=(q+q) | choose(t<trial, zero, one);
++            r=choose(t<trial, t, t-trial);
++            lo=lo<<c(2);
++        }
++        // (q+1/2)^2 has a fractional part, so there is no exact tie.
++        q=q+choose(q<r, one, zero);
++        W result=((((e+c(127))>>one)-one)<<c(23))+q;
++        result=choose(x==inf, inf, choose(inf<x, nan, result));
++        return choose(e==zero, x & c(0x80000000), result);
++    }
++};
++} // namespace binary32
+diff --git a/src/gallium/drivers/v3d/patches/binary32_nir.hpp b/src/gallium/drivers/v3d/patches/binary32_nir.hpp
+new file mode 100644
+index 0000000..8aeff3e
+--- /dev/null
++++ b/src/gallium/drivers/v3d/patches/binary32_nir.hpp
+@@ -0,0 +1,52 @@
++// SPDX-License-Identifier: MIT
++#pragma once
++#include "binary32.hpp"
++#include "fused_nir.hpp"
++
++namespace binary32 {
++struct Stats {
++    unsigned div, rcp, root, rsq;
++};
++inline bool rewrite(nir_builder *b, nir_alu_instr *alu, void *data)
++{
++    if (alu->def.bit_size != 32)
++        return false;
++    auto &count = *static_cast<Stats *>(data);
++    const unsigned n = alu->def.num_components;
++    switch (alu->op) {
++    case nir_op_fdiv: count.div += n; break;
++    case nir_op_frcp: count.rcp += n; break;
++    case nir_op_fsqrt: count.root += n; break;
++    case nir_op_frsq: count.rsq += n; break;
++    default: return false;
++    }
++    b->cursor = nir_before_instr(&alu->instr);
++    const Normal<shader5::Emit> math{{b}};
++    const auto one = math.c(0x3f800000);
++    auto *src = nir_ssa_for_alu_src(b, alu, 0);
++    auto *den = alu->op == nir_op_fdiv ? nir_ssa_for_alu_src(b, alu, 1) : nullptr;
++    nir_def *out[NIR_MAX_VEC_COMPONENTS];
++    for (unsigned i=0; i<n; ++i) {
++        const shader5::WordIR x{b, nir_channel(b, src, i)};
++        switch (alu->op) {
++        case nir_op_fdiv: out[i] = math.div(x, {b, nir_channel(b, den, i)}).v; break;
++        case nir_op_frcp: out[i] = math.div(one, x).v; break;
++        case nir_op_fsqrt: out[i] = math.root(x).v; break;
++        case nir_op_frsq: out[i] = math.div(one, math.root(x)).v; break;
++        default: return false;
++        }
++    }
++    nir_def_rewrite_uses(&alu->def, nir_vec(b, out, n));
++    nir_instr_remove(&alu->instr);
++    return true;
++}
++inline void lower(nir_shader *s)
++{
++    if (s->options->lower_fdiv || s->options->lower_fsqrt ||
++        !(s->options->float_mul_add32 & nir_float_muladd_support_has_ffma))
++        return;
++    Stats stats{};
++    if (nir_shader_alu_pass(s, rewrite, nir_metadata_control_flow, &stats))
++        nir_validate_shader(s, "V3D binary32 quotient and square root");
++}
++} // namespace binary32
+diff --git a/src/gallium/drivers/v3d/patches/dispatch.cpp b/src/gallium/drivers/v3d/patches/dispatch.cpp
+index 7a2a4ed..138b68d 100644
+--- a/src/gallium/drivers/v3d/patches/dispatch.cpp
++++ b/src/gallium/drivers/v3d/patches/dispatch.cpp
+@@ -2,6 +2,7 @@
+ #include "route.hpp"
+ #include "indexed.hpp"
+ #include "fused_nir.hpp"
++#include "binary32_nir.hpp"
+ #include "vertex64.hpp"
+ #include "word_pairs.hpp"
+ #include "scatter.hpp"
+@@ -21,6 +22,7 @@
+ 
+ extern "C" bool v3d_prepare_shader5(nir_shader *s,unsigned limit) {
+     if (!vertex64::split(s)) return false;
++    binary32::lower(s);
+     shader5::lower_fma(s);
+     return mesh::indexed::lower(s,limit);
+ }
+diff --git a/src/gallium/drivers/v3d/screen_opts.c b/src/gallium/drivers/v3d/screen_opts.c
+index d432ff3..b3af657 100644
+--- a/src/gallium/drivers/v3d/screen_opts.c
++++ b/src/gallium/drivers/v3d/screen_opts.c
+@@ -3,11 +3,15 @@
+ 
+ /* Immutable variants keep different revisions independent of screen order. */
+ const nir_shader_compiler_options v3d_legacy_options = {
++    .lower_fdiv = true,
++    .lower_fsqrt = true,
+ #include "screen_opts.inc"
+     .lower_fsat = true,
+ };
+ 
+ const nir_shader_compiler_options v3d_default_options = {
++    .lower_fdiv = true,
++    .lower_fsqrt = true,
+ #include "screen_opts.inc"
+ };
+ 
+diff --git a/src/gallium/drivers/v3d/screen_opts.inc b/src/gallium/drivers/v3d/screen_opts.inc
+index 0731d4d..e0f48ae 100644
+--- a/src/gallium/drivers/v3d/screen_opts.inc
++++ b/src/gallium/drivers/v3d/screen_opts.inc
+@@ -53,11 +53,9 @@
+     .lower_pack_32_2x16 = true,
+     .lower_pack_32_2x16_split = true,
+     .lower_unpack_32_2x16_split = true,
+-    .lower_fdiv = true,
+     .lower_find_lsb = true,
+     .lower_flrp32 = true,
+     .lower_fpow = true,
+-    .lower_fsqrt = true,
+     .lower_ifind_msb = true,
+     .lower_isign = true,
+     .lower_hadd = true,

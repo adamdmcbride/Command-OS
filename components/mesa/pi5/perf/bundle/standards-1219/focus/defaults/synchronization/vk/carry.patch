@@ -1,0 +1,185 @@
+diff --git a/src/broadcom/vulkan/v3dv_device.c b/src/broadcom/vulkan/v3dv_device.c
+index 8121621..97fbb61 100644
+--- a/src/broadcom/vulkan/v3dv_device.c
++++ b/src/broadcom/vulkan/v3dv_device.c
+@@ -2547,6 +2547,9 @@ v3dv_EnumerateDeviceLayerProperties(VkPhysicalDevice physicalDevice,
+ static void
+ destroy_queue_syncs(struct v3dv_queue *queue)
+ {
++   if (queue->pending_wait)
++      drmSyncobjDestroy(queue->device->fd, queue->pending_wait);
++
+    for (int i = 0; i < V3DV_QUEUE_COUNT; i++) {
+       if (queue->last_job_syncs.syncs[i]) {
+          drmSyncobjDestroy(queue->device->fd, queue->last_job_syncs.syncs[i]);
+@@ -2575,6 +2578,8 @@ queue_init(struct v3dv_device *device, struct v3dv_queue *queue,
+ 
+    queue->device = device;
+    queue->vk.driver_submit = v3dv_queue_driver_submit;
++   queue->pending_wait = 0;
++   queue->pending_wait_queues = 0;
+ 
+    const VkDeviceQueueGlobalPriorityCreateInfo *prio_info =
+       vk_find_struct_const(create_info->pNext, DEVICE_QUEUE_GLOBAL_PRIORITY_CREATE_INFO);
+diff --git a/src/broadcom/vulkan/v3dv_device.h b/src/broadcom/vulkan/v3dv_device.h
+index 41221cb..a748838 100644
+--- a/src/broadcom/vulkan/v3dv_device.h
++++ b/src/broadcom/vulkan/v3dv_device.h
+@@ -191,6 +191,12 @@ struct v3dv_queue {
+ 
+    struct v3dv_last_job_sync last_job_syncs;
+ 
++   /* Queue-owned binary snapshot of waits from otherwise empty submits.
++    * Each kernel queue takes the dependency on its next job.
++    */
++   uint32_t pending_wait;
++   uint32_t pending_wait_queues;
++
+    /* DRM_V3D_SUBMIT_PRIORITY_* bits for every job of this queue (VK_KHR_global_priority). */
+    uint32_t submit_flags;
+ 
+diff --git a/src/broadcom/vulkan/v3dv_queue.c b/src/broadcom/vulkan/v3dv_queue.c
+index 3f10689..d5a9a05 100644
+--- a/src/broadcom/vulkan/v3dv_queue.c
++++ b/src/broadcom/vulkan/v3dv_queue.c
+@@ -115,6 +115,16 @@ gather_in_syncs(struct v3dv_queue *queue,
+    for (uint32_t i = 0; i < n_syncs; i++)
+       handles[idx++] = sync_info->wait_handles[i];
+ 
++   /* An indirect dispatch enters through CPU but retires on CSD. */
++   uint32_t queues = 1u << queue_sync;
++   if (queue_sync == V3DV_QUEUE_CPU && job->type == V3DV_JOB_TYPE_GPU_CSD)
++      queues |= 1u << V3DV_QUEUE_CSD;
++   if ((queue->pending_wait_queues & queues) &&
++       (queue->last_job_syncs.first[queue_sync] ||
++        (job->type == V3DV_JOB_TYPE_GPU_CSD &&
++         queue->last_job_syncs.first[V3DV_QUEUE_CSD])))
++      handles[idx++] = queue->pending_wait;
++
+    /* explicit call-site waits */
+    for (unsigned i = 0; i < wait_count; i++)
+       handles[idx++] = vk_sync_as_drm_syncobj(waits[i].sync)->syncobj;
+@@ -172,8 +182,10 @@ set_multisync(struct v3d_multisync *ms,
+     * - Any additional waits (i.e. pipeline barriers or dependencies between jobs)
+     * - All the last_syncs we track per queue (if we need to drain all queues for a barrier)
+     */
+-   uint32_t max_in_syncs = (sync_info ? sync_info->wait_count : 0) + wait_count +
+-                            V3DV_QUEUE_COUNT;
++   uint64_t max_in_syncs = (uint64_t)(sync_info ? sync_info->wait_count : 0) +
++                           wait_count + V3DV_QUEUE_COUNT + !!queue->pending_wait;
++   if (max_in_syncs > UINT32_MAX)
++      return false;
+ 
+    assert(ms);
+    ms->ops.zalloc = multisync_zalloc;
+@@ -212,7 +224,10 @@ cpu_wait_in_syncs(struct v3dv_queue *queue, struct v3dv_job *job,
+                   struct v3dv_submit_sync_info *sync_info, uint32_t *n_out)
+ {
+    struct v3dv_device *device = queue->device;
+-   uint32_t max_syncs = sync_info->wait_count + V3DV_QUEUE_COUNT;
++   uint64_t max_syncs = (uint64_t)sync_info->wait_count + V3DV_QUEUE_COUNT +
++                        !!queue->pending_wait;
++   if (max_syncs > UINT32_MAX)
++      return vk_error(device->instance, VK_ERROR_OUT_OF_HOST_MEMORY);
+    STACK_ARRAY(uint32_t, handles, max_syncs);
+    if (!handles)
+       return vk_error(device->instance, VK_ERROR_OUT_OF_HOST_MEMORY);
+@@ -909,6 +924,8 @@ handle_cl_job(struct v3dv_queue *queue,
+     */
+    bool needs_bcl_sync = job->needs_bcl_sync || needs_perf_sync;
+    if (queue->last_job_syncs.first[V3DV_QUEUE_CL]) {
++      /* The pending snapshot may include pre-rasterization stages. */
++      needs_bcl_sync |= (queue->pending_wait_queues & (1u << V3DV_QUEUE_CL)) != 0;
+       for (int i = 0; !needs_bcl_sync && i < sync_info->wait_count; i++) {
+          needs_bcl_sync = sync_info->waits[i].stage_mask &
+              (VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT |
+@@ -1272,7 +1289,6 @@ queue_submit_jobs(struct v3dv_queue *queue, struct vk_queue_submit *submit,
+    struct v3dv_barrier_state pending_barrier = queue->pending_barrier;
+    struct v3dv_job *first_suspend_job = NULL;
+    struct v3dv_job *current_suspend_job = NULL;
+-   bool has_jobs = false;
+    for (uint32_t i = 0; i < submit->command_buffer_count; i++) {
+       struct v3dv_cmd_buffer *cmd_buffer =
+          container_of(submit->command_buffers[i], struct v3dv_cmd_buffer, vk);
+@@ -1313,7 +1329,6 @@ queue_submit_jobs(struct v3dv_queue *queue, struct vk_queue_submit *submit,
+             if (result != VK_SUCCESS)
+                return result;
+ 
+-            has_jobs = true;
+             first_suspend_job = NULL;
+          }
+       }
+@@ -1327,6 +1342,40 @@ queue_submit_jobs(struct v3dv_queue *queue, struct vk_queue_submit *submit,
+    assert(!first_suspend_job);
+    assert(!current_suspend_job);
+ 
++   /* Even with no commands, the wait must gate later submissions. Binary
++    * inputs can be reset by the application and timeline temporaries are
++    * destroyed on return. Save the fence, not the caller's handle.
++    */
++   uint32_t unused = 0;
++   for (int i = 0; i < V3DV_QUEUE_COUNT; i++) {
++      if (queue->last_job_syncs.first[i])
++         unused |= 1u << i;
++   }
++   const uint32_t all = (1u << V3DV_QUEUE_COUNT) - 1;
++   if (submit->wait_count && unused == all) {
++      uint32_t count = submit->wait_count;
++      uint32_t snapshot = 0;
++      if (queue->pending_wait)
++         wait_handles[count++] = queue->pending_wait;
++      result = v3dv_timeline_create_temp(queue->device, &snapshot);
++      if (result != VK_SUCCESS)
++         return result;
++      result = merge_syncobjs(queue->device, wait_handles, count, snapshot);
++      if (result != VK_SUCCESS) {
++         v3dv_timeline_destroy_temp(queue->device, snapshot);
++         return result;
++      }
++      v3dv_timeline_destroy_temp(queue->device, queue->pending_wait);
++      queue->pending_wait = snapshot;
++      queue->pending_wait_queues = all;
++   } else if (queue->pending_wait) {
++      queue->pending_wait_queues &= unused;
++      if (!queue->pending_wait_queues) {
++         v3dv_timeline_destroy_temp(queue->device, queue->pending_wait);
++         queue->pending_wait = 0;
++      }
++   }
++
+    /* Handle signaling now */
+    if (submit->signal_count > 0) {
+       /* We need to signal after all work (including wait dependencies)
+@@ -1339,17 +1388,14 @@ queue_submit_jobs(struct v3dv_queue *queue, struct vk_queue_submit *submit,
+        * finish. If the command buffer didn't submit any jobs, then we
+        * also need to gate signaling on the wait dependencies.
+        */
+-      uint32_t src_syncobjs[V3DV_QUEUE_COUNT + submit->wait_count];
++      uint32_t src_syncobjs[V3DV_QUEUE_COUNT + 1];
+       uint32_t src_count = 0;
+ 
+       for (int i = 0; i < V3DV_QUEUE_COUNT; i++)
+          src_syncobjs[src_count++] = queue->last_job_syncs.syncs[i];
+ 
+-      /* If we didn't submit any jobs, we need to merge wait dependencies */
+-      if (!has_jobs && submit->wait_count > 0) {
+-         for (uint32_t i = 0; i < submit->wait_count; i++)
+-            src_syncobjs[src_count++] = wait_handles[i];
+-      }
++      if (queue->pending_wait)
++         src_syncobjs[src_count++] = queue->pending_wait;
+ 
+       /* Merge the accumulated syncobjs into each Vulkan signal semaphore.
+        * Binary semaphores take the merged fence directly; timeline points get
+@@ -1399,7 +1445,10 @@ v3dv_queue_driver_submit(struct vk_queue *vk_queue,
+       return v3dv_queue_finish_lost_submit(queue->device, submit,
+                                            VK_ERROR_DEVICE_LOST);
+ 
+-   STACK_ARRAY(uint32_t, wait_handles, submit->wait_count);
++   /* One spare entry for the previous empty submit's fence. */
++   if (submit->wait_count == UINT32_MAX)
++      return vk_error(queue->device->instance, VK_ERROR_OUT_OF_HOST_MEMORY);
++   STACK_ARRAY(uint32_t, wait_handles, (size_t)submit->wait_count + 1);
+    STACK_ARRAY(bool, wait_temp, submit->wait_count);
+    if (!wait_handles || !wait_temp) {
+       STACK_ARRAY_FINISH(wait_temp);

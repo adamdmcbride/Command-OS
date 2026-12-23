@@ -1,0 +1,30 @@
+--- a/src/gallium/drivers/v3d/v3dx_draw.c
++++ b/src/gallium/drivers/v3d/v3dx_draw.c
+@@ -1374,6 +1374,14 @@
+                                 prim.enable_primitive_restarts = info->primitive_restart;
+ 
+                                 prim.number_of_draw_indirect_indexed_records = indirect->draw_count;
++                                if (v3d->prog.bind_gs) {
++                                        fprintf(stderr, "COMBINED in=%u mode=%u out=%u calls=%u records=%u stride=%u index=%u render=%u bin=%u\n",
++                                                (unsigned)info->mode, hw_prim_type,
++                                                (unsigned)v3d->prog.gs->prog_data.gs->out_prim_type,
++                                                (unsigned)v3d->prog.bind_gs->base.ir.nir->info.gs.invocations,
++                                                indirect->draw_count, indirect->stride, info->index_size,
++                                                v3d->prog.gs->qpu_size, v3d->prog.gs_bin->qpu_size);
++                                }
+ 
+                                 prim.stride_in_multiples_of_4_bytes = indirect->stride >> 2;
+                                 prim.address = cl_address(v3d_resource(indirect->buffer)->bo,
+--- a/src/gallium/drivers/v3d/v3d_job.c
++++ b/src/gallium/drivers/v3d/v3d_job.c
+@@ -718,6 +718,10 @@
+         if (!V3D_DBG(NORAST)) {
+                 int ret;
+                 ret = v3d_ioctl(v3d->fd, DRM_IOCTL_V3D_SUBMIT_CL, &job->submit);
++                if (job->needs_primitives_generated && v3d->prog.gs)
++                        fprintf(stderr, "RETIRED rc=%d gs=1 count=%u tf=%u draws=%u\n", ret,
++                                (unsigned)v3d->n_primitives_generated_queries_in_flight,
++                                (unsigned)job->tf_enabled, job->draw_calls_queued);
+                 if (!ret && job->tf_draw_calls_queued) {
+                         const uint32_t *ids = (const uint32_t *)(uintptr_t)job->submit.bo_handles;
+                         fprintf(stderr, "XFB JOB enabled=%u draws=%u targets=%u",

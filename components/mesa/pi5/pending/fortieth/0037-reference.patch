@@ -1,0 +1,58 @@
+--- a/src/gallium/drivers/softpipe/sp_context.h
++++ b/src/gallium/drivers/softpipe/sp_context.h
+@@ -55,6 +55,7 @@
+ struct softpipe_context {
+    struct pipe_context pipe;  /**< base class */
+    struct patch_state trial;
++   uint64_t trial_capture_needed[PIPE_MAX_VERTEX_STREAMS];
+ 
+    /** Constant state objects */
+    struct pipe_blend_state *blend;
+--- a/src/gallium/drivers/softpipe/sp_prim_vbuf.c
++++ b/src/gallium/drivers/softpipe/sp_prim_vbuf.c
+@@ -602,6 +602,10 @@
+    struct softpipe_vbuf_render *cvbr = softpipe_vbuf_render(vbr);
+    struct softpipe_context *softpipe = cvbr->softpipe;
+ 
++   /* Offline control only. A paused primitive still increments the general
++    * generated count, but doesn't require stream output storage. */
++   if (softpipe->num_so_targets)
++      softpipe->trial_capture_needed[stream] += prim_generated;
+    softpipe->so_stats[stream].num_primitives_written += primitives;
+    softpipe->so_stats[stream].primitives_storage_needed += prim_generated;
+ }
+--- a/src/gallium/drivers/softpipe/sp_query.c
++++ b/src/gallium/drivers/softpipe/sp_query.c
+@@ -115,12 +115,12 @@
+       break;
+    case PIPE_QUERY_SO_OVERFLOW_PREDICATE:
+       sq->so[sq->index].num_primitives_written = softpipe->so_stats[sq->index].num_primitives_written;
+-      sq->so[sq->index].primitives_storage_needed = softpipe->so_stats[sq->index].primitives_storage_needed;
++      sq->so[sq->index].primitives_storage_needed = softpipe->trial_capture_needed[sq->index];
+       break;
+    case PIPE_QUERY_SO_OVERFLOW_ANY_PREDICATE:
+       for (unsigned i = 0; i < PIPE_MAX_VERTEX_STREAMS; i++) {
+          sq->so[i].num_primitives_written = softpipe->so_stats[i].num_primitives_written;
+-         sq->so[i].primitives_storage_needed = softpipe->so_stats[i].primitives_storage_needed;
++         sq->so[i].primitives_storage_needed = softpipe->trial_capture_needed[i];
+       }
+       break;
+    case PIPE_QUERY_PRIMITIVES_EMITTED:
+@@ -179,7 +179,7 @@
+       sq->so[sq->index].num_primitives_written =
+          softpipe->so_stats[sq->index].num_primitives_written - sq->so[sq->index].num_primitives_written;
+       sq->so[sq->index].primitives_storage_needed =
+-         softpipe->so_stats[sq->index].primitives_storage_needed - sq->so[sq->index].primitives_storage_needed;
++         softpipe->trial_capture_needed[sq->index] - sq->so[sq->index].primitives_storage_needed;
+       sq->end = sq->so[sq->index].primitives_storage_needed > sq->so[sq->index].num_primitives_written;
+       break;
+    case PIPE_QUERY_SO_OVERFLOW_ANY_PREDICATE:
+@@ -188,7 +188,7 @@
+          sq->so[i].num_primitives_written =
+             softpipe->so_stats[i].num_primitives_written - sq->so[i].num_primitives_written;
+          sq->so[i].primitives_storage_needed =
+-            softpipe->so_stats[i].primitives_storage_needed - sq->so[i].primitives_storage_needed;
++            softpipe->trial_capture_needed[i] - sq->so[i].primitives_storage_needed;
+          sq->end |= sq->so[i].primitives_storage_needed > sq->so[i].num_primitives_written;
+       }
+       break;

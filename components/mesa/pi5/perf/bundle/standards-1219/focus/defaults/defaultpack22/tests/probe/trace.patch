@@ -1,0 +1,85 @@
+diff --git a/src/broadcom/vulkan/v3dv_uniforms.c b/src/broadcom/vulkan/v3dv_uniforms.c
+index 4307c2f..2dd019c 100644
+--- a/src/broadcom/vulkan/v3dv_uniforms.c
++++ b/src/broadcom/vulkan/v3dv_uniforms.c
+@@ -702,6 +702,7 @@ v3dv_write_uniforms_wg_offsets(struct v3dv_cmd_buffer *cmd_buffer,
+             assert(tcs_variant);
+             n = tcs_variant->prog_data.tcs->vertices_out;
+          }
++         fprintf(stderr, "PATCH %s %u\n", (variant->stage == BROADCOM_SHADER_TESS_EVAL || variant->stage == BROADCOM_SHADER_TESS_EVAL_BIN) ? "out" : "in", n);
+          cl_aligned_u32(&uniforms, n);
+          break;
+       }
+diff --git a/src/broadcom/vulkan/v3dvx_cmd_buffer.c b/src/broadcom/vulkan/v3dvx_cmd_buffer.c
+index cddd840..59df902 100644
+--- a/src/broadcom/vulkan/v3dvx_cmd_buffer.c
++++ b/src/broadcom/vulkan/v3dvx_cmd_buffer.c
+@@ -1628,6 +1628,7 @@ v3dX(cmd_buffer_emit_default_point_size)(struct v3dv_cmd_buffer *cmd_buffer)
+    }
+ 
+    job->emitted_default_point_size = true;
++   fprintf(stderr, "RASTER_DEFAULT 1\n");
+ }
+ 
+ void
+@@ -2248,6 +2249,10 @@ v3dX(cmd_buffer_emit_configuration_bits)(struct v3dv_cmd_buffer *cmd_buffer)
+          config.enable_reverse_facing_primitive = !(dyn->rs.cull_mode & VK_CULL_MODE_BACK_BIT);
+          /* Seems like the hardware is backwards regarding this setting... */
+          config.clockwise_primitives = dyn->rs.front_face == VK_FRONT_FACE_COUNTER_CLOCKWISE;
++         fprintf(stderr, "RASTER_CFG cull=%u forward=%u reverse=%u\n",
++                 (unsigned)dyn->rs.cull_mode,
++                 (unsigned)config.enable_forward_facing_primitive,
++                 (unsigned)config.enable_reverse_facing_primitive);
+       }
+ 
+       /* V3D 4.2 doesn't support depth bounds testing so we don't advertise that
+@@ -2989,6 +2994,9 @@ v3dX(cmd_buffer_emit_gl_shader_state)(struct v3dv_cmd_buffer *cmd_buffer)
+       if (pipeline->has_tess) {
+          tess_type = v3d_tess_type(prog_data_tes->tess_mode);
+          tess_point_mode = prog_data_tes->tess_point_mode;
++         fprintf(stderr, "RASTER_TES point=%u line=%u\n",
++                 (unsigned)tess_point_mode,
++                 (unsigned)(tess_type == TESSELLATION_TYPE_ISOLINES));
+          tess_spacing = v3d_tess_spacing(prog_data_tes->tess_spacing);
+ 
+          tess_clockwise = !prog_data_tes->tess_ccw;
+@@ -3322,6 +3330,7 @@ v3dX(cmd_buffer_emit_draw)(struct v3dv_cmd_buffer *cmd_buffer,
+    const struct vk_dynamic_graphics_state *dyn =
+       &cmd_buffer->vk.dynamic_graphics_state;
+    uint32_t hw_prim_type = v3dv_pipeline_primitive(cmd_buffer->state.gfx.pipeline, dyn);
++   fprintf(stderr, "MODE %u\n", hw_prim_type);
+ 
+    if (info->first_instance > 0) {
+       v3dv_cl_ensure_space_with_branch(
+@@ -3429,6 +3438,7 @@ v3dX(cmd_buffer_emit_draw_indexed)(struct v3dv_cmd_buffer *cmd_buffer,
+    const struct vk_dynamic_graphics_state *dyn =
+       &cmd_buffer->vk.dynamic_graphics_state;
+    uint32_t hw_prim_type = v3dv_pipeline_primitive(cmd_buffer->state.gfx.pipeline, dyn);
++   fprintf(stderr, "MODE %u\n", hw_prim_type);
+ 
+    uint8_t index_type = ffs(cmd_buffer->state.index_buffer.index_size) - 1;
+    uint32_t index_offset = firstIndex * cmd_buffer->state.index_buffer.index_size;
+@@ -3522,6 +3532,7 @@ v3dX(cmd_buffer_emit_draw_indirect)(struct v3dv_cmd_buffer *cmd_buffer,
+    const struct vk_dynamic_graphics_state *dyn =
+       &cmd_buffer->vk.dynamic_graphics_state;
+    uint32_t hw_prim_type = v3dv_pipeline_primitive(cmd_buffer->state.gfx.pipeline, dyn);
++   fprintf(stderr, "MODE %u\n", hw_prim_type);
+ 
+    const struct v3dv_indirect_draw_split split =
+       get_indirect_draw_split(drawCount, stride,
+@@ -3556,6 +3567,7 @@ v3dX(cmd_buffer_emit_indexed_indirect)(struct v3dv_cmd_buffer *cmd_buffer,
+    const struct vk_dynamic_graphics_state *dyn =
+       &cmd_buffer->vk.dynamic_graphics_state;
+    uint32_t hw_prim_type = v3dv_pipeline_primitive(cmd_buffer->state.gfx.pipeline, dyn);
++   fprintf(stderr, "MODE %u\n", hw_prim_type);
+ 
+    uint8_t index_type = ffs(cmd_buffer->state.index_buffer.index_size) - 1;
+ 
+@@ -3826,6 +3838,7 @@ v3dX(cmd_buffer_emit_indirect_patchable)(struct v3dv_cmd_buffer *cmd_buffer,
+    const struct vk_dynamic_graphics_state *dyn =
+       &cmd_buffer->vk.dynamic_graphics_state;
+    uint32_t hw_prim_type = v3dv_pipeline_primitive(cmd_buffer->state.gfx.pipeline, dyn);
++   fprintf(stderr, "MODE %u\n", hw_prim_type);
+    STATIC_ASSERT(cl_packet_length(INDIRECT_INDEXED_INSTANCED_PRIM_LIST) ==
+                  cl_packet_length(INDIRECT_VERTEX_ARRAY_INSTANCED_PRIMS));
+ 

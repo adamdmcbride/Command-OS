@@ -1,0 +1,25 @@
+--- a/src/gallium/drivers/v3d/patches/route.hpp
++++ b/src/gallium/drivers/v3d/patches/route.hpp
+@@ -44,7 +44,22 @@
+         auto &state=*lookup(c,nullptr);
+         if (info->mode!=MESA_PRIM_PATCHES) {
+             if(!state.in_capture && state.capture && state.capture(c,nullptr)){
++                patch_bindings before{},after{};
++                auto linked=state.capture(c,&before);
+                 state.last=feedback::draw(c,state,info,id,args,range,n);
++                if(state.last!=PATCH_OK || state.in_capture ||
++                   state.capture(c,&after)!=linked ||
++                   before.target_count!=after.target_count || before.cs!=after.cs ||
++                   before.bound_gs!=after.bound_gs)abort();
++                for(unsigned k=0;k<2;++k)
++                    if(before.ssbo[k].buffer!=after.ssbo[k].buffer ||
++                       before.ssbo[k].buffer_offset!=after.ssbo[k].buffer_offset ||
++                       before.ssbo[k].buffer_size!=after.ssbo[k].buffer_size)abort();
++                for(unsigned k=0;k<before.target_count;++k)
++                    if(after.stream[k]!=before.stream[k])abort();
++                fprintf(stderr,"PACKED gs=%u slots=%u mode=%u records=%u restored=1\n",
++                        unsigned(bool(after.bound_gs)),after.target_count,unsigned(state.capture_mode),
++                        *after.targets[0].recorded);
+                 return;
+             }
+             state.forward(c,info,id,args,range,n);

@@ -1,0 +1,105 @@
+diff --git a/src/gallium/auxiliary/util/u_vbuf.c b/src/gallium/auxiliary/util/u_vbuf.c
+index 774d6a0..5d7ba3d 100644
+--- a/src/gallium/auxiliary/util/u_vbuf.c
++++ b/src/gallium/auxiliary/util/u_vbuf.c
+@@ -1446,6 +1446,8 @@ void u_vbuf_draw_vbo(struct pipe_context *pipe, const struct pipe_draw_info *inf
+    const uint32_t used_vb_mask = mgr->ve->used_vb_mask;
+    uint32_t user_vb_mask = mgr->user_vb_mask & used_vb_mask;
+    unsigned fixed_restart_index = info->index_size ? util_prim_restart_index_from_size(info->index_size) : 0;
++   const bool rewrite_marker = mgr->caps.rewrite_restart_index &&
++      !(info->mode == MESA_PRIM_PATCHES && pipe->screen->caps.patch_restart_on_gpu);
+    struct pipe_resource *releasebuf = NULL;
+    struct pipe_resource *releasebufs[PIPE_MAX_ATTRIBS];
+    unsigned release_count = 0;
+@@ -1466,7 +1468,7 @@ void u_vbuf_draw_vbo(struct pipe_context *pipe, const struct pipe_draw_info *inf
+        (info->index_size != 1 || !mgr->caps.rewrite_ubyte_ibs) &&
+        (!info->primitive_restart ||
+         info->restart_index == fixed_restart_index ||
+-        !mgr->caps.rewrite_restart_index) &&
++        !rewrite_marker) &&
+        (!info->primitive_restart || mgr->caps.supported_restart_modes & BITFIELD_BIT(info->mode)) &&
+        mgr->caps.supported_prim_modes & BITFIELD_BIT(info->mode)) {
+ 
+@@ -1757,7 +1759,7 @@ void u_vbuf_draw_vbo(struct pipe_context *pipe, const struct pipe_draw_info *inf
+ 
+       if ((new_info.index_size == 1 && mgr->caps.rewrite_ubyte_ibs) ||
+           (new_info.primitive_restart &&
+-           ((new_info.restart_index != fixed_restart_index && mgr->caps.rewrite_restart_index) ||
++           ((new_info.restart_index != fixed_restart_index && rewrite_marker) ||
+            !(mgr->caps.supported_restart_modes & BITFIELD_BIT(new_info.mode)))) ||
+           !(mgr->caps.supported_prim_modes & BITFIELD_BIT(new_info.mode))) {
+          util_primconvert_save_flatshade_first(mgr->pc, mgr->flatshade_first);
+diff --git a/src/gallium/include/pipe/p_defines.h b/src/gallium/include/pipe/p_defines.h
+index 5aa30ef..2e5f149 100644
+--- a/src/gallium/include/pipe/p_defines.h
++++ b/src/gallium/include/pipe/p_defines.h
+@@ -1074,6 +1074,8 @@ struct pipe_caps {
+    bool sampler_reduction_minmax_arb;
+    bool allow_dynamic_vao_fastpath;
+    bool emulate_nonfixed_primitive_restart;
++   /* PATCHES accepts raw restart tokens, including nonfixed ones. */
++   bool patch_restart_on_gpu;
+    bool prefer_back_buffer_reuse;
+    bool draw_vertex_state;
+    bool prefer_pot_aligned_varyings;
+diff --git a/src/mesa/main/draw.c b/src/mesa/main/draw.c
+index 30df0c1..8e4486e 100644
+--- a/src/mesa/main/draw.c
++++ b/src/mesa/main/draw.c
+@@ -1541,6 +1541,13 @@ dump_element_buffer(struct gl_context *ctx, GLenum type)
+    ctx->Driver.UnmapBuffer(ctx, ctx->Array.VAO->IndexBufferObj, MAP_INTERNAL);
+ }
+ #endif
++static inline bool
++draw_restart_enabled(const struct gl_context *ctx, GLenum mode, unsigned shift)
++{
++   return ctx->Array._PrimitiveRestart[shift] &&
++          (mode != GL_PATCHES || ctx->Const.PrimitiveRestartForPatches);
++}
++
+ 
+ /**
+  * Inner support for both _mesa_DrawElements and _mesa_DrawRangeElements.
+@@ -1614,13 +1621,13 @@ _mesa_validated_drawrangeelements(struct gl_context *ctx,
+ 
+       if (st->cso_context->draw_vbo == tc_draw_vbo &&
+           cso_draw_mode_supported(st->cso_context, mode, 1 << index_size_shift,
+-                                  ctx->Array._PrimitiveRestart[index_size_shift],
++                                  draw_restart_enabled(ctx, mode, index_size_shift),
+                                   ctx->Array._RestartIndex[index_size_shift])) {
+          assert(!st->draw_needs_minmax_index);
+          struct pipe_resource *index_buffer = index_bo->buffer;
+          struct tc_draw_single *draw =
+             tc_add_draw_single_call(st->pipe, index_buffer);
+-         bool primitive_restart = ctx->Array._PrimitiveRestart[index_size_shift];
++         bool primitive_restart = draw_restart_enabled(ctx, mode, index_size_shift);
+ 
+          /* This must be set exactly like u_threaded_context sets it, not like
+           * it would be set for draw_vbo.
+@@ -1658,7 +1665,7 @@ _mesa_validated_drawrangeelements(struct gl_context *ctx,
+    info.mode = mode;
+    info.index_size = 1 << index_size_shift;
+    /* Packed section begin. */
+-   info.primitive_restart = ctx->Array._PrimitiveRestart[index_size_shift];
++   info.primitive_restart = draw_restart_enabled(ctx, mode, index_size_shift);
+    info.has_user_indices = index_bo == NULL;
+    info.index_bounds_valid = index_bounds_valid;
+    info.increment_draw_id = false;
+@@ -2039,7 +2046,7 @@ _mesa_validated_multidrawelements(struct gl_context *ctx,
+    info.mode = mode;
+    info.index_size = 1 << index_size_shift;
+    /* Packed section begin. */
+-   info.primitive_restart = ctx->Array._PrimitiveRestart[index_size_shift];
++   info.primitive_restart = draw_restart_enabled(ctx, mode, index_size_shift);
+    info.has_user_indices = index_bo == NULL;
+    info.index_bounds_valid = false;
+    info.increment_draw_id = primcount > 1;
+@@ -2501,7 +2508,7 @@ _mesa_MultiDrawElementsIndirect(GLenum mode, GLenum type,
+       info.mode = mode;
+       info.index_size = 1 << index_size_shift;
+       /* Packed section begin. */
+-      info.primitive_restart = ctx->Array._PrimitiveRestart[index_size_shift];
++      info.primitive_restart = draw_restart_enabled(ctx, mode, index_size_shift);
+       info.has_user_indices = false;
+       info.index_bounds_valid = false;
+       info.increment_draw_id = primcount > 1;

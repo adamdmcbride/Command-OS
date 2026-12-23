@@ -1,0 +1,53 @@
+--- a/watch.cpp
++++ b/watch.cpp
+@@ -53,10 +53,17 @@
+     return 0;
+   }
+-  // Short smoke tests only. Leave full fractions to the campaign controller.
++  // One large paged compute case. The short monitor stays unchanged.
+   if (argc < 4 || getuid() == 0)
+     return 2;
+   char *end{};
+   long limit = strtol(argv[1], &end, 10);
+-  if (*end || limit < 1 || limit > 210)
++  // Allow extra time only for one isolated paged job with bounded backing.
++  const char *volume = getenv("IRIS83_VOLUME");
++  const char *arena = getenv("HASVK_HSW_ARENA_MIB");
++  const char *cancel = getenv("IRIS83_CANCEL");
++  std::error_code volume_error;
++  if (*end || limit < 1 || limit > 600 ||
++      (limit > 210 && (!volume || !arena || std::string_view(arena) != "1024" ||
++                       fs::file_size(fs::path(volume) / "0", volume_error) != (32ull << 30))))
+     return 2;
+   const auto path = core_package();
+@@ -113,4 +120,5 @@
+   }
+   auto start = steady_clock::now();
++  auto next_report = seconds(20);
+   bool match = false, software = false, gl = false, stopped = false, killed = false;
+   int status = 0;
+@@ -138,4 +146,9 @@
+     const auto r = sample();
+     max_temp = std::max(max_temp, r.temp);
++    if (elapsed >= next_report) {
++      std::fprintf(stderr, "watch elapsed_s=%ld temp_mC=%d max_mC=%d active_samples=%u\n",
++                   long(duration_cast<seconds>(elapsed).count()), r.temp, max_temp, active_samples);
++      next_report += seconds(20);
++    }
+     if (samples >= 9) {
+       clocks << duration_cast<milliseconds>(elapsed).count() << '\t' << r.temp << '\t'
+@@ -153,5 +166,5 @@
+       std::error_code ec;
+       // A short run writes a small log and one QPA. Cap both and retain 3 GiB.
+-      for (const char *file : {"run.log", "results.qpa", "clocks.tsv"}) {
++      for (const char *file : {"run.log", "results.qpa", "clocks.tsv", "volume.log"}) {
+         if (fs::exists(file, ec) && fs::file_size(file, ec) > (64ull << 20))
+           reserve = true;
+@@ -160,5 +173,6 @@
+       }
+       auto free = fs::space(".", ec).available;
+-      if (ec || free < (3ull << 30) || fs::exists("../cancel-current")) {
++      if (ec || free < (3ull << 30) || fs::exists("../cancel-current") ||
++          (cancel && fs::exists(cancel))) {
+         std::fprintf(stderr, "Stop for disk reserve or cancel request\n");
+         reserve = true;

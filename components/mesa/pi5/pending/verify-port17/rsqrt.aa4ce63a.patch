@@ -1,0 +1,152 @@
+--- a/src/mesa/state_tracker/quotient_nir.hpp
++++ b/src/mesa/state_tracker/quotient_nir.hpp
+@@ -1,4 +1,28 @@
+ // SPDX-License-Identifier: MIT
++/*
++ * Copyright © 2015 Intel Corporation
++ *
++ * Permission is hereby granted, free of charge, to any person obtaining a
++ * copy of this software and associated documentation files (the "Software"),
++ * to deal in the Software without restriction, including without limitation
++ * the rights to use, copy, modify, merge, publish, distribute, sublicense,
++ * and/or sell copies of the Software, and to permit persons to whom the
++ * Software is furnished to do so, subject to the following conditions:
++ *
++ * The above copyright notice and this permission notice (including the next
++ * paragraph) shall be included in all copies or substantial portions of the
++ * Software.
++ *
++ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL
++ * THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
++ * FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
++ * IN THE SOFTWARE.
++ *
++ */
++#include <cmath>
+ #pragma once
+ #include "quotient.hpp"
+ #include "compiler/nir/nir_builder.h"
+@@ -58,6 +82,105 @@
+     nir_instr_remove(&alu->instr);
+     return true;
+ }
++inline nir_def *seed_rsqrt(nir_builder *b, nir_def *x) {
++    auto *hi = nir_unpack_64_2x32_split_y(b, x);
++    auto *lo = nir_unpack_64_2x32_split_x(b, x);
++    auto *mag = nir_iand_imm(b, hi, 0x7fffffff);
++    auto *tiny = nir_iand(b, nir_ult_imm(b, mag, 0x100000),
++                          nir_ine_imm(b, nir_ior(b, mag, lo), 0));
++    if (nir_is_denorm_flush_to_zero(b->shader->info.float_controls_execution_mode, 64)) {
++        auto *zero = (b->fp_math_ctrl & nir_fp_preserve_signed_zero)
++            ? nir_pack_64_2x32_split(b, nir_imm_int(b, 0),
++                                      nir_iand_imm(b, hi, 0x80000000u))
++            : nir_imm_double(b, 0.0);
++        return nir_frsq(b, nir_bcsel(b, tiny, zero, x));
++    }
++
++    auto *adjust = nir_iand(b, tiny, nir_ieq(b, mag, hi));
++    auto *low = nir_ieq_imm(b, hi, 0);
++    auto *word = nir_bcsel(b, low, lo, hi);
++    auto *target = nir_bcsel(b, low, nir_imm_int(b, 52), nir_imm_int(b, 20));
++    auto *shift = nir_isub(b, target, nir_ufind_msb(b, word));
++    // Both branches execute. Mask every variable shift and exclude the
++    // spurious carry at 32, including when the result will be discarded.
++    auto *n = nir_iand_imm(b, shift, 31);
++    auto *rev = nir_iand_imm(b, nir_ineg(b, n), 31);
++    auto *z = nir_imm_int(b, 0);
++    auto *cross = nir_bcsel(b, nir_ieq_imm(b, n, 0), z, nir_ushr(b, lo, rev));
++    auto *part = nir_ult_imm(b, shift, 32);
++    auto *bottom = nir_ishl(b, lo, n);
++    auto *top = nir_bcsel(b, part, nir_ior(b, nir_ishl(b, hi, n), cross), bottom);
++    // Only the initial estimate needs the explicit leading bit. Keep
++    // the exponent signed until it has been halved, even for 2^-1074.
++    auto *fraction_hi = nir_bcsel(b, adjust, nir_iand_imm(b, top, 0xfffff),
++                                  nir_iand_imm(b, hi, 0x800fffffu));
++    auto *fraction_lo = nir_bcsel(b, adjust, nir_bcsel(b, part, bottom, z), lo);
++    auto *biased = nir_bcsel(b, adjust, nir_isub_imm(b, 1, shift),
++                             nir_ushr_imm(b, mag, 20));
++    auto *e = nir_iadd_imm(b, biased, -1023);
++    auto *unit = nir_iadd_imm(b, nir_iand_imm(b, e, 1), 1023);
++    auto *a = nir_pack_64_2x32_split(b, fraction_lo,
++        nir_ior(b, fraction_hi, nir_ishl_imm(b, unit, 20)));
++    auto *seed = nir_f2f64(b, nir_frsq(b, nir_f2f32(b, a)));
++    auto *seed_hi = nir_unpack_64_2x32_split_y(b, seed);
++    auto *power = nir_isub(b, nir_iand_imm(b, nir_ushr_imm(b, seed_hi, 20), 2047),
++                           nir_ishr_imm(b, e, 1));
++    auto *y = nir_pack_64_2x32_split(b, nir_unpack_64_2x32_split_x(b, seed),
++        nir_bitfield_insert(b, seed_hi, power, nir_imm_int(b, 20), nir_imm_int(b, 11)));
++
++    // Retain the fusion policy and ordering from Mesa's lower_sqrt_rsq.
++    auto mad = [b](nir_def *u, nir_def *v, nir_def *w) {
++        if (nir_prefers_fmad(b->shader, 64))
++            return nir_fadd(b, nir_fmul(b, u, v), w);
++        return nir_ffma(b, u, v, w);
++    };
++    auto *half = nir_imm_double(b, 0.5);
++    auto *h0 = nir_fmul(b, half, y);
++    auto *r0 = mad(nir_fneg(b, h0), nir_fmul(b, x, y), half);
++    auto *h1 = mad(h0, r0, h0);
++    auto *y1 = nir_fmul_imm(b, h1, 2.0);
++    auto *r1 = mad(nir_fneg(b, y1), nir_fmul(b, h1, x), half);
++    auto *r = mad(y1, r1, y1);
++
++    auto *zero = nir_imm_double(b, 0.0);
++    if (b->fp_math_ctrl & nir_fp_preserve_signed_zero)
++        zero = nir_pack_64_2x32_split(b, z, nir_iand_imm(b, hi, 0x80000000u));
++    auto *force_zero = nir_ior(b, nir_ile_imm(b, power, 0),
++                                nir_feq_imm(b, nir_fabs(b, x), INFINITY));
++    r = nir_bcsel(b, force_zero, zero, r);
++    if (b->fp_math_ctrl & nir_fp_preserve_nan)
++        r = nir_bcsel(b, nir_fneu(b, x, x), x, r);
++    auto *inf = nir_pack_64_2x32_split(b, z, nir_ior_imm(b, hi, 0x7ff00000));
++    r = nir_bcsel(b, nir_fneu_imm(b, x, 0.0), r, inf);
++    if (b->fp_math_ctrl & nir_fp_preserve_nan)
++        r = nir_bcsel(b, nir_feq_imm(b, x, -INFINITY), nir_imm_double(b, NAN), r);
++    return r;
++}
++inline bool prepare_rsqrt(nir_builder *b, nir_alu_instr *alu, void *) {
++    if (alu->def.bit_size != 64 || alu->op != nir_op_frsq) return false;
++    b->cursor = nir_before_instr(&alu->instr);
++    const auto saved = b->fp_math_ctrl;
++    b->fp_math_ctrl = alu->fp_math_ctrl;
++    auto *src = nir_ssa_for_alu_src(b, alu, 0);
++    nir_def *values[NIR_MAX_VEC_COMPONENTS];
++    const unsigned count = alu->def.num_components;
++    for (unsigned i = 0; i < count; ++i)
++        values[i] = seed_rsqrt(b, nir_channel(b, src, i));
++    b->fp_math_ctrl = saved;
++    nir_def_rewrite_uses(&alu->def, count == 1 ? values[0] : nir_vec(b, values, count));
++    nir_instr_remove(&alu->instr);
++    return true;
++}
++
++// Invoke once directly before generic double lowering. The frsq that
++// this pass emits must be consumed before another walk.
++inline bool prepare_rsqrt_seeds(nir_shader *s) {
++    const auto mask = s->options->lower_doubles_options;
++    if (!(mask & nir_lower_fp64_full_software) || !(mask & nir_lower_drsq))
++        return false;
++    return nir_shader_alu_pass(s, prepare_rsqrt, nir_metadata_control_flow, nullptr);
++}
++
+ inline bool lower(nir_shader *s){
+     if(!(s->options->lower_doubles_options & nir_lower_fp64_full_software) ||
+        !(s->options->lower_doubles_options & (nir_lower_ddiv | nir_lower_drcp)))return false;
+--- a/src/mesa/state_tracker/st_glsl_to_nir.cpp
++++ b/src/mesa/state_tracker/st_glsl_to_nir.cpp
+@@ -333,9 +333,11 @@
+ 
+          /* The private V3D screen supplies the FP64 library. Handle real
+           * division before generic lowering creates a reciprocal. */
+-         if (screen->load_fp64_library && st->ctx->SoftFP64)
++         if (screen->load_fp64_library && st->ctx->SoftFP64) {
+             NIR_PASS(lowered_64bit_ops, nir, binary64::lower);
++            NIR_PASS(lowered_64bit_ops, nir, binary64::prepare_rsqrt_seeds);
++         }
+ 
+          NIR_PASS(lowered_64bit_ops, nir, nir_lower_doubles,
+                   st->ctx->SoftFP64, nir->options->lower_doubles_options);
+       }

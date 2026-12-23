@@ -1,0 +1,203 @@
+--- a/src/gallium/drivers/crocus/crocus_context.h
++++ b/src/gallium/drivers/crocus/crocus_context.h
+@@ -593,6 +593,7 @@
+       struct pipe_stencil_ref stencil_ref;
+       PIPE_FB_SURFACES; //STOP USING THIS
+       struct pipe_framebuffer_state framebuffer;
++      uint8_t hsw_view;
+       struct pipe_clip_state clip_planes;
+ 
+       float default_outer_level[4];
+--- a/src/gallium/drivers/crocus/crocus_draw.c
++++ b/src/gallium/drivers/crocus/crocus_draw.c
+@@ -40,6 +40,7 @@
+ #include "intel/compiler/elk/elk_eu_defines.h"
+ #include "compiler/shader_info.h"
+ #include "crocus_context.h"
++#include "crocus_ms.h"
+ #include "crocus_defines.h"
+ #include "util/u_prim_restart.h"
+ #include "util/u_prim.h"
+@@ -347,6 +348,17 @@
+    draw.start = 0;
+    draw.count = val;
+    ctx->draw_vbo(ctx, &info, drawid_offset, NULL, &draw, 1);
++}
++
++void
++crocus_ms_select_view(struct pipe_context *ctx, unsigned view)
++{
++   struct crocus_context *ice = (struct crocus_context *)ctx;
++   if (ice->state.hsw_view != view) {
++      ice->state.hsw_view = view;
++      ice->state.stage_dirty |= CROCUS_STAGE_DIRTY_UNCOMPILED_VS |
++                                CROCUS_STAGE_DIRTY_UNCOMPILED_FS;
++   }
+ }
+ 
+ /**
+@@ -360,6 +372,12 @@
+                 const struct pipe_draw_start_count_bias *draws,
+                 unsigned num_draws)
+ {
++   struct crocus_context *mv = (struct crocus_context *)ctx;
++   if (mv->state.framebuffer.viewmask && ctx->screen->caps.multiview) {
++      crocus_ms_draw_views(ctx, &mv->state.framebuffer, info, drawid_offset,
++                           indirect, draws, num_draws);
++      return;
++   }
+    if (num_draws > 1) {
+       util_draw_multi(ctx, info, drawid_offset, indirect, draws, num_draws);
+       return;
+--- a/src/gallium/drivers/crocus/crocus_ms.cpp
++++ b/src/gallium/drivers/crocus/crocus_ms.cpp
+@@ -312,4 +312,70 @@
+ 
+ extern "C" bool crocus_ms_lower(nir_shader *nir) {
+    return nir_shader_intrinsics_pass(nir, lower, nir_metadata_none, nullptr);
++}
++
++#include "pipe/p_context.h"
++#include "util/u_framebuffer.h"
++
++static bool
++replace_view(nir_builder *b, nir_intrinsic_instr *in, void *data)
++{
++   if (in->intrinsic != nir_intrinsic_load_view_index)
++      return false;
++   b->cursor = nir_before_instr(&in->instr);
++   nir_def_replace(&in->def, nir_imm_int(b, *static_cast<unsigned *>(data)));
++   return true;
++}
++
++extern "C" void
++crocus_ms_lower_view(nir_shader *nir, unsigned view)
++{
++   if (!BITSET_TEST(nir->info.system_values_read, SYSTEM_VALUE_VIEW_INDEX))
++      return;
++   nir_shader_intrinsics_pass(nir, replace_view, nir_metadata_control_flow, &view);
++   BITSET_CLEAR(nir->info.system_values_read, SYSTEM_VALUE_VIEW_INDEX);
++}
++
++// OVR numbers views relative to the attachment's base, including when
++// color and depth start on different slices. Pin the original references
++// until all subdraws have finished and restore the layered state for clears.
++extern "C" void
++crocus_ms_draw_views(pipe_context *ctx, const pipe_framebuffer_state *fb,
++                     const pipe_draw_info *info, unsigned drawid,
++                     const pipe_draw_indirect_info *indirect,
++                     const pipe_draw_start_count_bias *draws, unsigned count)
++{
++   const unsigned mask = fb->viewmask;
++   auto valid = [mask](const pipe_surface &s) {
++      return !s.texture || (s.first_layer + util_last_bit(mask) <= s.last_layer + 1u &&
++                            s.last_layer < s.texture->array_size);
++   };
++   if (!mask || fb->resolve || !valid(fb->zsbuf))
++      return;
++   for (unsigned i = 0; i < fb->nr_cbufs; ++i)
++      if (!valid(fb->cbufs[i]))
++         return;
++   pipe_framebuffer_state saved{};
++   util_copy_framebuffer_state(&saved, fb);
++   for (unsigned remaining = mask; remaining; remaining &= remaining - 1) {
++      const unsigned index = __builtin_ctz(remaining);
++      auto select = [index](pipe_surface &s) {
++         if (s.texture) {
++            s.first_layer += index;
++            s.last_layer = s.first_layer;
++         }
++      };
++      auto single = saved;
++      single.viewmask = 0;
++      single.layers = 1;
++      select(single.zsbuf);
++      for (unsigned i = 0; i < single.nr_cbufs; ++i)
++         select(single.cbufs[i]);
++      ctx->set_framebuffer_state(ctx, &single);
++      crocus_ms_select_view(ctx, index);
++      ctx->draw_vbo(ctx, info, drawid, indirect, draws, count);
++   }
++   ctx->set_framebuffer_state(ctx, &saved);
++   crocus_ms_select_view(ctx, 0);
++   util_unreference_framebuffer_state(&saved);
+ }
+--- a/src/gallium/drivers/crocus/crocus_ms.h
++++ b/src/gallium/drivers/crocus/crocus_ms.h
+@@ -11,6 +11,17 @@
+ struct nir_def *crocus_ms_index(struct nir_builder *, struct nir_deref_instr *);
+ bool crocus_ms_pair(struct isl_surf *, struct isl_view *, enum pipe_format);
+ struct nir_shader;
++struct pipe_context;
++struct pipe_framebuffer_state;
++struct pipe_draw_info;
++struct pipe_draw_indirect_info;
++struct pipe_draw_start_count_bias;
++void crocus_ms_select_view(struct pipe_context *, unsigned);
++void crocus_ms_lower_view(struct nir_shader *, unsigned);
++void crocus_ms_draw_views(struct pipe_context *, const struct pipe_framebuffer_state *,
++                          const struct pipe_draw_info *, unsigned,
++                          const struct pipe_draw_indirect_info *,
++                          const struct pipe_draw_start_count_bias *, unsigned);
+ struct isl_surf;
+ struct isl_view;
+ unsigned crocus_ms_narrow(const struct intel_device_info *, enum pipe_format, unsigned);
+--- a/src/gallium/drivers/crocus/crocus_program.c
++++ b/src/gallium/drivers/crocus/crocus_program.c
+@@ -1202,6 +1202,7 @@
+    unsigned num_cbufs;
+ 
+    nir_shader *nir = nir_shader_clone(mem_ctx, ish->nir);
++   crocus_ms_lower_view(nir, key->base.hsw_view_index);
+ 
+    if (key->nr_userclip_plane_consts) {
+       nir_function_impl *impl = nir_shader_get_entrypoint(nir);
+@@ -1315,6 +1316,8 @@
+       crocus_populate_sampler_prog_key_data(ice, devinfo, MESA_SHADER_VERTEX, ish,
+                                             ish->nir->info.uses_texture_gather, &key.base.tex);
+    screen->vtbl.populate_vs_key(ice, &ish->nir->info, last_vue_stage(ice), &key);
++   if (BITSET_TEST(ish->nir->info.system_values_read, SYSTEM_VALUE_VIEW_INDEX))
++      key.base.hsw_view_index = ice->state.hsw_view;
+ 
+    struct crocus_compiled_shader *old = ice->shaders.prog[CROCUS_CACHE_VS];
+    struct crocus_compiled_shader *shader =
+@@ -1848,6 +1851,7 @@
+    unsigned num_cbufs;
+ 
+    nir_shader *nir = nir_shader_clone(mem_ctx, ish->nir);
++   crocus_ms_lower_view(nir, key->base.hsw_view_index);
+ 
+    prog_data->use_alt_mode = nir->info.use_legacy_math_rules;
+ 
+@@ -1940,6 +1944,8 @@
+       crocus_populate_sampler_prog_key_data(ice, devinfo, MESA_SHADER_FRAGMENT, ish,
+                                             ish->nir->info.uses_texture_gather, &key.base.tex);
+    screen->vtbl.populate_fs_key(ice, &ish->nir->info, &key);
++   if (BITSET_TEST(ish->nir->info.system_values_read, SYSTEM_VALUE_VIEW_INDEX))
++      key.base.hsw_view_index = ice->state.hsw_view;
+ 
+    if (ish->nos & (1ull << CROCUS_NOS_LAST_VUE_MAP))
+       key.input_slots_valid = ice->shaders.last_vue_map->slots_valid;
+--- a/src/gallium/drivers/crocus/crocus_screen.c
++++ b/src/gallium/drivers/crocus/crocus_screen.c
+@@ -295,6 +295,8 @@
+    caps->vertex_color_unclamped = true;
+    caps->start_instance = true;
+    caps->force_persample_interp = true;
++   if (devinfo->verx10 == 75 && debug_get_bool_option("CROCUS_HSW_MULTIVIEW", false))
++      caps->multiview = 2;
+    caps->mixed_framebuffer_sizes = true;
+    caps->vs_layer_viewport = true;
+    caps->tes_layer_viewport = true;
+--- a/src/intel/compiler/elk/elk_compiler.h
++++ b/src/intel/compiler/elk/elk_compiler.h
+@@ -201,7 +201,8 @@
+ 
+    enum elk_robustness_flags robust_flags:2;
+ 
+-   unsigned padding:30;
++   unsigned hsw_view_index:3;
++   unsigned padding:27;
+ 
+    struct elk_sampler_prog_key_data tex;
+ };

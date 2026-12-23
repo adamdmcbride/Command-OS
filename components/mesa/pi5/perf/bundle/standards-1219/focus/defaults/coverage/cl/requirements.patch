@@ -1,0 +1,414 @@
+--- a/src/gallium/frontends/rusticl/api/memory.rs
++++ b/src/gallium/frontends/rusticl/api/memory.rs
+@@ -607,8 +607,282 @@
+     }
+ 
+     Ok((format, pixel_size))
++}
++
++// cl_ext_image_requirements_info 0.5.0. The bundled headers predate this extension.
++enum ImageRequirement {
++    Bytes(usize),
++    Limit(cl_uint),
++}
++
++// SAFETY: Both scalar types use CLInfoValue's checked copy.
++unsafe impl CLInfo<()> for ImageRequirement {
++    fn query(&self, _: (), v: CLInfoValue) -> CLResult<CLInfoRes> {
++        match self {
++            Self::Bytes(n) => v.write::<usize>(*n),
++            Self::Limit(n) => v.write::<cl_uint>(*n),
++        }
++    }
+ }
+ 
++#[cl_entrypoint(clGetImageRequirementsInfoEXT)]
++fn get_image_requirements_info_ext(
++    context: cl_context,
++    properties: *const cl_mem_properties,
++    flags: cl_mem_flags,
++    image_format: *const cl_image_format,
++    image_desc: *const cl_image_desc,
++    param_name: cl_uint,
++    param_value_size: usize,
++    param_value: *mut c_void,
++    param_value_size_ret: *mut usize,
++) -> CLResult<()> {
++    const ROW: cl_uint = 0x1290;
++    const BASE: cl_uint = 0x1292;
++    const SIZE: cl_uint = 0x12b2;
++    const WIDTH: cl_uint = 0x12b3;
++    const HEIGHT: cl_uint = 0x12b4;
++    const DEPTH: cl_uint = 0x12b5;
++    const ARRAY: cl_uint = 0x12b6;
++    let c = Context::ref_from_raw(context)?;
++    if !properties.is_null() && unsafe { *properties } != 0 {
++        return Err(CL_INVALID_PROPERTY);
++    }
++    if ![
++        0,
++        CL_MEM_READ_WRITE as cl_mem_flags,
++        CL_MEM_READ_ONLY as cl_mem_flags,
++        CL_MEM_WRITE_ONLY as cl_mem_flags,
++        CL_MEM_KERNEL_READ_AND_WRITE as cl_mem_flags,
++    ]
++    .contains(&flags)
++        || !matches!(
++            param_name,
++            ROW | BASE | SIZE | WIDTH | HEIGHT | DEPTH | ARRAY
++        )
++        || (param_name == SIZE && (image_format.is_null() || image_desc.is_null()))
++    {
++        return Err(CL_INVALID_VALUE);
++    }
++    let devices = || c.devs.iter().copied().filter(|d| d.caps.has_images);
++    let min_limit =
++        |limit: fn(&Device) -> usize| devices().map(limit).min().ok_or(CL_INVALID_OPERATION);
++    let d2 = min_limit(|d| d.caps.image_2d_size as usize)?;
++    let d3 = min_limit(|d| d.image_3d_size())?;
++    let buffer = min_limit(|d| d.image_buffer_max_size_pixels())?;
++    let layers = min_limit(|d| d.image_array_size())?;
++    let pixel = if image_format.is_null() {
++        16usize // RGBA32 covers every supported element width.
++    } else {
++        usize::from(validate_image_format(image_format)?.1)
++    };
++    let desc = unsafe { image_desc.as_ref() };
++    let ty = desc.map_or(0, |d| d.image_type);
++    let err = CL_INVALID_IMAGE_DESCRIPTOR;
++    let limit = matches!(param_name, WIDTH | HEIGHT | DEPTH | ARRAY);
++    if desc.is_some() && !(limit && ty == 0) && !CL_IMAGE_TYPES.contains(&ty) {
++        return Err(err);
++    }
++    let max = match ty {
++        CL_MEM_OBJECT_IMAGE3D => d3,
++        CL_MEM_OBJECT_IMAGE1D_BUFFER => buffer,
++        0 => d2.min(d3).min(buffer),
++        _ => d2,
++    };
++    let mut width = max;
++    let mut height_max = max;
++    let mut size = 0;
++    if let Some(d) = desc {
++        if d.num_samples != 0 {
++            return Err(err);
++        }
++        let backing = unsafe { d.anon_1.mem_object };
++        let mut capacity = usize::MAX;
++        if !backing.is_null() {
++            let mem = MemBase::ref_from_raw(backing).map_err(|_| err)?;
++            if !std::ptr::eq(c, mem.context.as_ref()) {
++                return Err(err);
++            }
++            match (ty, mem.mem_type) {
++                (CL_MEM_OBJECT_IMAGE1D_BUFFER, CL_MEM_OBJECT_BUFFER) => capacity = mem.size,
++                (CL_MEM_OBJECT_IMAGE2D, CL_MEM_OBJECT_BUFFER)
++                    if devices().any(|dev| dev.image2d_from_buffer_supported()) =>
++                {
++                    capacity = mem.size
++                }
++                (CL_MEM_OBJECT_IMAGE2D, CL_MEM_OBJECT_IMAGE2D) => {
++                    let src = &Image::ref_from_raw(backing).map_err(|_| err)?.image_desc;
++                    width = src.image_width;
++                    height_max = src.image_height;
++                    if (param_name != WIDTH && d.image_width != width)
++                        || (param_name != HEIGHT && d.image_height != height_max)
++                    {
++                        return Err(err);
++                    }
++                }
++                _ => return Err(err),
++            }
++        }
++        if ty != 0 {
++            let (dims, array) = d.type_info();
++            let valid = |field, value, bound| {
++                param_name == field || ((limit || value > 0) && value <= bound)
++            };
++            if !valid(WIDTH, d.image_width, max)
++                || (dims >= 2 && !valid(HEIGHT, d.image_height, max))
++                || (dims == 3 && !valid(DEPTH, d.image_depth, max))
++                || (array && !valid(ARRAY, d.image_array_size, layers))
++            {
++                return Err(err);
++            }
++            let levels = d.num_mip_levels.max(1);
++            if levels > 1 {
++                let extent = |axis, value| {
++                    if param_name == axis || (limit && value == 0) {
++                        max
++                    } else {
++                        value
++                    }
++                };
++                let mut largest = extent(WIDTH, d.image_width);
++                if dims >= 2 {
++                    largest = largest.max(extent(HEIGHT, d.image_height));
++                }
++                if dims >= 3 {
++                    largest = largest.max(extent(DEPTH, d.image_depth));
++                }
++                if !backing.is_null()
++                    || ty == CL_MEM_OBJECT_IMAGE1D_BUFFER
++                    || levels > usize::BITS - largest.leading_zeros()
++                    || d.image_row_pitch != 0
++                    || d.image_slice_pitch != 0
++                {
++                    return Err(err);
++                }
++            }
++            if limit {
++                let row = d.image_row_pitch;
++                if row != 0 {
++                    width = width.min(row / pixel);
++                    height_max = height_max.min(capacity / row);
++                    if row % pixel != 0 && !image_format.is_null() {
++                        return Err(err);
++                    }
++                }
++                if capacity != usize::MAX {
++                    let rows = if dims >= 2 { d.image_height.max(1) } else { 1 };
++                    width = width.min(capacity / rows / pixel);
++                    if row == 0 {
++                        height_max = height_max.min(capacity / pixel / d.image_width.max(1));
++                    }
++                }
++            } else {
++                // A missing format must allow any legal pitch for some format.
++                let unit = if image_format.is_null() { 1 } else { pixel };
++                let row = d.image_width.checked_mul(unit).ok_or(err)?;
++                let pitch = if d.image_row_pitch == 0 {
++                    row
++                } else {
++                    d.image_row_pitch
++                };
++                if pitch < row || pitch % unit != 0 {
++                    return Err(err);
++                }
++                let height = if dims >= 2 { d.image_height } else { 1 };
++                let plane = pitch.checked_mul(height).ok_or(err)?;
++                let slice = if d.image_slice_pitch == 0 {
++                    plane
++                } else {
++                    d.image_slice_pitch
++                };
++                if slice < plane
++                    || slice % pitch != 0
++                    || (d.image_slice_pitch != 0 && !array && dims != 3)
++                {
++                    return Err(err);
++                }
++                let count = if array {
++                    d.image_array_size
++                } else if dims == 3 {
++                    d.image_depth
++                } else {
++                    1
++                };
++                size = slice.checked_mul(count).ok_or(err)?;
++                if size > capacity {
++                    return Err(err);
++                }
++                // Standalone mip levels shrink each spatial axis but never the layer count.
++                for level in 1..levels {
++                    let pixels = (d.image_width >> level)
++                        .max(1)
++                        .checked_mul((height >> level).max(1))
++                        .and_then(|n| {
++                            n.checked_mul(if array {
++                                count
++                            } else {
++                                (count >> level).max(1)
++                            })
++                        })
++                        .ok_or(err)?;
++                    size = size
++                        .checked_add(pixels.checked_mul(unit).ok_or(err)?)
++                        .ok_or(err)?;
++                }
++            }
++        }
++    }
++    let result = match param_name {
++        ROW | BASE => {
++            let alignment = devices()
++                .map(|d| {
++                    if param_name == ROW {
++                        d.image_pitch_alignment()
++                    } else {
++                        d.image_base_address_alignment()
++                    }
++                })
++                .max()
++                .unwrap_or(1)
++                .max(1) as usize;
++            ImageRequirement::Bytes(
++                alignment
++                    .checked_mul(pixel)
++                    .and_then(usize::checked_next_power_of_two)
++                    .ok_or(err)?,
++            )
++        }
++        SIZE => ImageRequirement::Bytes(size),
++        _ => {
++            let n = match param_name {
++                WIDTH => width,
++                HEIGHT if ty == 0 => d2.min(d3),
++                HEIGHT
++                    if matches!(
++                        ty,
++                        CL_MEM_OBJECT_IMAGE2D | CL_MEM_OBJECT_IMAGE2D_ARRAY | CL_MEM_OBJECT_IMAGE3D
++                    ) =>
++                {
++                    height_max
++                }
++                DEPTH if ty == 0 || ty == CL_MEM_OBJECT_IMAGE3D => d3,
++                ARRAY
++                    if matches!(
++                        ty,
++                        0 | CL_MEM_OBJECT_IMAGE1D_ARRAY | CL_MEM_OBJECT_IMAGE2D_ARRAY
++                    ) =>
++                {
++                    layers
++                }
++                _ => return Err(err),
++            };
++            ImageRequirement::Limit(n.min(cl_uint::MAX as usize) as cl_uint)
++        }
++    };
++    // SAFETY: The entrypoint requires valid output storage or null pointers.
++    unsafe { result.get_info((), param_value_size, param_value, param_value_size_ret) }
++}
++
+ fn validate_image_desc(
+     image_desc: *const cl_image_desc,
+     host_ptr: *mut ::std::os::raw::c_void,
+@@ -763,6 +1037,10 @@
+     // For an image created from a buffer, the image slice pitch must be a multiple of the
+     // CL_IMAGE_REQUIREMENTS_SLICE_PITCH_ALIGNMENT_EXT value for the image_format, image_type and
+     // flags used to create the image, if the cl_ext_image_from_buffer extension is supported.
++    let row_bytes = desc.image_width.checked_mul(elem_size).ok_or(err)?;
++    if desc.image_row_pitch != 0 && desc.image_row_pitch < row_bytes {
++        return Err(err);
++    }
+     let has_buf_parent = parent.as_ref().is_some_and(|p| p.is_buffer());
+     if host_ptr.is_null() {
+         if (desc.image_row_pitch != 0 || desc.image_slice_pitch != 0)
+@@ -776,7 +1054,7 @@
+             desc.image_row_pitch = desc.image_width * elem_size;
+         }
+         if desc.image_slice_pitch == 0 {
+-            desc.image_slice_pitch = desc.image_row_pitch * cmp::max(1, desc.image_height);
++            desc.image_slice_pitch = desc.image_row_pitch.checked_mul(cmp::max(1, desc.image_height)).ok_or(err)?;
+         }
+ 
+         if has_buf_parent && desc.image_type != CL_MEM_OBJECT_IMAGE1D_BUFFER {
+@@ -785,8 +1063,8 @@
+                 .map(|d| d.image_pitch_alignment())
+                 .max()
+                 .unwrap() as usize;
+-            if desc.image_row_pitch % (pitch_alignment * elem_size) != 0 {
+-                return Err(err);
++            if pitch_alignment == 0 || desc.image_row_pitch % (pitch_alignment * elem_size) != 0 {
++                return Err(CL_INVALID_IMAGE_FORMAT_DESCRIPTOR);
+             }
+         }
+     } else {
+@@ -797,7 +1075,7 @@
+         }
+ 
+         if dims == 3 || array {
+-            let valid_slice_pitch = desc.image_row_pitch * cmp::max(1, desc.image_height);
++            let valid_slice_pitch = desc.image_row_pitch.checked_mul(cmp::max(1, desc.image_height)).ok_or(err)?;
+             if desc.image_slice_pitch == 0 {
+                 desc.image_slice_pitch = valid_slice_pitch;
+             } else if desc.image_slice_pitch < valid_slice_pitch
+@@ -880,7 +1158,6 @@
+     desc: &cl_image_desc,
+     mut flags: cl_mem_flags,
+     format: &cl_image_format,
+-    host_ptr: *mut ::std::os::raw::c_void,
+     elem_size: usize,
+ ) -> CLResult<cl_mem_flags> {
+     // CL_INVALID_IMAGE_DESCRIPTOR if values specified in image_desc are not valid
+@@ -909,9 +1186,7 @@
+                     // For a 2D image created from a buffer object, the image_row_pitch × image_height
+                     // must be ≤ size of the buffer object specified by mem_object.
+                     CL_MEM_OBJECT_IMAGE2D => {
+-                        //TODO
+-                        //• CL_INVALID_IMAGE_FORMAT_DESCRIPTOR if a 2D image is created from a buffer and the row pitch and base address alignment does not follow the rules described for creating a 2D image from a buffer.
+-                        if desc.image_row_pitch * desc.image_height > mem.size {
++                        if desc.image_row_pitch.checked_mul(desc.image_height).ok_or(err)? > mem.size {
+                             return Err(err);
+                         }
+ 
+@@ -928,8 +1203,10 @@
+                                 let addr_alignment = dev.image_base_address_alignment();
+                                 if addr_alignment == 0 {
+                                     return Err(CL_INVALID_OPERATION);
+-                                } else if !is_aligned_to(host_ptr, addr_alignment as usize) {
+-                                    return Err(err);
++                                }
++                                let bytes = (addr_alignment as usize).checked_mul(elem_size).ok_or(err)?;
++                                if !is_aligned_to(mem.host_ptr(), bytes) {
++                                    return Err(CL_INVALID_IMAGE_FORMAT_DESCRIPTOR);
+                                 }
+                             }
+                         }
+@@ -1060,7 +1337,7 @@
+ 
+     // validate host_ptr before merging flags
+     validate_host_ptr(host_ptr, flags)?;
+-    flags = validate_buffer(&desc, flags, format, host_ptr, elem_size.into())?;
++    flags = validate_buffer(&desc, flags, format, elem_size.into())?;
+ 
+     // For all image types except CL_MEM_OBJECT_IMAGE1D_BUFFER, if the value specified for flags is 0, the
+     // default is used which is CL_MEM_READ_WRITE.
+--- a/src/gallium/frontends/rusticl/api/icd.rs
++++ b/src/gallium/frontends/rusticl/api/icd.rs
+@@ -540,6 +540,7 @@
+         return ptr::null_mut();
+     }
+     match unsafe { CStr::from_ptr(function_name) }.to_str().unwrap() {
++        "clGetImageRequirementsInfoEXT" => clGetImageRequirementsInfoEXT as *mut c_void,
+         // cl_khr_command_buffer
+         "clCreateCommandBufferKHR" => cl_ext_func!(clCreateCommandBufferKHR: clCreateCommandBufferKHR_fn),
+         "clFinalizeCommandBufferKHR" => cl_ext_func!(clFinalizeCommandBufferKHR: clFinalizeCommandBufferKHR_fn),
+--- a/src/gallium/frontends/rusticl/core/device.rs
++++ b/src/gallium/frontends/rusticl/core/device.rs
+@@ -785,6 +785,7 @@
+             add_cap(SpvCapability::SpvCapabilitySampled1D);
+             add_cap(SpvCapability::SpvCapabilitySampledBuffer);
+             add_feat(1, 0, 0, "__opencl_c_images");
++            add_ext(0, 5, 0, "cl_ext_image_requirements_info");
+ 
+             if self.image2d_from_buffer_supported() {
+                 add_ext(1, 0, 0, "cl_khr_image2d_from_buffer");
+--- a/src/gallium/frontends/rusticl/core/memory.rs
++++ b/src/gallium/frontends/rusticl/core/memory.rs
+@@ -1012,6 +1012,16 @@
+     ) -> CLResult<Arc<Image>> {
+         // we have to sanitize the image_desc a little for internal use
+         let api_image_desc = image_desc;
++        // A 2D view over a buffer occupies the whole row stride, including padding.
++        let storage_size = if image_desc.image_type == CL_MEM_OBJECT_IMAGE2D
++            && parent.as_ref().is_some_and(|p| p.is_buffer())
++        {
++            image_desc.image_row_pitch.checked_mul(image_desc.image_height)
++                .ok_or(CL_INVALID_IMAGE_SIZE)?
++        } else {
++            image_desc.pixels().checked_mul(usize::from(image_elem_size))
++                .ok_or(CL_INVALID_IMAGE_SIZE)?
++        };
+         let dims = image_desc.dims();
+         let is_array = image_desc.is_array();
+         if dims < 3 {
+@@ -1062,7 +1072,7 @@
+                 context: context,
+                 mem_type: image_desc.image_type,
+                 flags: flags,
+-                size: image_desc.pixels() * image_format.pixel_size().unwrap() as usize,
++                size: storage_size,
+                 props: props,
+                 gl_obj: None,
+                 egl_image: false,

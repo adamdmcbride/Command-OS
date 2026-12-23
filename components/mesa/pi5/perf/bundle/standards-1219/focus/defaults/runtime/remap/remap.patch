@@ -1,0 +1,16 @@
+--- a/src/broadcom/vulkan/v3dv_device.c
++++ b/src/broadcom/vulkan/v3dv_device.c
+@@ -3498,7 +3498,12 @@
+       return VK_SUCCESS;
+    }
+ 
+-   device_unmap(device, mem);
++   /* USERPTR pages belong to the application. Their original address is
++    * the only mapping available on a later vkMapMemory. Let free_memory
++    * drop the BO mapping metadata when the allocation is destroyed.
++    */
++   if (!mem->bo->is_userptr)
++      device_unmap(device, mem);
+    return VK_SUCCESS;
+ }
+ 

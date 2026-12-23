@@ -1,0 +1,25 @@
+diff --git a/src/gallium/drivers/v3d/patches/binary32_nir.hpp b/src/gallium/drivers/v3d/patches/binary32_nir.hpp
+index 8aeff3e..a639174 100644
+--- a/src/gallium/drivers/v3d/patches/binary32_nir.hpp
++++ b/src/gallium/drivers/v3d/patches/binary32_nir.hpp
+@@ -48,5 +48,7 @@ inline void lower(nir_shader *s)
+     Stats stats{};
+     if (nir_shader_alu_pass(s, rewrite, nir_metadata_control_flow, &stats))
+         nir_validate_shader(s, "V3D binary32 quotient and square root");
++    fprintf(stderr,"PRECISION stage=%u divide=%u recip=%u root=%u rsq=%u\n",
++            unsigned(s->info.stage), stats.div, stats.rcp, stats.root, stats.rsq);
+ }
+ } // namespace binary32
+diff --git a/src/gallium/drivers/v3d/v3d_program.c b/src/gallium/drivers/v3d/v3d_program.c
+index 2ae6178..90ffa58 100644
+--- a/src/gallium/drivers/v3d/v3d_program.c
++++ b/src/gallium/drivers/v3d/v3d_program.c
+@@ -636,6 +636,8 @@ v3d_get_compiled_shader(struct v3d_context *v3d,
+                  * this point.
+                  */
+                 assert(qpu_insts);
++                fprintf(stderr, "QPU stage=%u bytes=%u\n", (unsigned)s->info.stage,
++                        (unsigned)shader->qpu_size);
+                 ralloc_steal(shader, shader->prog_data.base);
+ 
+                 if (shader->qpu_size) {

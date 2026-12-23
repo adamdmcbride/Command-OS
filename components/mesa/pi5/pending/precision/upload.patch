@@ -1,0 +1,34 @@
+diff --git a/src/gallium/drivers/v3d/v3d_uniforms.c b/src/gallium/drivers/v3d/v3d_uniforms.c
+index 07544a2..4931529 100644
+--- a/src/gallium/drivers/v3d/v3d_uniforms.c
++++ b/src/gallium/drivers/v3d/v3d_uniforms.c
+@@ -326,6 +326,9 @@ v3d_write_uniforms(struct v3d_context *v3d, struct v3d_job *job,
+                 case QUNIFORM_UBO_ADDR: {
+                         uint32_t unit = v3d_unit_data_get_unit(data);
+                         if (unit == V3D_VIEW_UNIFORM) {
++                                fprintf(stderr, "TABLE_USE %d %u %u %u %u\n", (int)stage,
++                                        shader == v3d->prog.gs_bin, unit, job->view_table.offset,
++                                        v3d_unit_data_get_offset(data));
+                                 assert(v3d->views.active);
+                                 assert(stage == MESA_SHADER_GEOMETRY ||
+                                        stage == MESA_SHADER_FRAGMENT);
+diff --git a/src/gallium/drivers/v3d/v3dx_draw.c b/src/gallium/drivers/v3d/v3dx_draw.c
+index 538dc44..3182927 100644
+--- a/src/gallium/drivers/v3d/v3dx_draw.c
++++ b/src/gallium/drivers/v3d/v3dx_draw.c
+@@ -711,6 +711,15 @@ v3d_emit_gl_shader_state(struct v3d_context *v3d,
+                 job->view_table = cl_get_address(&job->indirect);
+                 v3d_job_add_bo(job, job->view_table.bo);
+                 memcpy(cl_start(&job->indirect), v3d->views.table, bytes);
++                fprintf(stderr, "TABLE_BEGIN %u %u\n", job->view_table.offset, bytes);
++                for (unsigned v = 0; v < 16; ++v) {
++                        float row[12];
++                        memcpy(row, (char *)cl_start(&job->indirect) + v * sizeof(row), sizeof(row));
++                        fprintf(stderr, "TABLE_ROW %u", v);
++                        for (unsigned k = 0; k < 12; ++k)
++                                fprintf(stderr, " %.9g", row[k]);
++                        fprintf(stderr, "\n");
++                }
+                 cl_advance(&job->indirect.next, bytes);
+         }
+ 

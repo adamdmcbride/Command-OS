@@ -1,0 +1,22 @@
+--- a/src/broadcom/vulkan/v3dv_device.c
++++ b/src/broadcom/vulkan/v3dv_device.c
+@@ -177,8 +177,8 @@
+ }
+ 
+ /* Ray tracing (R-0667, v3dv_rt.h): acceleration structures built on the
+- * GPU. Opt-in with V3DV_RT=1 while it is brought up on the Pi; on by
+- * default once it passes there.
++ * GPU. This private comparison changes the unset default only.
++ * Explicit values retain their prior meaning, including V3DV_RT=0.
+  */
+ bool
+ v3dv_rt_enabled(void)
+@@ -186,7 +186,7 @@
+    static int on = -1;
+    if (on < 0) {
+       const char *e = getenv("V3DV_RT");
+-      on = e && e[0] == '1';
++      on = !e || e[0] == '1';
+    }
+    return on;
+ }

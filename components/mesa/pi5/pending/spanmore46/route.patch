@@ -1,0 +1,13 @@
+--- a/src/gallium/drivers/v3d/patches/dispatch.cpp
++++ b/src/gallium/drivers/v3d/patches/dispatch.cpp
+@@ -53,7 +53,10 @@
+ }
+ 
++#include "short_inputs.hpp"
+ 
+ extern "C" bool v3d_prepare_shader5(nir_shader *s,unsigned limit) {
++    if(s->info.stage == MESA_SHADER_FRAGMENT && s->options == &v3d_soft64_options)
++        v3d_opt_short_inputs(s);
+     lower_graphics_votes(s);
+     if (!vertex64::split(s)) return false;
+     binary32::lower(s);

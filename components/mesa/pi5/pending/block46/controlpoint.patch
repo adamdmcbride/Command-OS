@@ -1,0 +1,17 @@
+--- a/src/compiler/nir/nir_lower_io_indirect_loads.c
++++ b/src/compiler/nir/nir_lower_io_indirect_loads.c
+@@ -117,6 +117,14 @@
+        */
+       nir_scalar vertex = nir_scalar_resolved(intr->src[0].ssa, 0);
+       if (!nir_scalar_is_const(vertex))
++         return NULL;
++
++      /* Tessellation input patch size is independent of the TCS output
++       * count. A slot-only temporary for one control point must never
++       * be reused for another. Preserve the vertex at each access. */
++      if (intr->intrinsic == nir_intrinsic_load_per_vertex_input &&
++          (shader->info.stage == MESA_SHADER_TESS_CTRL ||
++           shader->info.stage == MESA_SHADER_TESS_EVAL))
+          return NULL;
+ 
+       /* Slot-only lowering builds one temporary for one vertex.  The same

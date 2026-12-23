@@ -1,0 +1,75 @@
+--- a/src/gallium/drivers/v3d/patches/binary32.hpp
++++ b/src/gallium/drivers/v3d/patches/binary32.hpp
+@@ -135,19 +135,30 @@
+     }
+     W div(W x, W y, bool positive_normal=false, bool both_bounded=false) const {
+         const W zero=c(0), one=c(1), inf=c(0x7f800000), nan=c(0x7fc00000);
+-        const W sign=(positive_normal ? y : x^y) & c(0x80000000);
+-        const W ax=positive_normal ? x : x & c(0x7fffffff), ay=y & c(0x7fffffff);
+-        const W a=mantissa(ax), b=mantissa(ay);
++        const bool packed_inputs=compact && !vertex;
++        W sign=zero, ax=x;
++        if (!packed_inputs) {
++            sign=(positive_normal ? y : x^y) & c(0x80000000);
++            ax=positive_normal ? x : x & c(0x7fffffff);
++        }
++        const W ay=y & c(0x7fffffff);
++        // Both normalized floats have the original 24-bit significand
++        // in their low bits. Keep this one representation for the SFU,
++        // compare and umul24 instead of rebuilding it for each.
++        const W a=packed_inputs ? (x&c(0x7fffff))|c(0x3f800000) : mantissa(ax);
++        const W b=packed_inputs ? (y&c(0x7fffff))|c(0x3f800000) : mantissa(ay);
+         const W difference=a-b;
+         const W less=difference>>c(31);
+-        const W n=a<<less;
++        const W n=packed_inputs ? zero : a<<less;
++        // Shifting by 23 or 24 discards everything above the fraction.
++        const W low=packed_inputs ? x<<(c(23)+less) : n<<c(23);
+         W q;
+         if (compact || vertex) {
+-            const W s=estimate(b|c(0x3f000000),false);
+-            const W m=a+c(126u<<23);
++            const W s=estimate(packed_inputs ? b : b|c(0x3f000000),false);
++            const W m=packed_inputs ? a : a+c(126u<<23);
+             const W correction=less<<c(23);
+             const W initial=times(m,s)+correction-c((126u<<23)+40);
+-            q=quotient_estimate(initial,(n<<c(23))-product24(initial,b),s-c(125u<<23));
++            q=quotient_estimate(initial,low-product24(initial,b),s-c(125u<<23));
+         } else {
+             // Complete the square in a quadratic estimate of 2^31 / d.
+             // One integer Newton step, then a 2-unit bias. The exhaustive
+@@ -161,18 +172,23 @@
+             const W delta=floor_shift(signed24(floor_shift(err,11),recip),19);
+             q=(initial<<c(9))+delta;
+         }
+-        const W residual=(n<<c(23))-product24(q,b);
++        const W residual=low-product24(q,b);
+         // Before flooring, the correction error is strictly below 1/2.
+         // Its floor can only be nearest or one below. A tie is impossible
+         // since b has fewer than 24 factors of two. Increment for
+         // residual > floor(b/2) using the sign of the small difference.
+-        q=q+(((b>>one)-residual)>>c(31));
++        // The half divisor is the only nontruncating integer consumer.
++        const W half=packed_inputs ? (b>>one)&c(0x7fffff) : b>>one;
++        q=q+((half-residual)>>c(31));
++        // Defer the sign and magnitude while the correction is live.
++        if (packed_inputs && !positive_normal) ax=x & c(0x7fffffff);
+         W result;
+         const W unit=c(0x800000);
+         if (compact && !vertex) {
+             // Subtracting packed magnitudes borrows exactly when a < b.
+             // Subtract the implicit leading unit from the biased exponent.
+-            const W code=ax-ay+c(0x3f000000);
++            // Share one rebased divisor across all vector components.
++            const W code=ax+(c(0x3f000000)-ay);
+             result=(code & c(0xff800000))+q;
+             // For overflow, code is in [254,379] exponent units.
+             // The normalized q is at least unit, so the shared cap below
+@@ -207,6 +223,7 @@
+             result=choose(code<unit,edge,result);
+         }
+         // Signed FTZ, infinities and invalid operations.
++        if (packed_inputs) sign=(positive_normal ? y : x^y) & c(0x80000000);
+         if (positive_normal) {
+             // With a positive normal numerator, exceptional denominators
+             // determine the complete result. Share the clamp and signed

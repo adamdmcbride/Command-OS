@@ -1,0 +1,12 @@
+--- a/src/gallium/drivers/softpipe/sp_state_shader.c
++++ b/src/gallium/drivers/softpipe/sp_state_shader.c
+@@ -127,6 +127,9 @@
+                              const struct pipe_shader_state *templ,
+                              bool debug)
+ {
+    if (templ->type == PIPE_SHADER_IR_NIR) {
++      /* Test only. Exercise the identical pass on the reference FS too. */
++      if (!v3d_static_samplers(templ->ir.nir, PIPE_MAX_SAMPLERS))
++         abort();
+       if (debug)
+          nir_print_shader(templ->ir.nir, stderr);

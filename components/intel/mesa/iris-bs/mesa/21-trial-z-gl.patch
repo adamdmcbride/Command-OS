@@ -1,0 +1,180 @@
+--- a/src/gallium/drivers/crocus/crocus_ms.cpp
++++ b/src/gallium/drivers/crocus/crocus_ms.cpp
+@@ -14,19 +14,89 @@
+    return enabled;
+ }
+ 
+-// Gen7 restricts signed integer multisample render targets with masked
+-// channels. Only for full 32-bit components can the unsigned surface keep
+-// every output bit without a narrowing conversion. Keep the API, image
+-// operands and texture views signed. Do not enable MCS on the alias.
++// Haswell signed multisample RTs cannot safely mask components.
++// Keep signed texture and image interpretation, but render through a UINT
++// alias. Narrow values must first saturate in signed space.
++static bool signed_rt_enabled() {
++   static const bool enabled = debug_get_bool_option("CROCUS_HSW_MS_SIGNED_RT", false);
++   return enabled && crocus_ms_enabled();
++}
+ extern "C" isl_format
+ crocus_ms_layout(const intel_device_info *dev, isl_format format, unsigned samples)
+ {
+-   if (samples != 4 || dev->verx10 != 75 || format != ISL_FORMAT_R32G32B32A32_SINT)
++   if (samples != 4 || dev->verx10 != 75 || !crocus_ms_enabled())
+       return format;
+-   static const bool enabled = debug_get_bool_option("CROCUS_HSW_MS_I32", false);
+-   return enabled && crocus_ms_enabled() ? ISL_FORMAT_R32G32B32A32_UINT : format;
++   static const bool i32 = debug_get_bool_option("CROCUS_HSW_MS_I32", false);
++   if (i32 && format == ISL_FORMAT_R32G32B32A32_SINT)
++      return ISL_FORMAT_R32G32B32A32_UINT;
++   if (!signed_rt_enabled())
++      return format;
++   switch (format) {
++#define MAP(F) case ISL_FORMAT_##F##_SINT: return ISL_FORMAT_##F##_UINT
++   MAP(R8); MAP(R8G8); MAP(R8G8B8A8);
++   MAP(R16); MAP(R16G16); MAP(R16G16B16A16);
++   MAP(R32); MAP(R32G32);
++#undef MAP
++   default: return format;
++   }
++}
++
++extern "C" unsigned
++crocus_ms_narrow(const intel_device_info *dev, pipe_format fmt, unsigned samples)
++{
++   if (dev->verx10 != 75 || samples != 4 || !signed_rt_enabled()) return 0;
++   switch (fmt) {
++   case PIPE_FORMAT_R8_SINT:
++   case PIPE_FORMAT_R8G8_SINT:
++   case PIPE_FORMAT_R8G8B8A8_SINT: return 1;
++   case PIPE_FORMAT_R16_SINT:
++   case PIPE_FORMAT_R16G16_SINT:
++   case PIPE_FORMAT_R16G16B16A16_SINT: return 2;
++   default: return 0;
++   }
+ }
++extern "C" isl_color_value
++crocus_ms_clear(const intel_device_info *dev, pipe_format fmt, unsigned samples,
++                isl_color_value v)
++{
++   const unsigned tag = crocus_ms_narrow(dev, fmt, samples);
++   if (tag) {
++      const int limit = 1 << (8*tag-1);
++      for (int j = 0; j < 4; ++j)
++         v.u32[j] = unsigned(CLAMP(v.i32[j], -limit, limit-1)) & (2*limit-1);
++   }
++   return v;
++}
+ 
++static bool fix_rt(nir_builder *b, nir_intrinsic_instr *in, void *ctx)
++{
++   if (in->intrinsic != nir_intrinsic_store_output) return false;
++   const unsigned loc = nir_intrinsic_io_semantics(in).location;
++   // Legacy gl_FragColor is floating point. Integer RTs use explicit outputs.
++   if (loc < FRAG_RESULT_DATA0 || loc >= FRAG_RESULT_DATA0 + 8) return false;
++   auto *value = in->src[0].ssa;
++   if (value->bit_size != 32) return false;
++   unsigned tags = *static_cast<const unsigned *>(ctx);
++   b->cursor = nir_before_instr(&in->instr);
++   nir_def *target = nir_iadd_imm(b, in->src[1].ssa, loc - FRAG_RESULT_DATA0);
++   auto *out = value;
++   for (unsigned rt = 0; rt < 8; ++rt) {
++      unsigned tag = (tags >> (2 * rt)) & 3;
++      if (!tag) continue;
++      const int limit = 1 << (8*tag-1);
++      auto *v = nir_imax_imm(b, value, -limit);
++      v = nir_imin_imm(b, v, limit-1);
++      auto *encoded = nir_iand_imm(b, v, 2*limit-1);
++      out = nir_bcsel(b, nir_ieq_imm(b, target, rt), encoded, out);
++   }
++   nir_src_rewrite(&in->src[0], out);
++   return true;
++}
++extern "C" bool crocus_ms_outputs(nir_shader *nir, unsigned tags)
++{
++   return tags && nir_shader_intrinsics_pass(nir, fix_rt, nir_metadata_control_flow, &tags);
++}
++
+ extern "C" bool crocus_ms_view(isl_surf *surf, isl_view *view) {
+    if (surf->samples <= 1)
+       return true;
+--- a/src/gallium/drivers/crocus/crocus_ms.h
++++ b/src/gallium/drivers/crocus/crocus_ms.h
+@@ -13,6 +13,10 @@
+ struct nir_shader;
+ struct isl_surf;
+ struct isl_view;
++unsigned crocus_ms_narrow(const struct intel_device_info *, enum pipe_format, unsigned);
++union isl_color_value crocus_ms_clear(const struct intel_device_info *, enum pipe_format, unsigned,
++                                     union isl_color_value);
++bool crocus_ms_outputs(struct nir_shader *, unsigned);
+ bool crocus_ms_enabled(void);
+ enum isl_format crocus_ms_layout(const struct intel_device_info *, enum isl_format, unsigned);
+ bool crocus_ms_lower(struct nir_shader *);
+--- a/src/gallium/drivers/crocus/crocus_program.c
++++ b/src/gallium/drivers/crocus/crocus_program.c
+@@ -1860,6 +1860,8 @@
+     * non-coherent framebuffer fetches.
+     */
+    elk_nir_lower_fs_outputs(nir);
++   if (key->hsw_signed_ms)
++      NIR_PASS(_, nir, crocus_ms_outputs, key->hsw_signed_ms);
+ 
+    /* lower swizzles before binding table */
+    crocus_lower_swizzles(nir, &key->base.tex);
+--- a/src/gallium/drivers/crocus/crocus_state.c
++++ b/src/gallium/drivers/crocus/crocus_state.c
+@@ -4916,6 +4916,14 @@
+    key->line_aa = line_aa;
+ 
+    key->nr_color_regions = fb->nr_cbufs;
++#if GFX_VERx10 == 75
++   for (unsigned i = 0; i < fb->nr_cbufs; ++i) {
++      const struct pipe_surface *surface = &fb->cbufs[i];
++      if (surface->texture)
++         key->hsw_signed_ms |= crocus_ms_narrow(&screen->devinfo, surface->format,
++                                                surface->texture->nr_samples) << (2*i);
++   }
++#endif
+ 
+    key->alpha_to_coverage = blend->cso.alpha_to_coverage ?
+       ELK_ALWAYS : ELK_NEVER;
+--- a/src/gallium/drivers/crocus/crocus_clear.c
++++ b/src/gallium/drivers/crocus/crocus_clear.c
+@@ -32,6 +32,7 @@
+ #include "util/u_upload_mgr.h"
+ #include "util/ralloc.h"
+ #include "crocus_context.h"
++#include "crocus_ms.h"
+ #include "crocus_resource.h"
+ #include "crocus_screen.h"
+ #include "intel/compiler/elk/elk_compiler.h"
+@@ -670,7 +671,7 @@
+ 
+             clear_color(ice, psurf->texture, psurf->level, &box,
+                         true, isurf->view.format, isurf->view.swizzle,
+-                        *color);
++                        crocus_ms_clear(&((struct crocus_screen *)ice->ctx.screen)->devinfo, psurf->format, psurf->texture->nr_samples, *color));
+          }
+       }
+    }
+@@ -774,7 +775,7 @@
+ 
+    clear_color(ice, psurf->texture, psurf->level, &box,
+                render_condition_enabled,
+-               isurf->view.format, isurf->view.swizzle, *color);
++               isurf->view.format, isurf->view.swizzle, crocus_ms_clear(&((struct crocus_screen *)ice->ctx.screen)->devinfo, psurf->format, psurf->texture->nr_samples, *color));
+ }
+ 
+ /**
+--- a/src/intel/compiler/elk/elk_compiler.h
++++ b/src/intel/compiler/elk/elk_compiler.h
+@@ -492,7 +492,8 @@
+    bool coherent_fb_fetch:1;
+    bool ignore_sample_mask_out:1;
+ 
+-   uint64_t padding:58;
++   uint64_t hsw_signed_ms:16; /* Two bits per Crocus RT. */
++   uint64_t padding:42;
+ };
+ 
+ struct elk_cs_prog_key {

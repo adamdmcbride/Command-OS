@@ -1,0 +1,91 @@
+diff --git a/src/gallium/drivers/v3d/v3d_context.h b/src/gallium/drivers/v3d/v3d_context.h
+index f2b4c0f..3ab365a 100644
+--- a/src/gallium/drivers/v3d/v3d_context.h
++++ b/src/gallium/drivers/v3d/v3d_context.h
+@@ -259,6 +259,7 @@ struct v3d_uncompiled_shader {
+ };
+ 
+ struct v3d_compiled_shader {
++        uint32_t observed_variant, observed_mask;
+         uint16_t point_mode;
+         struct pipe_resource *resource;
+         uint32_t offset;
+diff --git a/src/gallium/drivers/v3d/v3d_program.c b/src/gallium/drivers/v3d/v3d_program.c
+index d2e207b..2f4b6ba 100644
+--- a/src/gallium/drivers/v3d/v3d_program.c
++++ b/src/gallium/drivers/v3d/v3d_program.c
+@@ -597,8 +597,15 @@ v3d_get_compiled_shader(struct v3d_context *v3d,
+         if (instance_slot)
+                 command_geometry_key(cache_key.blake3, instance_slot);
+         struct hash_entry *entry = _mesa_hash_table_search(ht, &cache_key);
+-        if (entry)
++        if (entry) {
++                if (s->info.stage == MESA_SHADER_VERTEX) {
++                        const struct v3d_vs_key *vs = (const struct v3d_vs_key *)key;
++                        const struct v3d_compiled_shader *hit = entry->data;
++                        printf("LOOKUP HIT %u %u %u %u\n", vs->va_packed_mask,
++                               vs->is_coord, hit->observed_variant, hit->observed_mask);
++                }
+                 return entry->data;
++        }
+ 
+         if (key->sampler_buffer_rgb32)
+                 perf_debug("Sampling from RGB32 texture buffer");
+@@ -678,6 +685,13 @@ v3d_get_compiled_shader(struct v3d_context *v3d,
+         }
+ 
+         shader->point_mode = point;
++        if (s->info.stage == MESA_SHADER_VERTEX) {
++                const struct v3d_vs_key *vs = (const struct v3d_vs_key *)key;
++                shader->observed_variant = variant_id;
++                shader->observed_mask = vs->va_packed_mask;
++                printf("LOOKUP NEW %u %u %u %u\n", vs->va_packed_mask,
++                       vs->is_coord, shader->observed_variant, shader->observed_mask);
++        }
+         v3d_set_shader_uniform_dirty_flags(shader);
+ 
+         if (ht) {
+diff --git a/src/gallium/drivers/v3d/v3d_query_buffer.cpp b/src/gallium/drivers/v3d/v3d_query_buffer.cpp
+index 59aa252..27073dd 100644
+--- a/src/gallium/drivers/v3d/v3d_query_buffer.cpp
++++ b/src/gallium/drivers/v3d/v3d_query_buffer.cpp
+@@ -1,6 +1,8 @@
+ // SPDX-License-Identifier: MIT
+ #include "v3d_query_buffer.h"
+ #include "query_store.hpp"
++#include <cstdlib>
++#include <cstdio>
+ #include "util/u_inlines.h"
+ 
+ // The existing V3D callbacks own the BO waits, timestamp arithmetic, patch
+@@ -44,6 +46,10 @@ v3d_query_buffer_result(pipe_context *pipe, pipe_query *query,
+   default: return;
+   }
+   auto read = [&](bool wait, uint64_t &value) {
++    if (!wait && std::getenv("TEST_QUERY_PENDING")) {
++      std::printf("PENDING index=%d off=%u\n", index, offset);
++      return false;
++    }
+     union pipe_query_result result{};
+     if (!pipe->get_query_result(pipe, query, wait, &result))
+       return false;
+diff --git a/src/gallium/drivers/v3d/v3dx_draw.c b/src/gallium/drivers/v3d/v3dx_draw.c
+index cff0460..e13cf7e 100644
+--- a/src/gallium/drivers/v3d/v3dx_draw.c
++++ b/src/gallium/drivers/v3d/v3dx_draw.c
+@@ -867,6 +867,15 @@ v3d_emit_gl_shader_state(struct v3d_context *v3d,
+                         }
+                         attr.maximum_index = 0xffffff;
+                 }
++                const uint8_t *end = (const uint8_t *)job->indirect.next;
++                uint32_t packet[4];
++                STATIC_ASSERT(size == sizeof(packet));
++                memcpy(packet, end - size, size);
++                printf("EMITTED %u %u %u %u %u %u %u %u %u %u %u\n",
++                       i, v3d->prog.vs->observed_variant, v3d->prog.cs->observed_variant,
++                       v3d->prog.vs->observed_mask, v3d->prog.cs->observed_mask,
++                       packet[0] - rsc->bo->offset, vb->buffer_offset + elem->src_offset,
++                       packet[1] & 255, (packet[1] >> 8) & 255, packet[1] >> 16, packet[2]);
+                 STATIC_ASSERT(sizeof(vtx->attrs) >= V3D_MAX_VS_INPUTS / 4 * size);
+         }
+ 

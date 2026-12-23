@@ -1,0 +1,85 @@
+--- a/src/gallium/drivers/crocus/crocus_ms.h
++++ b/src/gallium/drivers/crocus/crocus_ms.h
+@@ -1,6 +1,7 @@
+ /* SPDX-License-Identifier: MIT */
+ #pragma once
+ #include <stdbool.h>
++#include "isl/isl.h"
+ #ifdef __cplusplus
+ extern "C" {
+ #endif
+@@ -8,6 +9,7 @@
+ struct isl_surf;
+ struct isl_view;
+ bool crocus_ms_enabled(void);
++enum isl_format crocus_ms_layout(const struct intel_device_info *, enum isl_format, unsigned);
+ bool crocus_ms_lower(struct nir_shader *);
+ bool crocus_ms_view(struct isl_surf *, struct isl_view *);
+ #ifdef __cplusplus
+--- a/src/gallium/drivers/crocus/crocus_ms.cpp
++++ b/src/gallium/drivers/crocus/crocus_ms.cpp
+@@ -4,6 +4,7 @@
+  * render target continue to use the original multisampled layout.
+  */
+ #include "crocus_ms.h"
++#include "dev/intel_device_info.h"
+ #include "compiler/nir/nir_builder.h"
+ #include "isl/isl.h"
+ #include "util/u_debug.h"
+@@ -13,6 +14,19 @@
+    return enabled;
+ }
+ 
++// Gen7 restricts signed integer multisample render targets with masked
++// channels. Only for full 32-bit components can the unsigned surface keep
++// every output bit without a narrowing conversion. Keep the API, image
++// operands and texture views signed. Do not enable MCS on the alias.
++extern "C" isl_format
++crocus_ms_layout(const intel_device_info *dev, isl_format format, unsigned samples)
++{
++   if (samples != 4 || dev->verx10 != 75 || format != ISL_FORMAT_R32G32B32A32_SINT)
++      return format;
++   static const bool enabled = debug_get_bool_option("CROCUS_HSW_MS_I32", false);
++   return enabled && crocus_ms_enabled() ? ISL_FORMAT_R32G32B32A32_UINT : format;
++}
++
+ extern "C" bool crocus_ms_view(isl_surf *surf, isl_view *view) {
+    if (surf->samples <= 1)
+       return true;
+--- a/src/gallium/drivers/crocus/crocus_formats.c
++++ b/src/gallium/drivers/crocus/crocus_formats.c
+@@ -473,7 +473,8 @@
+    bool supported = true;
+ 
+    if (sample_count > 1)
+-      supported &= isl_format_supports_multisampling(devinfo, format);
++      supported &= isl_format_supports_multisampling(devinfo,
++         crocus_ms_layout(devinfo, format, sample_count));
+ 
+    if (usage & PIPE_BIND_DEPTH_STENCIL) {
+       bool depth_fmts = format == ISL_FORMAT_R32_FLOAT_X8X24_TYPELESS ||
+--- a/src/gallium/drivers/crocus/crocus_resource.c
++++ b/src/gallium/drivers/crocus/crocus_resource.c
+@@ -235,7 +235,7 @@
+ 
+    const struct isl_surf_init_info init_info = {
+       .dim = crocus_target_to_isl_surf_dim(templ->target),
+-      .format = format,
++      .format = crocus_ms_layout(devinfo, format, templ->nr_samples),
+       .width = templ->width0,
+       .height = templ->height0,
+       .depth = templ->depth0,
+--- a/src/gallium/drivers/crocus/crocus_state.c
++++ b/src/gallium/drivers/crocus/crocus_state.c
+@@ -2864,8 +2864,10 @@
+    else
+       usage = ISL_SURF_USAGE_RENDER_TARGET_BIT;
+ 
+-   const struct crocus_format_info fmt =
++   struct crocus_format_info fmt =
+       crocus_format_for_usage(devinfo, tmpl->format, usage);
++   if (usage & ISL_SURF_USAGE_RENDER_TARGET_BIT)
++      fmt.fmt = crocus_ms_layout(devinfo, fmt.fmt, tex->nr_samples);
+ 
+    if ((usage & ISL_SURF_USAGE_RENDER_TARGET_BIT) &&
+        !isl_format_supports_rendering(devinfo, fmt.fmt)) {

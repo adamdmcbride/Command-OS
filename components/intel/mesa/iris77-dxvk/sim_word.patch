@@ -1,0 +1,61 @@
+--- a/offline_userptr.c
++++ b/offline_userptr.c
+@@ -51,6 +51,9 @@
+    uint32_t tiling_mode;
+    uint32_t stride;
++   uint64_t imported_address, imported_size;
+ };
+ 
++extern int iris_sim_user_word(uint64_t, uint64_t, uint64_t, uint32_t *, int);
++
+ static struct i915_device i915 = {};
+ static bool i915_device_from_json = false;
+@@ -107,4 +110,8 @@
+          if (!bo)
+             return -1;
++         const struct i915_bo *src = (const struct i915_bo *)bo;
++         if (src->imported_size)
++            fprintf(stderr, "IMPORT object=%u relocs=%u cold=%d\n",
++                    i, objects[i].relocation_count, cold);
+          for (unsigned j = 0; j < objects[i].relocation_count; j++) {
+             struct drm_i915_gem_relocation_entry *r = &rs[j];
+@@ -112,5 +119,8 @@
+             if (r->target_handle >= exec->buffer_count || bo->size < 4 ||
+                 r->offset > bo->size - 4 ||
+-                pread(shim_device.mem_fd, &word, 4, bo->mem_addr + r->offset) != 4) {
++                (src->imported_size ?
++                 iris_sim_user_word(src->imported_address, src->imported_size,
++                                    r->offset, &word, 0) != 0 :
++                 pread(shim_device.mem_fd, &word, 4, bo->mem_addr + r->offset) != 4)) {
+                drm_shim_bo_put(bo);
+                return -1;
+@@ -118,6 +128,9 @@
+             const uint64_t target = objects[r->target_handle].offset;
+             if (cold) {
+-               const uint32_t initial = target + r->delta;
+-               if (pwrite(shim_device.mem_fd, &initial, 4, bo->mem_addr + r->offset) != 4) {
++               uint32_t initial = target + r->delta;
++               if (src->imported_size ?
++                   iris_sim_user_word(src->imported_address, src->imported_size,
++                                      r->offset, &initial, 1) != 0 :
++                   pwrite(shim_device.mem_fd, &initial, 4, bo->mem_addr + r->offset) != 4) {
+                   drm_shim_bo_put(bo);
+                   return -1;
+@@ -270,5 +283,5 @@
+    struct drm_i915_gem_userptr *userptr = arg;
+ 
+-   if (!userptr->user_size) {
++   if (!userptr->user_ptr || !userptr->user_size || userptr->user_size > UINT32_MAX) {
+       errno = EINVAL;
+       return -1;
+@@ -277,4 +290,10 @@
+    struct i915_bo *bo = calloc(1, sizeof(*bo));
+ 
++   if (!bo) {
++      errno = ENOMEM;
++      return -1;
++   }
++   bo->imported_address = userptr->user_ptr;
++   bo->imported_size = userptr->user_size;
+    drm_shim_bo_init(&bo->base, userptr->user_size);
+ 

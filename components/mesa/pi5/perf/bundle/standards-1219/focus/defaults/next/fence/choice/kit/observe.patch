@@ -1,0 +1,448 @@
+diff --git a/drivers/vulkan/rendering_device_driver_vulkan.cpp b/drivers/vulkan/rendering_device_driver_vulkan.cpp
+index 88b7735..4d0ee5c 100644
+--- a/drivers/vulkan/rendering_device_driver_vulkan.cpp
++++ b/drivers/vulkan/rendering_device_driver_vulkan.cpp
+@@ -30,6 +30,9 @@
+ 
+ #include "servers/rendering/renderer_rd/one_frame.h"
+ #include "rendering_device_driver_vulkan.h"
++#ifdef STUDIO_FENCE_DIAGNOSTIC
++#include "servers/rendering/studio_fence_diagnostic.h"
++#endif
+ 
+ #include "core/config/engine.h"
+ #include "core/config/project_settings.h"
+@@ -2208,6 +2211,11 @@ static_assert(ENUM_MEMBERS_EQUAL(RDD::BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_
+ static_assert(ENUM_MEMBERS_EQUAL(RDD::BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT, VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR));
+ 
+ RDD::BufferID RenderingDeviceDriverVulkan::buffer_create(uint64_t p_size, BitField<BufferUsageBits> p_usage, MemoryAllocationType p_allocation_type, uint64_t p_frames_drawn) {
++#ifdef STUDIO_FENCE_DIAGNOSTIC
++	if (studio_fence::active && p_usage.has_flag(BUFFER_USAGE_STORAGE_BIT)) {
++		studio_fence::require(p_size > 0 && p_size <= physical_device_properties.limits.maxStorageBufferRange, "storage-limit");
++	}
++#endif
+ 	uint32_t alignment = 16u; // 16 bytes is reasonable.
+ 	if (p_usage.has_flag(BUFFER_USAGE_UNIFORM_BIT)) {
+ 		// Some GPUs (e.g. NVIDIA) have absurdly high alignments, like 256 bytes.
+@@ -3337,6 +3345,17 @@ RDD::FenceID RenderingDeviceDriverVulkan::fence_create() {
+ bool RenderingDeviceDriverVulkan::fence_is_signaled(FenceID p_fence) {
+ 	const Fence *fence = (const Fence *)p_fence.id;
+ 	const VkResult status = vkGetFenceStatus(vk_device, fence->vk_fence);
++#ifdef STUDIO_FENCE_DIAGNOSTIC
++	if (studio_fence::Probe *probe = studio_fence::active) {
++		studio_fence::require(status == VK_SUCCESS || status == VK_NOT_READY, "vk-status");
++		if (probe->selecting) {
++			++probe->queries;
++			probe->ready += status == VK_SUCCESS;
++		} else {
++			++probe->preflight;
++		}
++	}
++#endif
+ 	ERR_FAIL_COND_V_MSG(status != VK_SUCCESS && status != VK_NOT_READY, false,
+ 			vformat("Couldn't query Vulkan fence (VkResult error %d).", status));
+ 	return status == VK_SUCCESS;
+@@ -3345,8 +3364,24 @@ bool RenderingDeviceDriverVulkan::fence_is_signaled(FenceID p_fence) {
+ Error RenderingDeviceDriverVulkan::fence_wait(FenceID p_fence) {
+ 	Fence *fence = (Fence *)(p_fence.id);
+ 	VkResult fence_status = vkGetFenceStatus(vk_device, fence->vk_fence);
++#ifdef STUDIO_FENCE_DIAGNOSTIC
++	if (studio_fence::active) {
++		studio_fence::require(fence_status == VK_SUCCESS || fence_status == VK_NOT_READY, "vk-wait-status");
++	}
++#endif
+ 	if (fence_status == VK_NOT_READY) {
++#ifdef STUDIO_FENCE_DIAGNOSTIC
++		if (studio_fence::Probe *probe = studio_fence::active) {
++			++probe->vk_wait_calls;
++			probe->vk_reuse_wait_calls += probe->selecting;
++		}
++		VkResult err = vkWaitForFences(vk_device, 1, &fence->vk_fence, VK_TRUE, studio_fence::active ? 2000000000ULL : UINT64_MAX);
++		if (studio_fence::active && err != VK_SUCCESS) {
++			studio_fence::stop("vk-fence-wait");
++		}
++#else
+ 		VkResult err = vkWaitForFences(vk_device, 1, &fence->vk_fence, VK_TRUE, UINT64_MAX);
++#endif
+ 		if (err != VK_SUCCESS && one_main(this)) {
+ 			one_history.dump("wait", one_fence(fence->vk_fence), int(err));
+ 		}
+@@ -3354,6 +3389,12 @@ Error RenderingDeviceDriverVulkan::fence_wait(FenceID p_fence) {
+ 	}
+ 
+ 	VkResult err = vkResetFences(vk_device, 1, &fence->vk_fence);
++#ifdef STUDIO_FENCE_DIAGNOSTIC
++	if (studio_fence::active) {
++		studio_fence::require(err == VK_SUCCESS, "vk-fence-reset");
++		++studio_fence::active->resets;
++	}
++#endif
+ 	ERR_FAIL_COND_V_MSG(err != VK_SUCCESS, FAILED, vformat("Couldn't reset Vulkan fence (VkResult error %d).", err));
+ 
+ 	if (fence->queue_signaled_from != nullptr) {
+@@ -3519,6 +3560,11 @@ Error RenderingDeviceDriverVulkan::command_queue_execute_and_present(CommandQueu
+ 		pending_flushes.allocations.clear();
+ 		pending_flushes.offsets.clear();
+ 		pending_flushes.sizes.clear();
++#ifdef STUDIO_FENCE_DIAGNOSTIC
++		if (studio_fence::active && err != VK_SUCCESS) {
++			studio_fence::stop("vk-flush");
++		}
++#endif
+ 		ERR_FAIL_COND_V_MSG(err != VK_SUCCESS, FAILED, vformat("Couldn't flush Vulkan memory allocations (VkResult error %d).", err));
+ 	}
+ 
+@@ -3574,6 +3620,12 @@ Error RenderingDeviceDriverVulkan::command_queue_execute_and_present(CommandQueu
+ 		device_queue.submit_mutex.lock();
+ 		err = vkQueueSubmit(device_queue.queue, 1, &submit_info, vk_fence);
+ 		device_queue.submit_mutex.unlock();
++#ifdef STUDIO_FENCE_DIAGNOSTIC
++		if (studio_fence::active) {
++			studio_fence::require(err == VK_SUCCESS, "vk-submit");
++			++studio_fence::active->vk_submits;
++		}
++#endif
+ 
+ 		if (err != VK_SUCCESS && one_main(this)) {
+ 			one_history.dump("submit", one_fence(vk_fence), int(err));
+@@ -3743,6 +3795,11 @@ bool RenderingDeviceDriverVulkan::command_pool_reset(CommandPoolID p_cmd_pool) {
+ 
+ 	CommandPool *command_pool = (CommandPool *)(p_cmd_pool.id);
+ 	VkResult err = vkResetCommandPool(vk_device, command_pool->vk_command_pool, 0);
++#ifdef STUDIO_FENCE_DIAGNOSTIC
++	if (studio_fence::active && err != VK_SUCCESS) {
++		studio_fence::stop("vk-pool-reset");
++	}
++#endif
+ 	ERR_FAIL_COND_V_MSG(err, false, vformat("Couldn't reset Vulkan command pool (VkResult error %d).", err));
+ 
+ 	return true;
+@@ -3798,6 +3855,11 @@ bool RenderingDeviceDriverVulkan::command_buffer_begin(CommandBufferID p_cmd_buf
+ 		one_buffers[(uint64_t)command_buffer] = OnePassMarker();
+ 	}
+ 	VkResult err = vkBeginCommandBuffer(command_buffer->vk_command_buffer, &cmd_buf_begin_info);
++#ifdef STUDIO_FENCE_DIAGNOSTIC
++	if (studio_fence::active && err != VK_SUCCESS) {
++		studio_fence::stop("vk-begin");
++	}
++#endif
+ 	ERR_FAIL_COND_V_MSG(err, false, vformat("Couldn't begin Vulkan command buffer (VkResult error %d).", err));
+ 
+ 	return true;
+@@ -3830,6 +3892,12 @@ bool RenderingDeviceDriverVulkan::command_buffer_begin_secondary(CommandBufferID
+ 
+ void RenderingDeviceDriverVulkan::command_buffer_end(CommandBufferID p_cmd_buffer) {
+ 	CommandBufferInfo *command_buffer = (CommandBufferInfo *)(p_cmd_buffer.id);
++#ifdef STUDIO_FENCE_DIAGNOSTIC
++	if (studio_fence::active) {
++		studio_fence::require(vkEndCommandBuffer(command_buffer->vk_command_buffer) == VK_SUCCESS, "vk-end");
++		return;
++	}
++#endif
+ 	vkEndCommandBuffer(command_buffer->vk_command_buffer);
+ }
+ 
+diff --git a/servers/rendering/rendering_device.cpp b/servers/rendering/rendering_device.cpp
+index e224535..1276170 100644
+--- a/servers/rendering/rendering_device.cpp
++++ b/servers/rendering/rendering_device.cpp
+@@ -29,6 +29,9 @@
+ /**************************************************************************/
+ 
+ #include "rendering_device.h"
++#ifdef STUDIO_FENCE_DIAGNOSTIC
++#include "studio_fence_diagnostic.h"
++#endif
+ #include "renderer_rd/one_frame.h"
+ #if defined(MACOS_ENABLED) && defined(METAL_ENABLED)
+ #include <Metal/Metal.hpp>
+@@ -1402,6 +1405,11 @@ Error RenderingDevice::_buffer_initialize(Buffer *p_buffer, Span<uint8_t> p_data
+ 
+ 		// Copy to the worker's staging buffer.
+ 		uint8_t *data_ptr = driver->buffer_map(transfer_worker->staging_buffer);
++#ifdef STUDIO_FENCE_DIAGNOSTIC
++		if (studio_fence::active && !data_ptr) {
++			studio_fence::stop("upload-map");
++		}
++#endif
+ 		ERR_FAIL_NULL_V(data_ptr, ERR_CANT_CREATE);
+ 
+ 		memcpy(data_ptr + transfer_worker_offset, p_data.ptr(), p_data.size());
+@@ -8011,6 +8019,9 @@ RenderingDevice::TransferWorker *RenderingDevice::_acquire_transfer_worker(uint3
+ 		// Submitted workers clear their staging offset after the fence wait.
+ 		// Avoid growing a buffer only if a large enough one is already done.
+ 		if (transfer_worker && transfer_worker_busy && transfer_worker_full &&
++#ifdef STUDIO_FENCE_DIAGNOSTIC
++				(!studio_fence::active || studio_fence::active->candidate) &&
++#endif
+ 				transfer_worker->staging_buffer_size_allocated < p_transfer_size) {
+ 			for (uint32_t i = 0; i < transfer_worker_pool_available_list.size(); i++) {
+ 				if (i == available_list_index) {
+@@ -8041,7 +8052,17 @@ RenderingDevice::TransferWorker *RenderingDevice::_acquire_transfer_worker(uint3
+ 			transfer_worker = memnew(TransferWorker);
+ 			transfer_worker->command_fence = driver->fence_create();
+ 			transfer_worker->command_pool = driver->command_pool_create(transfer_queue_family, RDD::COMMAND_BUFFER_TYPE_PRIMARY);
++#ifdef STUDIO_FENCE_DIAGNOSTIC
++			if (studio_fence::active && (!transfer_worker->command_fence || !transfer_worker->command_pool)) {
++				studio_fence::stop("worker-handles");
++			}
++#endif
+ 			transfer_worker->command_buffer = driver->command_buffer_create(transfer_worker->command_pool);
++#ifdef STUDIO_FENCE_DIAGNOSTIC
++			if (studio_fence::active && !transfer_worker->command_buffer) {
++				studio_fence::stop("worker-command-buffer");
++			}
++#endif
+ 			transfer_worker->index = transfer_worker_index;
+ 			transfer_worker_pool[transfer_worker_index] = transfer_worker;
+ 			transfer_worker_operation_used_by_draw[transfer_worker_index] = 0;
+@@ -8073,15 +8094,32 @@ RenderingDevice::TransferWorker *RenderingDevice::_acquire_transfer_worker(uint3
+ 
+ 		// If the staging buffer can't fit the transfer, we recreate the buffer.
+ 		const uint32_t expected_buffer_size_minimum = 16 * 1024;
++#ifdef STUDIO_FENCE_DIAGNOSTIC
++		if (studio_fence::active) {
++			studio_fence::require(expected_buffer_size_minimum == 16384, "staging-minimum");
++		}
++#endif
+ 		uint32_t expected_buffer_size = MAX(transfer_worker->max_transfer_size, expected_buffer_size_minimum);
+ 		if (expected_buffer_size > transfer_worker->staging_buffer_size_allocated) {
+ 			if (transfer_worker->staging_buffer.id != 0) {
++#ifdef STUDIO_FENCE_DIAGNOSTIC
++				if (studio_fence::active) {
++					++studio_fence::active->growths;
++				}
++#endif
+ 				driver->buffer_free(transfer_worker->staging_buffer);
+ 			}
+ 
+ 			uint32_t new_staging_buffer_size = Math::next_power_of_2(expected_buffer_size);
+ 			transfer_worker->staging_buffer_size_allocated = new_staging_buffer_size;
+ 			transfer_worker->staging_buffer = driver->buffer_create(new_staging_buffer_size, RDD::BUFFER_USAGE_TRANSFER_FROM_BIT, RDD::MEMORY_ALLOCATION_TYPE_CPU, frames_drawn);
++#ifdef STUDIO_FENCE_DIAGNOSTIC
++			if (studio_fence::active) {
++				studio_fence::require(transfer_worker->staging_buffer.id &&
++						driver->buffer_get_allocation_size(transfer_worker->staging_buffer) >= new_staging_buffer_size, "staging-allocation");
++				++studio_fence::active->allocations;
++			}
++#endif
+ 		}
+ 	}
+ 
+@@ -8102,6 +8140,16 @@ RenderingDevice::TransferWorker *RenderingDevice::_acquire_transfer_worker(uint3
+ }
+ 
+ void RenderingDevice::_release_transfer_worker(TransferWorker *p_transfer_worker) {
++#ifdef STUDIO_FENCE_DIAGNOSTIC
++	if (studio_fence::active && studio_fence::active->defer_release) {
++		// Only during isolated startup. Simulate an uploader still holding
++		// worker zero. The diagnostic releases it after worker one.
++		studio_fence::require(p_transfer_worker->index == 0 && !studio_fence::active->held, "first-release");
++		studio_fence::active->held = true;
++		studio_fence::active->defer_release = false;
++		return;
++	}
++#endif
+ 	p_transfer_worker->thread_mutex.unlock();
+ 
+ 	transfer_worker_pool_mutex.lock();
+@@ -8116,6 +8164,12 @@ void RenderingDevice::_end_transfer_worker(TransferWorker *p_transfer_worker) {
+ }
+ 
+ void RenderingDevice::_submit_transfer_worker(TransferWorker *p_transfer_worker, VectorView<RDD::SemaphoreID> p_signal_semaphores) {
++#ifdef STUDIO_FENCE_DIAGNOSTIC
++	if (studio_fence::active) {
++		studio_fence::require(p_signal_semaphores.size() == 1, "transfer-signal");
++		++studio_fence::active->transfer_submits;
++	}
++#endif
+ 	driver->command_queue_execute_and_present(transfer_queue, {}, p_transfer_worker->command_buffer, p_signal_semaphores, p_transfer_worker->command_fence, {});
+ 
+ 	for (uint32_t i = 0; i < p_signal_semaphores.size(); i++) {
+@@ -8132,6 +8186,17 @@ void RenderingDevice::_submit_transfer_worker(TransferWorker *p_transfer_worker,
+ }
+ 
+ void RenderingDevice::_wait_for_transfer_worker(TransferWorker *p_transfer_worker) {
++#ifdef STUDIO_FENCE_DIAGNOSTIC
++	if (studio_fence::Probe *probe = studio_fence::active) {
++		studio_fence::require(p_transfer_worker->submitted && !p_transfer_worker->recording, "wait-state");
++		if (probe->selecting) {
++			++probe->reuse_waits;
++			probe->reuse_index = p_transfer_worker->index;
++		} else {
++			++probe->drain_waits;
++		}
++	}
++#endif
+ 	driver->fence_wait(p_transfer_worker->command_fence);
+ 	driver->command_pool_reset(p_transfer_worker->command_pool);
+ 	p_transfer_worker->staging_buffer_size_in_use = 0;
+@@ -9615,6 +9680,119 @@ Error RenderingDevice::initialize(RenderingContextDriver *p_context, DisplayServ
+ 	// Find the best method available for VRS on the current hardware.
+ 	_vrs_detect_method();
+ 
++#ifdef STUDIO_FENCE_DIAGNOSTIC
++	// Only the disposable diagnostic player, before any loading threads.
++	const String fence_mode = OS::get_singleton()->get_environment("COMMAND_STUDIO_FENCE");
++	if (is_main_instance && !fence_mode.is_empty()) {
++		using studio_fence::require;
++		require(fence_mode == "control" || fence_mode == "candidate", "mode");
++		require(!studio_fence::active && driver->get_api_name() == "Vulkan" &&
++				main_queue_family.id == transfer_queue_family.id && main_queue && transfer_queue, "driver");
++		require(transfer_worker_pool_max_size >= 2 && transfer_worker_pool.size() >= 2 &&
++				transfer_worker_operation_used_by_draw.size() >= 2 &&
++				transfer_worker_pool_size == 0 && transfer_worker_pool_available_list.is_empty(), "pool");
++		require(frame == 0 && frames.size() > 0 && frames[0].transfer_worker_semaphores.size() >= 2 &&
++				frames[0].transfer_worker_semaphores[0] && frames[0].transfer_worker_semaphores[1] &&
++				frames[0].fence && !frames[0].fence_signaled && frames[0].semaphores_to_wait_on.is_empty() &&
++				frames[0].swap_chains_to_present.is_empty() && !draw_list.active &&
++				!compute_list.active && !raytracing_list.active, "frame");
++
++		studio_fence::Probe probe;
++		probe.candidate = fence_mode == "candidate";
++		studio_fence::active = &probe;
++		const char *arm = probe.candidate ? "candidate" : "control";
++		std::fprintf(stderr, "STUDIO_FENCE_BEGIN arm=%s workers=%u\n", arm, unsigned(transfer_worker_pool_max_size));
++		std::fflush(stderr);
++
++		// Nonempty creation data would let an integrated GPU bypass staging.
++		constexpr uint32_t sizes[] = { 32768, 16384, 24576 };
++		RID ids[3];
++		Vector<uint8_t> payload[3];
++		for (unsigned i = 0; i < 3; ++i) {
++			ids[i] = storage_buffer_create(sizes[i]);
++			require(ids[i].is_valid(), "create");
++			payload[i].resize(sizes[i]);
++			require(payload[i].size() == sizes[i], "payload-size");
++			uint8_t *out = payload[i].ptrw();
++			require(out != nullptr, "payload");
++			for (uint32_t j = 0; j < sizes[i]; ++j) {
++				out[j] = uint8_t((j * 73u) ^ (j >> 8) ^ (j >> 13) ^ (i * 97u + 11u));
++			}
++		}
++		auto upload = [&](unsigned i, unsigned expected) {
++			Buffer *dst = _get_buffer_from_owner(ids[i]);
++			require(dst && dst->driver_id && dst->draw_tracker && dst->size == sizes[i] &&
++					dst->alloc_type == RDD::MEMORY_ALLOCATION_TYPE_GPU &&
++					driver->buffer_get_allocation_size(dst->driver_id) >= sizes[i] &&
++					dst->transfer_worker_index == -1, "destination");
++			require(_buffer_initialize(dst, Span<uint8_t>(payload[i].ptr(), sizes[i]), 32) == OK, "upload");
++			require(dst->transfer_worker_index == int32_t(expected) && dst->transfer_worker_operation == (i == 2 ? 2u : 1u), "choice");
++		};
++		auto verify = [&](unsigned i) {
++			const Vector<uint8_t> actual = buffer_get_data(ids[i]);
++			require(actual.size() == sizes[i] && actual.ptr() &&
++					memcmp(actual.ptr(), payload[i].ptr(), sizes[i]) == 0, "readback");
++			probe.read_bytes += sizes[i];
++		};
++
++		probe.defer_release = true;
++		upload(0, 0);
++		require(probe.held && transfer_worker_pool_size == 1 && transfer_worker_pool_available_list.is_empty(), "hold");
++		upload(1, 1);
++		require(transfer_worker_pool_size == 2, "workers");
++		_release_transfer_worker(transfer_worker_pool[0]);
++		probe.held = false;
++
++		// Request the two real copies and wait for their dependent frame
++		// fences. Neither transfer fence must be consumed by this step.
++		verify(0);
++		verify(1);
++		require(transfer_worker_pool_available_list.size() == 2 && transfer_worker_pool_available_list[0] == 1 &&
++				transfer_worker_pool_available_list[1] == 0 && probe.allocations == 2 && !probe.growths &&
++				probe.transfer_submits == 2 && probe.resets == 2 && !probe.drain_waits, "priming");
++		for (unsigned i = 0; i < 2; ++i) {
++			TransferWorker *w = transfer_worker_pool[i];
++			require(w && w->submitted && !w->recording && w->staging_buffer_size_allocated == sizes[i] &&
++					w->staging_buffer_size_in_use == sizes[i] && w->operations_submitted == 1 &&
++					w->operations_processed == 0 && driver->fence_is_signaled(w->command_fence), "ready-precondition");
++		}
++
++		const unsigned chosen = probe.candidate ? 0 : 1;
++		probe.selecting = true;
++		upload(2, chosen);
++		probe.selecting = false;
++		TransferWorker *picked = transfer_worker_pool[chosen];
++		TransferWorker *other = transfer_worker_pool[1 - chosen];
++		require(probe.preflight == 2 && probe.queries == unsigned(probe.candidate) && probe.ready == probe.queries &&
++				probe.reuse_waits == 1 && probe.reuse_index == chosen && !probe.vk_reuse_wait_calls &&
++				probe.growths == (probe.candidate ? 0u : 1u) &&
++				probe.allocations == 2 + probe.growths && probe.resets == 3, "picker-counts");
++		require(!picked->submitted && picked->recording && picked->operations_processed == 1 &&
++				picked->staging_buffer_size_in_use == sizes[2] && picked->staging_buffer_size_allocated == sizes[0] &&
++				other->submitted && !other->recording && !other->operations_processed &&
++				other->staging_buffer_size_allocated == sizes[1 - chosen] &&
++				other->staging_buffer_size_in_use == sizes[1 - chosen], "reuse");
++		verify(2);
++		verify(0);
++		verify(1);
++		_wait_for_transfer_workers();
++		require(probe.transfer_submits == 3 && probe.vk_submits == 8 && probe.resets == 8 &&
++				probe.drain_waits == 2 && probe.read_bytes == 122880 &&
++				!picked->submitted && !other->submitted && picked->operations_processed == 2 &&
++				other->operations_processed == 1, "drain");
++		for (RID id : ids) {
++			free_rid(id);
++		}
++		studio_fence::active = nullptr;
++		std::fprintf(stderr, "STUDIO_FENCE_PASS arm=%s index=%u preflight=%u queries=%u ready=%u reuse_waits=%u "
++				"vk_reuse_waits=%u vk_waits=%u allocations=%u growths=%u transfers=%u submits=%u resets=%u drain=%u bytes=%u\n",
++				arm, probe.reuse_index, probe.preflight, probe.queries, probe.ready, probe.reuse_waits,
++				probe.vk_reuse_wait_calls, probe.vk_wait_calls, probe.allocations, probe.growths,
++				probe.transfer_submits, probe.vk_submits, probe.resets, probe.drain_waits, probe.read_bytes);
++		std::fflush(stderr);
++	}
++#endif
++
+ 	return OK;
+ }
+ 
+diff --git b/servers/rendering/studio_fence_diagnostic.h b/servers/rendering/studio_fence_diagnostic.h
+new file mode 100644
+index 0000000..f690a16
+--- /dev/null
++++ b/servers/rendering/studio_fence_diagnostic.h
+@@ -0,0 +1,43 @@
++#pragma once
++
++// Private, one-shot startup test. This header is absent from production builds.
++#include <cstdio>
++#include <cstdlib>
++
++namespace studio_fence {
++struct Probe {
++	bool candidate = false;
++	bool defer_release = false;
++	bool held = false;
++	bool selecting = false;
++	unsigned queries = 0;
++	unsigned ready = 0;
++	unsigned preflight = 0;
++	unsigned allocations = 0;
++	unsigned growths = 0;
++	unsigned transfer_submits = 0;
++	unsigned vk_submits = 0;
++	unsigned reuse_waits = 0;
++	unsigned drain_waits = 0;
++	unsigned reuse_index = 0;
++	unsigned vk_wait_calls = 0;
++	unsigned vk_reuse_wait_calls = 0;
++	unsigned resets = 0;
++	unsigned read_bytes = 0;
++};
++inline thread_local Probe *active = nullptr;
++
++// Only for a disposable process. Never re-enter the frame loop or try to
++// finalize a failed submission whose semaphore/fence might never signal.
++[[noreturn]] inline void stop(const char *p_reason) {
++	std::fprintf(stderr, "STUDIO_FENCE_FAIL reason=%s\n", p_reason);
++	std::fflush(stderr);
++	std::_Exit(78);
++}
++
++inline void require(bool p_ok, const char *p_reason) {
++	if (!p_ok) {
++		stop(p_reason);
++	}
++}
++} // namespace studio_fence

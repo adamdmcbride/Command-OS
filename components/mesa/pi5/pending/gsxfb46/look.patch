@@ -1,0 +1,37 @@
+--- a/src/gallium/drivers/v3d/patches/route.hpp
++++ b/src/gallium/drivers/v3d/patches/route.hpp
+@@ -37,6 +37,11 @@
+         Program nir(state->ir.nir);
+         if (!nir || nir->info.stage!=stage)return nullptr;
+         if(nir->xfb_info||state->stream_output.num_outputs){
++            fprintf(stderr,"TES_LINKED mask=%u valid=%u stride=%u,%u,%u\n",
++                    nir->xfb_info?unsigned(nir->xfb_info->buffers_written):0,
++                    unsigned(feedback::linked(*nir,state->stream_output)),
++                    unsigned(state->stream_output.stride[0]),unsigned(state->stream_output.stride[1]),
++                    unsigned(state->stream_output.stride[2]));
+             if(stage!=MESA_SHADER_TESS_EVAL||!feedback::linked(*nir,state->stream_output))
+                 return nullptr;
+         }
+@@ -75,12 +80,22 @@
+             state.last=PATCH_BAD_DRAW; return;
+         }
+         if (!state.evaluation || !state.width || state.width>32) {
++            fprintf(stderr,"TES_ABSENT\n");
+             state.last=PATCH_BAD_STAGE; return;
+         }
+         if (args?!args->draw_count:range->count<state.width) {state.last=PATCH_EMPTY;return;}
+         patch_bindings input{};
+         lookup(c,&input);
++        auto prior=state.batches,submitted=state.dispatched;
++        patch_bindings initial=input;
+         state.last=execute(c,state,input,*info,*range,args,id);
++        patch_bindings after{};
++        lookup(c,&after);
++        bool same=initial.target_count==after.target_count;
++        for(unsigned i=0;i<PIPE_MAX_SO_BUFFERS;++i)same&=initial.stream[i]==after.stream[i];
++        fprintf(stderr,"TES_RESULT status=%u before=%u live=%u restored=%u batch=%llu submit=%llu\n",
++            unsigned(state.last),initial.target_count,input.target_count,unsigned(same),
++            (unsigned long long)(state.batches-prior),(unsigned long long)(state.dispatched-submitted));
+     }
+     static bool install(pipe_context *c) {
+         if (!ready(c) || c->create_tcs_state || c->create_tes_state || c->bind_tcs_state ||

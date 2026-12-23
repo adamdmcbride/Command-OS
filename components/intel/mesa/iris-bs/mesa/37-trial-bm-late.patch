@@ -1,0 +1,90 @@
+--- a/src/intel/vulkan_hasvk/anv_command_check.cpp
++++ b/src/intel/vulkan_hasvk/anv_command_check.cpp
+@@ -116,3 +116,28 @@
+    return debug_get_bool_option("HASVK_HSW_DESCRIPTOR_INDEXING", false) ||
+           (rt_pipeline && debug_get_bool_option("HASVK_SWEEP", false));
+ }
++
++// This path relies on binding-table refresh at submit. Keep it private
++// even when the application has opted into the other indexing features.
++extern "C" bool
++anv_hsw_late_uniforms(bool is_haswell, bool indexing)
++{
++   return is_haswell && indexing &&
++          debug_get_bool_option("HASVK_HSW_LATE_UNIFORMS", false);
++}
++
++#include "compiler/elk/elk_compiler.h"
++
++// Filter before assigning the push-register budget. Preserve priority among
++// static ranges and avoid a hole that could hide a later, unrelated range.
++extern "C" void
++anv_hsw_filter_push_ranges(struct elk_ubo_range *ranges, unsigned late_mask)
++{
++   unsigned dst = 0;
++   for (unsigned i = 0; i < 4; ++i) {
++      if (ranges[i].length && !(late_mask & (1u << i)))
++         ranges[dst++] = ranges[i];
++   }
++   while (dst < 4)
++      ranges[dst++] = {};
++}
+--- a/src/intel/vulkan_hasvk/anv_command_check.h
++++ b/src/intel/vulkan_hasvk/anv_command_check.h
+@@ -9,7 +9,11 @@
+ #endif
+ 
+ bool anv_hsw_indexing_enabled(bool is_haswell, bool rt_pipeline);
++bool anv_hsw_late_uniforms(bool is_haswell, bool indexing);
+ 
++struct elk_ubo_range;
++void anv_hsw_filter_push_ranges(struct elk_ubo_range *ranges, unsigned late_mask);
++
+ enum anv_command_shader_allow {
+    ANV_COMMAND_ALLOW_INT64_ATOMICS     = 1 << 0,
+    ANV_COMMAND_ALLOW_FLOAT_ATOMIC_ADD  = 1 << 1,
+--- a/src/intel/vulkan_hasvk/anv_device.c
++++ b/src/intel/vulkan_hasvk/anv_device.c
+@@ -576,7 +576,9 @@
+       .shaderInputAttachmentArrayNonUniformIndexing       = pdevice->info.platform == INTEL_PLATFORM_HSW,
+       .shaderUniformTexelBufferArrayNonUniformIndexing    = pdevice->info.platform == INTEL_PLATFORM_HSW,
+       .shaderStorageTexelBufferArrayNonUniformIndexing    = pdevice->info.platform == INTEL_PLATFORM_HSW,
+-      .descriptorBindingUniformBufferUpdateAfterBind      = false,
++      .descriptorBindingUniformBufferUpdateAfterBind      = anv_hsw_late_uniforms(
++         pdevice->info.platform == INTEL_PLATFORM_HSW,
++         pdevice->vk.supported_extensions.EXT_descriptor_indexing),
+       .descriptorBindingSampledImageUpdateAfterBind       = pdevice->info.platform == INTEL_PLATFORM_HSW,
+       .descriptorBindingStorageImageUpdateAfterBind       = pdevice->info.platform == INTEL_PLATFORM_HSW,
+       .descriptorBindingStorageBufferUpdateAfterBind      = pdevice->info.platform == INTEL_PLATFORM_HSW,
+--- a/src/intel/vulkan_hasvk/anv_nir_compute_push_layout.c
++++ b/src/intel/vulkan_hasvk/anv_nir_compute_push_layout.c
+@@ -22,6 +22,7 @@
+  */
+ 
+ #include "anv_nir.h"
++#include "anv_command_check.h"
+ #include "nir_builder.h"
+ #include "compiler/elk/elk_nir.h"
+ #include "util/mesa-blake3.h"
+@@ -180,6 +181,21 @@
+ 
+    if (push_ubo_ranges) {
+       elk_nir_analyze_ubo_ranges(compiler, nir, prog_data->ubo_ranges);
++
++      /* Pushed UBO addresses are frozen during recording. Only late
++       * bindings need the binding-table fixups applied at submit. */
++      if (anv_hsw_late_uniforms(pdevice->info.platform == INTEL_PLATFORM_HSW,
++                                pdevice->vk.supported_extensions.EXT_descriptor_indexing)) {
++         unsigned late_mask = 0;
++         for (unsigned i = 0; i < 4; ++i) {
++            const struct elk_ubo_range *r = &prog_data->ubo_ranges[i];
++            if (r->length && (r->block >= map->surface_count ||
++                              map->surface_to_descriptor[r->block].update_after_bind))
++               late_mask |= 1u << i;
++         }
++         if (late_mask)
++            anv_hsw_filter_push_ranges(prog_data->ubo_ranges, late_mask);
++      }
+ 
+       /* The vec4 back-end pushes at most 32 regs while the scalar back-end
+        * pushes up to 64.  This is primarily because the scalar back-end has a

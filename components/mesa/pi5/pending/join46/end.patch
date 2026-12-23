@@ -1,0 +1,17 @@
+--- a/src/compiler/nir/nir_unlower_io_to_vars.c
++++ b/src/compiler/nir/nir_unlower_io_to_vars.c
+@@ -434,9 +434,11 @@
+                   elem_type = elem_type->fields.array;
+                   assert(!glsl_type_is_array(elem_type));
+ 
+-                  unsigned end_location = MAX2(iter_end_location,
+-                                               var_end_location);
+-                  unsigned new_num_slots = end_location - var->data.location;
++                  /* Keep the upper bound for subsequent merges that may
++                   * extend the lower bound of the same variable.
++                   */
++                  var_end_location = MAX2(iter_end_location, var_end_location);
++                  unsigned new_num_slots = var_end_location - var->data.location;
+ 
+                   /* The older array may carry live components before the
+                    * new base. Preserve its width when merging ranges.

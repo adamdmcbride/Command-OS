@@ -1,0 +1,43 @@
+diff --git a/src/gallium/drivers/v3d/register.cpp b/src/gallium/drivers/v3d/register.cpp
+--- a/src/gallium/drivers/v3d/register.cpp
++++ b/src/gallium/drivers/v3d/register.cpp
+@@ -80,3 +80,11 @@
+     std::fprintf(stderr,"ORDER %s mask=%u in=%u render=%u out=%u\n",
+                  cl?"CL":"CSD",mask,input,render,output);
+ }
++extern "C" void command_roles(unsigned phase,uint32_t id,const char *name){
++    if(!watched[0])return;
++    for(unsigned i=0;i<6;++i){
++        if(id!=watched[i])continue;
++        std::fprintf(stderr,"ROLE phase=%u bit=%u handle=%u name=%s\n",
++                     phase,i,id,name?name:"unknown");
++    }
++}
+diff --git a/src/gallium/drivers/v3d/v3d_job.c b/src/gallium/drivers/v3d/v3d_job.c
+--- a/src/gallium/drivers/v3d/v3d_job.c
++++ b/src/gallium/drivers/v3d/v3d_job.c
+@@ -645,6 +645,12 @@
+ 
+         enable_double_buffer_mode(job);
+ 
++        extern void command_roles(unsigned, uint32_t, const char *);
++        set_foreach(job->bos, e) {
++                const struct v3d_bo *bo = e->key;
++                command_roles(0, bo->handle, bo->name);
++        }
++
+         alloc_tile_state(job);
+ 
+         v3d_X(devinfo, emit_rcl)(job);
+@@ -708,6 +714,11 @@
+ 
+         v3d_clif_dump(v3d, job);
+ 
++        set_foreach(job->bos, e) {
++                const struct v3d_bo *bo = e->key;
++                command_roles(1, bo->handle, bo->name);
++        }
++
+         if (!V3D_DBG(NORAST)) {
+                 int ret;
+                 ret = v3d_ioctl(v3d->fd, DRM_IOCTL_V3D_SUBMIT_CL, &job->submit);

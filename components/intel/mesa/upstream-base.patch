@@ -1,0 +1,2986 @@
+diff --git a/src/intel/compiler/elk/elk_compiler.c b/src/intel/compiler/elk/elk_compiler.c
+index 35ab7994a4b866a5601ef281a17fbdfece473a7c..767493f3f31dce987f1b8ae03ff111ab7a9a1889 100644
+--- a/src/intel/compiler/elk/elk_compiler.c
++++ b/src/intel/compiler/elk/elk_compiler.c
+@@ -81,6 +81,10 @@ elk_compiler_create(void *mem_ctx, const struct intel_device_info *devinfo)
+          int64_options |= nir_lower_usub_sat64;
+       } else {
+          *nir_options = elk_vector_nir_options;
++         /* Avoid expanding nested geometry loops past the Haswell branch
++          * range. Small loops still use the normal unroller. */
++         if (devinfo->platform == INTEL_PLATFORM_HSW && i == MESA_SHADER_GEOMETRY)
++            nir_options->max_unroll_iterations = 8;
+       }
+ 
+       /* Prior to Gfx6, there are no three source operations, and Gfx11 loses
+diff --git a/src/intel/compiler/elk/elk_eu.h b/src/intel/compiler/elk/elk_eu.h
+index 1d56ed409f09df900e66ae9f69a27232a81f5af8..ced1c2fb6e73ec689dc7ba9a77293eced64e6ad2 100644
+--- a/src/intel/compiler/elk/elk_eu.h
++++ b/src/intel/compiler/elk/elk_eu.h
+@@ -1768,6 +1768,11 @@ void elk_CMPN(struct elk_codegen *p,
+               struct elk_reg src0,
+               struct elk_reg src1);
+ 
++void
++elk_send_indirect_surface_message(struct elk_codegen *p, unsigned sfid,
++                                  struct elk_reg dst, struct elk_reg payload,
++                                  struct elk_reg surface, unsigned desc_imm);
++
+ void
+ elk_untyped_atomic(struct elk_codegen *p,
+                    struct elk_reg dst,
+diff --git a/src/intel/compiler/elk/elk_eu_emit.c b/src/intel/compiler/elk/elk_eu_emit.c
+index c6655243398079fd469b3b4c1b65481aa6f3233e..c520eff363d9490cf35889610c3c255c0940494f 100644
+--- a/src/intel/compiler/elk/elk_eu_emit.c
++++ b/src/intel/compiler/elk/elk_eu_emit.c
+@@ -2439,7 +2439,7 @@ elk_send_indirect_message(struct elk_codegen *p,
+    elk_inst_set_eot(devinfo, send, eot);
+ }
+ 
+-static void
++void
+ elk_send_indirect_surface_message(struct elk_codegen *p,
+                                   unsigned sfid,
+                                   struct elk_reg dst,
+diff --git a/src/intel/compiler/elk/elk_nir.c b/src/intel/compiler/elk/elk_nir.c
+index b4eae57aea968e725850e05dc14b8e6eeda67a13..5f04df94b5392d3dc993a42903d74a2e72377a40 100644
+--- a/src/intel/compiler/elk/elk_nir.c
++++ b/src/intel/compiler/elk/elk_nir.c
+@@ -753,7 +753,9 @@ elk_nir_optimize(nir_shader *nir, bool is_scalar,
+          .discard_ok = true,
+       };
+       OPT(nir_opt_peephole_select, &peephole_discard_options);
+-      if (nir->options->max_unroll_iterations != 0) {
++      if (nir->options->max_unroll_iterations != 0 &&
++          !(devinfo->platform == INTEL_PLATFORM_HSW &&
++            ((nir->info.bit_sizes_float | nir->info.bit_sizes_int) & (8 | 16)))) {
+          OPT(nir_opt_loop_unroll);
+       }
+       OPT(nir_opt_remove_phis);
+@@ -958,6 +960,16 @@ lower_txd_cb(const nir_tex_instr *tex, const void *data)
+    return false;
+ }
+ 
++static bool
++hsw_f64_dot(const nir_instr *instr, UNUSED const void *data)
++{
++   if (instr->type != nir_instr_type_alu)
++      return false;
++   const nir_alu_instr *a = nir_instr_as_alu(instr);
++   return a->def.bit_size == 64 &&
++          (a->op == nir_op_fdot2 || a->op == nir_op_fdot3 || a->op == nir_op_fdot4);
++}
++
+ /* Does some simple lowering and runs the standard suite of optimizations
+  *
+  * This is intended to be called more-or-less directly after you get the
+@@ -976,6 +988,8 @@ elk_preprocess_nir(const struct elk_compiler *compiler, nir_shader *nir,
+    nir_validate_ssa_dominance(nir, "before elk_preprocess_nir");
+ 
+    OPT(nir_lower_frexp);
++   if (!is_scalar && devinfo->platform == INTEL_PLATFORM_HSW)
++      OPT(nir_lower_alu_to_scalar, hsw_f64_dot, NULL);
+ 
+    if (is_scalar) {
+       OPT(nir_lower_alu_to_scalar, NULL, NULL);
+@@ -1067,6 +1081,9 @@ elk_preprocess_nir(const struct elk_compiler *compiler, nir_shader *nir,
+       .lower_elect = true,
+       .lower_inverse_ballot = true,
+       .lower_rotate_to_shuffle = true,
++      .lower_reduce = devinfo->platform == INTEL_PLATFORM_HSW,
++      .lower_boolean_reduce = devinfo->platform == INTEL_PLATFORM_HSW,
++      .lower_shuffle_to_32bit = devinfo->platform == INTEL_PLATFORM_HSW,
+    };
+    OPT(nir_lower_subgroups, &subgroups_options);
+ 
+@@ -1315,6 +1332,19 @@ get_mem_access_size_align(nir_intrinsic_op intrin, uint8_t bytes,
+ {
+    const uint32_t align = nir_combined_align(align_mul, align_offset);
+ 
++   if (cb_data && (intrin == nir_intrinsic_load_ubo ||
++                   (!*(const bool *)cb_data &&
++                    (intrin == nir_intrinsic_load_ssbo ||
++                     intrin == nir_intrinsic_store_ssbo))) &&
++       (align < 4 || bytes < 4)) {
++      return (nir_mem_access_size_align) {
++         .bit_size = 32,
++         .num_components = 1,
++         .align = 4,
++         .shift = nir_mem_access_shift_method_scalar,
++      };
++   }
++
+    switch (intrin) {
+    case nir_intrinsic_load_ssbo:
+    case nir_intrinsic_load_shared:
+@@ -1413,6 +1443,11 @@ elk_vectorize_lower_mem_access(nir_shader *nir,
+                nir_var_mem_shared,
+       .callback = get_mem_access_size_align,
+    };
++   if (compiler->devinfo->platform == INTEL_PLATFORM_HSW) {
++      mem_access_options.modes |= nir_var_mem_ubo;
++      mem_access_options.cb_data = (void *)&is_scalar;
++      mem_access_options.may_lower_unaligned_stores_to_atomics = !is_scalar;
++   }
+    OPT(nir_lower_mem_access_bit_sizes, &mem_access_options);
+ 
+    while (progress) {
+@@ -1427,6 +1462,184 @@ elk_vectorize_lower_mem_access(nir_shader *nir,
+    }
+ }
+ 
++static unsigned
++hsw_vec4_int_width(const nir_instr *instr, UNUSED void *data)
++{
++   /* Keep values merged at control-flow joins in full-width registers. */
++   if (instr->type == nir_instr_type_phi) {
++      const unsigned bits = nir_instr_as_phi(instr)->def.bit_size;
++      return bits == 8 || bits == 16 ? 32 : 0;
++   }
++   if (instr->type != nir_instr_type_alu)
++      return 0;
++   const nir_alu_instr *alu = nir_instr_as_alu(instr);
++   /* Comparisons have boolean destinations. Inspect the operands so
++    * narrow values never reach the Haswell Align16 compare path. Let NIR
++    * preserve signedness and vector reduction semantics while widening.
++    */
++   switch (alu->op) {
++   case nir_op_ieq:
++   case nir_op_ine:
++   case nir_op_ilt:
++   case nir_op_ige:
++   case nir_op_ult:
++   case nir_op_uge:
++   case nir_op_ball_iequal2:
++   case nir_op_ball_iequal3:
++   case nir_op_ball_iequal4:
++   case nir_op_bany_inequal2:
++   case nir_op_bany_inequal3:
++   case nir_op_bany_inequal4: {
++      const unsigned bits = alu->src[0].src.ssa->bit_size;
++      return bits == 8 || bits == 16 ? 32 : 0;
++   }
++   default:
++      break;
++   }
++   if (alu->def.bit_size != 8 && alu->def.bit_size != 16)
++      return 0;
++   switch (alu->op) {
++   case nir_op_umin:
++   case nir_op_umax:
++   case nir_op_imin:
++   case nir_op_imax:
++   case nir_op_bcsel:
++   case nir_op_ior:
++   case nir_op_ixor:
++   case nir_op_iand:
++   case nir_op_ishl:
++   case nir_op_ishr:
++   case nir_op_ushr:
++   case nir_op_iadd:
++   case nir_op_imul:
++   case nir_op_isub:
++   case nir_op_ineg:
++   case nir_op_inot:
++      return 32;
++   default:
++      return 0;
++   }
++}
++
++static nir_def *
++hsw_vec4_word(nir_builder *b, const nir_alu_src *input, unsigned lane,
++              unsigned depth)
++{
++   for (; depth < 64; depth++) {
++      const unsigned c = input->swizzle[lane];
++      const unsigned width = input->src.ssa->bit_size;
++      if (width == 32)
++         return nir_channel(b, input->src.ssa, c);
++      if (width != 16 && width != 8)
++         return NULL;
++      if (nir_src_is_const(input->src))
++         return nir_imm_int(b, nir_src_comp_as_uint(input->src, c));
++      nir_alu_instr *src = nir_src_as_alu(input->src);
++      if (!src)
++         return NULL;
++      if (nir_op_is_vec(src->op)) {
++         input = &src->src[c];
++         lane = 0;
++         continue;
++      }
++      if (src->op == nir_op_mov) {
++         input = &src->src[0];
++         lane = c;
++         continue;
++      }
++      unsigned from = src->src[0].src.ssa->bit_size;
++      if (from != 32) {
++         if ((from != 8 && from != 16) ||
++             (src->op != nir_op_i2i16 && src->op != nir_op_u2u16 &&
++              src->op != nir_op_i2i8 && src->op != nir_op_u2u8))
++            return NULL;
++         nir_def *v = hsw_vec4_word(b, &src->src[0], c, depth + 1);
++         if (!v)
++            return NULL;
++         if (width > from && src->op == nir_op_i2i16)
++            v = nir_ishr_imm(b, nir_ishl_imm(b, v, 32 - from), 32 - from);
++         return nir_iand_imm(b, v, BITFIELD_MASK(width));
++      }
++      unsigned shift = 0;
++      switch (src->op) {
++      case nir_op_f2f16:
++      case nir_op_f2f16_rtne:
++      case nir_op_f2f16_rtz: {
++         nir_def *f = nir_channel(b, src->src[0].src.ssa, src->src[0].swizzle[c]);
++         nir_def *half = nir_pack_half_2x16(b, nir_vec2(b, f, nir_imm_float(b, 0)));
++         if (src->op == nir_op_f2f16_rtz ||
++             (src->op == nir_op_f2f16 &&
++              (b->shader->info.float_controls_execution_mode & FLOAT_CONTROLS_ROUNDING_MODE_RTZ_FP16))) {
++            nir_def *expanded = nir_channel(b, nir_unpack_half_2x16(b, half), 0);
++            nir_def *over = nir_flt(b, nir_fabs(b, f), nir_fabs(b, expanded));
++            half = nir_bcsel(b, over, nir_iadd_imm(b, half, -1), half);
++         }
++         return half;
++      }
++      case nir_op_unpack_32_2x16_split_y:
++         shift = 16;
++         break;
++      case nir_op_unpack_32_2x16_split_x:
++      case nir_op_u2u16:
++      case nir_op_u2u8:
++      case nir_op_i2i16:
++      case nir_op_i2i8:
++         break;
++      default:
++         return NULL;
++      }
++      nir_def *word = nir_channel(b, src->src[0].src.ssa, src->src[0].swizzle[c]);
++      if (shift)
++         word = nir_ushr_imm(b, word, shift);
++      return nir_iand_imm(b, word, BITFIELD_MASK(width));
++   }
++   return NULL;
++}
++
++static bool
++hsw_vec4_extend(nir_builder *b, nir_alu_instr *alu, UNUSED void *data)
++{
++   if (alu->def.bit_size != 32)
++      return false;
++   const unsigned bits = alu->src[0].src.ssa->bit_size;
++   if (bits != 8 && bits != 16)
++      return false;
++   unsigned parts = 1;
++   switch (alu->op) {
++   case nir_op_i2i32:
++   case nir_op_u2u32:
++   case nir_op_f2f32:
++      break;
++   case nir_op_pack_32_2x16_split:
++   case nir_op_pack_32_4x8_split:
++      parts = 32 / bits;
++      break;
++   default:
++      return false;
++   }
++
++   b->cursor = nir_before_instr(&alu->instr);
++   nir_def *out[NIR_MAX_VEC_COMPONENTS];
++   for (unsigned i = 0; i < alu->def.num_components; i++) {
++      nir_def *v = hsw_vec4_word(b, &alu->src[0], i, 0);
++      if (!v)
++         return false;
++      for (unsigned j = 1; j < parts; j++) {
++         nir_def *hi = hsw_vec4_word(b, &alu->src[j], i, 0);
++         if (!hi)
++            return false;
++         v = nir_ior(b, v, nir_ishl_imm(b, hi, bits * j));
++      }
++      if (alu->op == nir_op_i2i32)
++         v = nir_ishr_imm(b, nir_ishl_imm(b, v, 32 - bits), 32 - bits);
++      if (alu->op == nir_op_f2f32)
++         v = nir_channel(b, nir_unpack_half_2x16(b, v), 0);
++      out[i] = v;
++   }
++   nir_def_rewrite_uses(&alu->def, nir_vec(b, out, alu->def.num_components));
++   return true;
++}
++
+ static bool
+ nir_shader_has_local_variables(const nir_shader *nir)
+ {
+@@ -1438,6 +1651,100 @@ nir_shader_has_local_variables(const nir_shader *nir)
+    return false;
+ }
+ 
++static bool
++lower_16bit_io_instr(nir_builder *b, nir_intrinsic_instr *intrin, void *data)
++{
++   const nir_variable_mode *mode = data;
++
++   switch (intrin->intrinsic) {
++   case nir_intrinsic_load_input:
++   case nir_intrinsic_load_interpolated_input:
++   case nir_intrinsic_load_per_primitive_input:
++   case nir_intrinsic_load_per_primitive_output:
++   case nir_intrinsic_load_per_vertex_input:
++   case nir_intrinsic_load_per_vertex_output: {
++      if ((*mode & nir_var_shader_in) == 0)
++         return false;
++
++      nir_alu_type type = nir_intrinsic_dest_type(intrin);
++      unsigned bit_size = intrin->def.bit_size;
++      if (bit_size != 16)
++         return false;
++
++      b->cursor = nir_after_instr(&intrin->instr);
++      intrin->def.bit_size = 32;
++      nir_intrinsic_set_dest_type(intrin,
++                                  nir_alu_type_get_base_type(type) | 32);
++
++      nir_def *new_val =
++         (type & nir_type_float) ? nir_f2fN(b, &intrin->def, bit_size) :
++         (type & nir_type_int)   ? nir_i2iN(b, &intrin->def, bit_size) :
++         nir_u2uN(b, &intrin->def, bit_size);
++      nir_def_rewrite_uses_after(&intrin->def, new_val);
++      return true;
++   }
++   case nir_intrinsic_store_output:
++   case nir_intrinsic_store_per_primitive_output:
++   case nir_intrinsic_store_per_vertex_output: {
++      if ((*mode & nir_var_shader_out) == 0)
++         return false;
++
++      nir_src *src = nir_get_io_data_src(intrin);
++      if (src->ssa->bit_size != 16)
++         return false;
++
++      b->cursor = nir_before_instr(&intrin->instr);
++      nir_alu_type type = nir_intrinsic_src_type(intrin);
++      nir_intrinsic_set_src_type(
++         intrin,
++         nir_alu_type_get_base_type(type) | 32);
++      nir_def *new_val =
++         (type & nir_type_float) ? nir_f2f32(b, src->ssa) :
++         (type & nir_type_int)   ? nir_i2i32(b, src->ssa) :
++         nir_u2u32(b, src->ssa);
++      nir_src_rewrite(src, new_val);
++      return true;
++   }
++   default:
++      return false;
++   }
++}
++
++static bool
++hsw_nir_lower_16bit_io(nir_shader *nir, nir_variable_mode mode)
++{
++   return nir_shader_intrinsics_pass(nir, lower_16bit_io_instr,
++                                     nir_metadata_control_flow,
++                                     &mode);
++}
++static bool
++hsw_narrow_cast(nir_builder *b, nir_alu_instr *alu, UNUSED void *data)
++{
++   const nir_op op = alu->op;
++   if ((op == nir_op_i2f64 || op == nir_op_u2f64 ||
++        op == nir_op_i2f32 || op == nir_op_u2f32) &&
++       alu->src[0].src.ssa->bit_size < 32) {
++      b->cursor = nir_before_instr(&alu->instr);
++      nir_def *src = nir_ssa_for_alu_src(b, alu, 0);
++      const unsigned bits = alu->def.bit_size;
++      nir_def *result = op == nir_op_i2f64 || op == nir_op_i2f32 ?
++                        nir_i2fN(b, nir_i2i32(b, src), bits) :
++                        nir_u2fN(b, nir_u2u32(b, src), bits);
++      nir_def_rewrite_uses(&alu->def, result);
++      return true;
++   }
++   if (op != nir_op_f2i16 && op != nir_op_f2u16 &&
++       op != nir_op_f2i8 && op != nir_op_f2u8)
++      return false;
++
++   b->cursor = nir_before_instr(&alu->instr);
++   nir_def *src = nir_ssa_for_alu_src(b, alu, 0);
++   nir_def *word = op == nir_op_f2i16 || op == nir_op_f2i8 ?
++                   nir_f2i32(b, src) : nir_f2u32(b, src);
++   nir_def_rewrite_uses(&alu->def, nir_u2uN(b, word, alu->def.bit_size));
++   return true;
++}
++
+ /* Prepare the given shader for codegen
+  *
+  * This function is intended to be called right before going into the actual
+@@ -1456,6 +1763,8 @@ elk_postprocess_nir(nir_shader *nir, const struct elk_compiler *compiler,
+    UNUSED bool progress; /* Written by OPT */
+ 
+    OPT(intel_nir_lower_sparse_intrinsics, false);
++   if (devinfo->platform == INTEL_PLATFORM_HSW)
++      OPT(hsw_nir_lower_16bit_io, nir_var_shader_in | nir_var_shader_out);
+ 
+    OPT(nir_lower_bit_size, lower_bit_size_callback, (void *)compiler);
+ 
+@@ -1602,6 +1911,15 @@ elk_postprocess_nir(nir_shader *nir, const struct elk_compiler *compiler,
+       OPT(intel_nir_lower_non_uniform_barycentric_at_sample);
+    }
+ 
++   if (!is_scalar && devinfo->platform == INTEL_PLATFORM_HSW) {
++      OPT(nir_shader_alu_pass, hsw_narrow_cast, nir_metadata_control_flow, NULL);
++      OPT(nir_lower_bit_size, hsw_vec4_int_width, NULL);
++      OPT(nir_opt_copy_prop);
++      OPT(nir_opt_dce);
++      OPT(nir_shader_alu_pass, hsw_vec4_extend, nir_metadata_control_flow, NULL);
++      OPT(nir_opt_constant_folding);
++      OPT(nir_opt_cse);
++   }
+    OPT(nir_lower_bool_to_int32);
+    OPT(nir_opt_copy_prop);
+    OPT(nir_opt_dce);
+diff --git a/src/intel/compiler/elk/elk_vec4_generator.cpp b/src/intel/compiler/elk/elk_vec4_generator.cpp
+index 9b5af9c9bb053a7a4f4f5f1711456b867d03d5df..02af2e19255c44e09c218b09b2ba2a2a4a02ecdc 100644
+--- a/src/intel/compiler/elk/elk_vec4_generator.cpp
++++ b/src/intel/compiler/elk/elk_vec4_generator.cpp
+@@ -1804,7 +1804,16 @@ generate_code(struct elk_codegen *p,
+          break;
+ 
+       case ELK_SHADER_OPCODE_GET_BUFFER_SIZE:
+-         generate_get_buffer_size(p, inst, dst, src[0], src[1]);
++         if (src[1].file != ELK_IMMEDIATE_VALUE && devinfo->verx10 == 75) {
++            const unsigned desc = elk_message_desc(devinfo, 1, 1, false) |
++               elk_sampler_desc(devinfo, 0, 0, GFX5_SAMPLER_MESSAGE_SAMPLE_RESINFO,
++                                ELK_SAMPLER_SIMD_MODE_SIMD4X2,
++                                ELK_SAMPLER_RETURN_FORMAT_SINT32);
++            elk_send_indirect_surface_message(p, ELK_SFID_SAMPLER, dst,
++                                              elk_message_reg(inst->base_mrf), src[1], desc);
++         } else {
++            generate_get_buffer_size(p, inst, dst, src[0], src[1]);
++         }
+          send_count++;
+          break;
+ 
+@@ -1895,6 +1904,14 @@ generate_code(struct elk_codegen *p,
+          break;
+ 
+       case ELK_VEC4_OPCODE_UNTYPED_ATOMIC:
++         if (inst->header_size && devinfo->verx10 == 75) {
++            const unsigned desc = elk_message_desc(devinfo, inst->mlen, !inst->dst.is_null(), true) |
++               elk_dp_typed_atomic_desc(devinfo, 0, 0, src[2].ud, !inst->dst.is_null());
++            elk_send_indirect_surface_message(p, HSW_SFID_DATAPORT_DATA_CACHE_1,
++               dst, src[0], src[1], desc);
++            send_count++;
++            break;
++         }
+          assert(src[2].file == ELK_IMMEDIATE_VALUE);
+          elk_untyped_atomic(p, dst, src[0], src[1], src[2].ud, inst->mlen,
+                             !inst->dst.is_null(), inst->header_size);
+@@ -1902,6 +1919,14 @@ generate_code(struct elk_codegen *p,
+          break;
+ 
+       case ELK_VEC4_OPCODE_UNTYPED_SURFACE_READ:
++         if (inst->header_size && devinfo->verx10 == 75) {
++            const unsigned desc = elk_message_desc(devinfo, inst->mlen, 1, true) |
++               elk_dp_typed_surface_rw_desc(devinfo, 0, 0, src[2].ud, false);
++            elk_send_indirect_surface_message(p, HSW_SFID_DATAPORT_DATA_CACHE_1,
++               dst, src[0], src[1], desc);
++            send_count++;
++            break;
++         }
+          assert(!inst->header_size);
+          assert(src[2].file == ELK_IMMEDIATE_VALUE);
+          elk_untyped_surface_read(p, dst, src[0], src[1], inst->mlen,
+@@ -1910,6 +1935,14 @@ generate_code(struct elk_codegen *p,
+          break;
+ 
+       case ELK_VEC4_OPCODE_UNTYPED_SURFACE_WRITE:
++         if (inst->header_size && devinfo->verx10 == 75) {
++            const unsigned desc = elk_message_desc(devinfo, inst->mlen, 0, true) |
++               elk_dp_typed_surface_rw_desc(devinfo, 0, 0, src[2].ud, true);
++            elk_send_indirect_surface_message(p, HSW_SFID_DATAPORT_DATA_CACHE_1,
++               elk_writemask(elk_null_reg(), WRITEMASK_XYZW), src[0], src[1], desc);
++            send_count++;
++            break;
++         }
+          assert(src[2].file == ELK_IMMEDIATE_VALUE);
+          elk_untyped_surface_write(p, src[0], src[1], inst->mlen,
+                                    src[2].ud, inst->header_size);
+@@ -2172,6 +2205,10 @@ generate_code(struct elk_codegen *p,
+          elk_DIM(p, dst, retype(src[0], ELK_REGISTER_TYPE_F));
+          break;
+ 
++      case ELK_SHADER_OPCODE_FLOAT_CONTROL_MODE:
++         elk_float_controls_mode(p, src[0].d, src[1].d);
++         break;
++
+       case ELK_SHADER_OPCODE_RND_MODE: {
+          assert(src[0].file == ELK_IMMEDIATE_VALUE);
+          /*
+diff --git a/src/intel/compiler/elk/elk_vec4_nir.cpp b/src/intel/compiler/elk/elk_vec4_nir.cpp
+index 1f3b27abce4cce18ffe1d9daeb6c5b3abea5f967..7977b30acb9baefc389ec36c21d62dc61f7e9381 100644
+--- a/src/intel/compiler/elk/elk_vec4_nir.cpp
++++ b/src/intel/compiler/elk/elk_vec4_nir.cpp
+@@ -274,17 +274,6 @@ elk_setup_imm_df(const vec4_builder &bld, double v)
+    const intel_device_info *devinfo = bld.shader->devinfo;
+    assert(devinfo->ver == 7);
+ 
+-   /* gfx7.5 does not support DF immediates straightforward but the DIM
+-    * instruction allows to set the 64-bit immediate value.
+-    */
+-   if (devinfo->verx10 == 75) {
+-      const vec4_builder ubld = bld.exec_all();
+-      const dst_reg dst = bld.vgrf(ELK_REGISTER_TYPE_DF);
+-      ubld.DIM(dst, elk_imm_df(v));
+-      return swizzle(src_reg(dst), ELK_SWIZZLE_XXXX);
+-   }
+-
+-   /* gfx7 does not support DF immediates */
+    union {
+       double d;
+       struct {
+@@ -372,6 +361,13 @@ vec4_visitor::get_nir_ssbo_intrinsic_index(nir_intrinsic_instr *instr)
+    if (nir_src_is_const(instr->src[src])) {
+       return elk_imm_ud(nir_src_as_uint(instr->src[src]));
+    } else {
++      /* The untyped send builder already picks the live SIMD4x2 half.
++       * Repeating the broadcast can select an unwritten upper half when
++       * only the second tessellation invocation is active. */
++      if (devinfo->platform == INTEL_PLATFORM_HSW && stage == MESA_SHADER_TESS_EVAL &&
++          (instr->intrinsic == nir_intrinsic_load_ssbo ||
++           instr->intrinsic == nir_intrinsic_store_ssbo))
++         return get_nir_src(instr->src[src]);
+       return emit_uniformize(get_nir_src(instr->src[src]));
+    }
+ }
+@@ -435,10 +431,9 @@ vec4_visitor::nir_emit_intrinsic(nir_intrinsic_instr *instr)
+       break;
+    }
+ 
++   case nir_intrinsic_image_size:
+    case nir_intrinsic_get_ssbo_size: {
+       assert(nir_src_num_components(instr->src[0]) == 1);
+-      unsigned ssbo_index = nir_src_is_const(instr->src[0]) ?
+-                            nir_src_as_uint(instr->src[0]) : 0;
+ 
+       dst_reg result_dst = get_nir_def(instr->def);
+       vec4_instruction *inst = new(mem_ctx)
+@@ -446,7 +441,7 @@ vec4_visitor::nir_emit_intrinsic(nir_intrinsic_instr *instr)
+ 
+       inst->base_mrf = 2;
+       inst->mlen = 1; /* always at least one */
+-      inst->src[1] = elk_imm_ud(ssbo_index);
++      inst->src[1] = get_nir_ssbo_intrinsic_index(instr);
+ 
+       /* MRF for the first parameter */
+       src_reg lod = elk_imm_d(0);
+@@ -458,6 +453,74 @@ vec4_visitor::nir_emit_intrinsic(nir_intrinsic_instr *instr)
+       break;
+    }
+ 
++   case nir_intrinsic_image_load:
++   case nir_intrinsic_image_store:
++   case nir_intrinsic_image_atomic:
++   case nir_intrinsic_image_atomic_swap: {
++      assert(devinfo->verx10 == 75);
++      const bool store = instr->intrinsic == nir_intrinsic_image_store;
++      const bool load = instr->intrinsic == nir_intrinsic_image_load;
++      const bool atomic = !store && !load;
++      const vec4_builder bld = vec4_builder(this).at_end()
++         .annotate(current_annotation, base_ir);
++      const src_reg surface = get_nir_ssbo_intrinsic_index(instr);
++      const unsigned dims = nir_image_intrinsic_coord_components(instr);
++      const unsigned arg = atomic ?
++         lsc_op_to_legacy_atomic(elk_lsc_aop_for_nir_intrinsic(instr)) :
++         instr->num_components;
++      const bool has_data = store || (atomic && arg != ELK_AOP_INC &&
++         arg != ELK_AOP_DEC && arg != ELK_AOP_PREDEC);
++      const unsigned len = 2 + has_data;
++      const dst_reg payload = bld.vgrf(ELK_REGISTER_TYPE_UD, len);
++      bld.exec_all().MOV(payload, elk_imm_ud(0));
++      bld.exec_all().MOV(writemask(payload, WRITEMASK_W), elk_imm_ud(0xffff));
++      dst_reg coord = offset(payload, 8, 1);
++      bld.MOV(coord, elk_imm_ud(0));
++      bld.MOV(writemask(coord, (1u << dims) - 1),
++              retype(get_nir_src(instr->src[1], dims), ELK_REGISTER_TYPE_UD));
++      if (has_data) {
++         dst_reg data = offset(payload, 8, 2);
++         unsigned n = store ? instr->num_components : 1;
++         bld.MOV(data, elk_imm_ud(0));
++         bld.MOV(writemask(data, (1u << n) - 1),
++                 retype(get_nir_src(instr->src[3], n), ELK_REGISTER_TYPE_UD));
++         if (atomic && arg == ELK_AOP_CMPWR)
++            bld.MOV(writemask(data, WRITEMASK_Y),
++                    retype(get_nir_src(instr->src[4], 1), ELK_REGISTER_TYPE_UD));
++      }
++      const auto opcode = atomic ? ELK_VEC4_OPCODE_UNTYPED_ATOMIC :
++         store ? ELK_VEC4_OPCODE_UNTYPED_SURFACE_WRITE : ELK_VEC4_OPCODE_UNTYPED_SURFACE_READ;
++      const dst_reg result = bld.vgrf(ELK_REGISTER_TYPE_UD, store ? 0 : 1);
++      auto *msg = bld.emit(opcode, result, src_reg(payload), surface, elk_imm_ud(arg));
++      msg->header_size = 1;
++      msg->mlen = len;
++      msg->size_written = store ? 0 : REG_SIZE;
++      if (!store) {
++         dest = get_nir_def(instr->def);
++         src_reg value(result);
++         value.type = dest.type;
++         value.swizzle = elk_swizzle_for_size(instr->def.num_components);
++         bld.MOV(dest, value);
++      }
++      break;
++   }
++   case nir_intrinsic_image_load_raw_intel:
++   case nir_intrinsic_image_store_raw_intel: {
++      const vec4_builder bld = vec4_builder(this).at_end().annotate(current_annotation, base_ir);
++      src_reg index = get_nir_ssbo_intrinsic_index(instr);
++      src_reg addr = retype(get_nir_src(instr->src[1], 1), ELK_REGISTER_TYPE_UD);
++      if (instr->intrinsic == nir_intrinsic_image_load_raw_intel) {
++         dest = get_nir_def(instr->def);
++         src_reg res = emit_untyped_read(bld, index, addr, 1, instr->num_components);
++         res.type = dest.type;
++         res.swizzle = elk_swizzle_for_size(instr->num_components);
++         bld.MOV(dest, res);
++      } else {
++         emit_untyped_write(bld, index, addr, get_nir_src(instr->src[2], instr->num_components),
++                            1, instr->num_components);
++      }
++      break;
++   }
+    case nir_intrinsic_store_ssbo: {
+       assert(devinfo->ver == 7);
+ 
+@@ -1136,6 +1199,15 @@ vec4_visitor::nir_emit_alu(nir_alu_instr *instr)
+       inst = emit(MOV(dst, op[0]));
+       break;
+ 
++   case nir_op_fadd_rtne: {
++      const bool restore = nir_has_any_rounding_mode_rtz(nir->info.float_controls_execution_mode);
++      if (restore)
++         vec4_builder(this).at_end().exec_all().emit(ELK_SHADER_OPCODE_RND_MODE, dst_null_ud(), elk_imm_d(ELK_RND_MODE_RTNE));
++      inst = emit(ADD(dst, op[0], op[1]));
++      if (restore)
++         emit_shader_float_controls_execution_mode();
++      break;
++   }
+    case nir_op_iadd:
+       assert(instr->def.bit_size < 64);
+       FALLTHROUGH;
+diff --git a/src/intel/compiler/elk/elk_vec4_visitor.cpp b/src/intel/compiler/elk/elk_vec4_visitor.cpp
+index 0666bd62312b025f87fd0ee8ec31cf32e59f50c0..f63a602edd4f042b95f8bc8e1c8d7c8303fd4243 100644
+--- a/src/intel/compiler/elk/elk_vec4_visitor.cpp
++++ b/src/intel/compiler/elk/elk_vec4_visitor.cpp
+@@ -1349,6 +1349,10 @@ void
+ vec4_visitor::emit_shader_float_controls_execution_mode()
+ {
+    unsigned execution_mode = this->nir->info.float_controls_execution_mode;
++   if (devinfo->verx10 == 75 && (execution_mode & FLOAT_CONTROLS_DENORM_PRESERVE_FP64))
++      vec4_builder(this).at_end().exec_all().emit(ELK_SHADER_OPCODE_FLOAT_CONTROL_MODE,
++         dst_null_ud(), elk_imm_d(ELK_CR0_FP64_DENORM_PRESERVE),
++         elk_imm_d(ELK_CR0_FP64_DENORM_PRESERVE));
+    if (nir_has_any_rounding_mode_enabled(execution_mode)) {
+       elk_rnd_mode rnd = elk_rnd_mode_from_execution_mode(execution_mode);
+       const vec4_builder bld = vec4_builder(this).at_end();
+diff --git a/src/intel/vulkan_hasvk/anv_batch_chain.c b/src/intel/vulkan_hasvk/anv_batch_chain.c
+index 835f2d3e1547d758b27df64a4799c6041a52bca9..6ffec25f71ae724e8c2c1cbcd481789bbeda925c 100644
+--- a/src/intel/vulkan_hasvk/anv_batch_chain.c
++++ b/src/intel/vulkan_hasvk/anv_batch_chain.c
+@@ -1172,7 +1172,18 @@ anv_cmd_buffer_add_secondary(struct anv_cmd_buffer *primary,
+                          &secondary->surface_relocs, 0);
+ }
+ 
++/* Most submissions fit here. The kernel consumes both tables before
++ * execbuffer returns, so storage is local to one submission, never shared
++ * between queues or command buffers.
++ */
++struct anv_submit_storage {
++   struct drm_i915_gem_exec_object2 objects[64];
++   struct anv_bo *bos[64];
++   struct drm_i915_gem_exec_fence fences[16];
++};
++
+ struct anv_execbuf {
++   struct anv_submit_storage *local;
+    struct drm_i915_gem_execbuffer2           execbuf;
+ 
+    struct drm_i915_gem_execbuffer_ext_timeline_fences timeline_fences;
+@@ -1213,11 +1224,14 @@ struct anv_execbuf {
+ static void
+ anv_execbuf_finish(struct anv_execbuf *exec)
+ {
+-   vk_free(exec->alloc, exec->syncobjs);
++   if (!exec->local || exec->syncobjs != exec->local->fences)
++      vk_free(exec->alloc, exec->syncobjs);
+    vk_free(exec->alloc, exec->syncobj_values);
+    vk_free(exec->alloc, exec->surface_states_relocs);
+-   vk_free(exec->alloc, exec->objects);
+-   vk_free(exec->alloc, exec->bos);
++   if (!exec->local || exec->objects != exec->local->objects) {
++      vk_free(exec->alloc, exec->objects);
++      vk_free(exec->alloc, exec->bos);
++   }
+ }
+ 
+ static void
+@@ -1286,8 +1300,10 @@ anv_execbuf_add_bo(struct anv_device *device,
+                    exec->bo_count * sizeof(*new_bos));
+          }
+ 
+-         vk_free(exec->alloc, exec->objects);
+-         vk_free(exec->alloc, exec->bos);
++         if (!exec->local || exec->objects != exec->local->objects) {
++            vk_free(exec->alloc, exec->objects);
++            vk_free(exec->alloc, exec->bos);
++         }
+ 
+          exec->objects = new_objects;
+          exec->bos = new_bos;
+@@ -1586,6 +1602,8 @@ anv_execbuf_add_syncobj(struct anv_device *device,
+       if (exec->syncobjs)
+          typed_memcpy(new_syncobjs, exec->syncobjs, exec->syncobj_count);
+ 
++      if (!exec->local || exec->syncobjs != exec->local->fences)
++         vk_free(exec->alloc, exec->syncobjs);
+       exec->syncobjs = new_syncobjs;
+ 
+       if (exec->syncobj_values) {
+@@ -1598,6 +1616,7 @@ anv_execbuf_add_syncobj(struct anv_device *device,
+          typed_memcpy(new_syncobj_values, exec->syncobj_values,
+                       exec->syncobj_count);
+ 
++         vk_free(exec->alloc, exec->syncobj_values);
+          exec->syncobj_values = new_syncobj_values;
+       }
+ 
+@@ -2070,7 +2089,14 @@ anv_queue_exec_locked(struct anv_queue *queue,
+ {
+    struct anv_device *device = queue->device;
+    struct anv_utrace_flush_copy *utrace_flush_data = NULL;
++   struct anv_submit_storage storage;
+    struct anv_execbuf execbuf = {
++      .local = &storage,
++      .objects = storage.objects,
++      .bos = storage.bos,
++      .array_length = ARRAY_SIZE(storage.objects),
++      .syncobj_array_length = ARRAY_SIZE(storage.fences),
++      .syncobjs = storage.fences,
+       .alloc = &queue->device->vk.alloc,
+       .alloc_scope = VK_SYSTEM_ALLOCATION_SCOPE_DEVICE,
+       .perf_query_pass = perf_query_pass,
+diff --git a/src/intel/vulkan_hasvk/anv_cmd_buffer.c b/src/intel/vulkan_hasvk/anv_cmd_buffer.c
+index 2a4c8ce955ebf46ef788615abe85896c335a5d0e..2d8e3af4a428025791c1535982a27d178e9f5ba6 100644
+--- a/src/intel/vulkan_hasvk/anv_cmd_buffer.c
++++ b/src/intel/vulkan_hasvk/anv_cmd_buffer.c
+@@ -71,6 +71,7 @@ anv_cmd_state_finish(struct anv_cmd_buffer *cmd_buffer)
+ {
+    struct anv_cmd_state *state = &cmd_buffer->state;
+ 
++   hsw_free_variants(anv_device_to_handle(cmd_buffer->device), state->gfx.objects.variants);
+    anv_cmd_pipeline_state_finish(cmd_buffer, &state->gfx.base);
+    anv_cmd_pipeline_state_finish(cmd_buffer, &state->compute.base);
+ }
+@@ -102,6 +103,7 @@ anv_create_cmd_buffer(struct vk_command_pool *pool,
+    if (result != VK_SUCCESS)
+       goto fail_alloc;
+ 
++   cmd_buffer->vk.dynamic_graphics_state.vi = &cmd_buffer->state.gfx.vertex_input;
+    cmd_buffer->vk.dynamic_graphics_state.ms.sample_locations =
+       &cmd_buffer->state.gfx.sample_locations;
+ 
+@@ -300,6 +302,10 @@ void anv_CmdBindPipeline(
+       struct anv_graphics_pipeline *gfx_pipeline =
+          anv_pipeline_to_graphics(pipeline);
+ 
++      if (unlikely(cmd_buffer->state.gfx.objects.active && !cmd_buffer->state.gfx.objects.internal)) {
++         cmd_buffer->state.gfx.objects.active = false;
++         memset(cmd_buffer->state.gfx.objects.stages, 0, sizeof(cmd_buffer->state.gfx.objects.stages));
++      }
+       /* Apply the non dynamic state from the pipeline */
+       vk_cmd_set_dynamic_graphics_state(&cmd_buffer->vk,
+                                         &gfx_pipeline->dynamic_state);
+@@ -870,3 +876,83 @@ void anv_CmdPushDescriptorSetWithTemplate2KHR(
+    anv_cmd_buffer_bind_descriptor_set(cmd_buffer, template->bind_point,
+                                       pipeline_layout, pInfo->set, set, NULL, NULL);
+ }
++struct hsw_binding *
++hsw_binding_for(VkCommandBuffer handle)
++{
++   ANV_FROM_HANDLE(anv_cmd_buffer, cmd, handle);
++   return &cmd->state.gfx.objects;
++}
++
++struct vk_device *
++hsw_device(VkDevice handle)
++{
++   ANV_FROM_HANDLE(anv_device, device, handle);
++   return &device->vk;
++}
++
++const VkAllocationCallbacks *
++hsw_allocator(VkDevice handle)
++{
++   return &hsw_device(handle)->alloc;
++}
++
++bool
++hsw_prepare_draw(struct anv_cmd_buffer *cmd)
++{
++   struct anv_cmd_graphics_state *gfx = &cmd->state.gfx;
++   struct hsw_binding *so = &gfx->objects;
++   const struct vk_dynamic_graphics_state *dyn = &cmd->vk.dynamic_graphics_state;
++   struct hsw_draw_key k;
++   memset(&k, 0, sizeof(k));
++   memcpy(k.stages, so->stages, sizeof(k.stages));
++   k.view_mask = gfx->view_mask;
++   k.color_count = gfx->color_att_count;
++   k.depth = gfx->depth_att.vk_format;
++   k.stencil = gfx->stencil_att.vk_format;
++   k.topology = dyn->ia.primitive_topology;
++   k.polygon = dyn->rs.polygon_mode;
++   k.line_mode = dyn->rs.line.mode;
++   k.samples = dyn->ms.rasterization_samples ? dyn->ms.rasterization_samples : VK_SAMPLE_COUNT_1_BIT;
++   k.mask = dyn->ms.sample_mask;
++   k.alpha_coverage = dyn->ms.alpha_to_coverage_enable;
++   k.alpha_one = dyn->ms.alpha_to_one_enable;
++   k.clamp = dyn->rs.depth_clamp_enable;
++   k.discard = dyn->rs.rasterizer_discard_enable;
++   k.logic = dyn->cb.logic_op_enable;
++   k.op = dyn->cb.logic_op;
++   k.patch_size = dyn->ts.patch_control_points;
++   k.origin = dyn->ts.domain_origin;
++   STATIC_ASSERT(MAX_RTS <= ARRAY_SIZE(k.colors));
++   for (unsigned i = 0; i < k.color_count; ++i) {
++      const struct vk_color_blend_attachment_state *a = &dyn->cb.attachments[i];
++      k.colors[i] = gfx->color_att[i].vk_format;
++      /* Shader outputs may skip locations or route to a different attachment. */
++      const uint8_t loc = dyn->cal.color_map[i];
++      k.locations[i] = loc == MESA_VK_ATTACHMENT_UNUSED ? VK_ATTACHMENT_UNUSED : loc;
++      k.attachments[i] = (VkPipelineColorBlendAttachmentState) {
++         .blendEnable = a->blend_enable,
++         .srcColorBlendFactor = a->src_color_blend_factor,
++         .dstColorBlendFactor = a->dst_color_blend_factor,
++         .colorBlendOp = a->color_blend_op,
++         .srcAlphaBlendFactor = a->src_alpha_blend_factor,
++         .dstAlphaBlendFactor = a->dst_alpha_blend_factor,
++         .alphaBlendOp = a->alpha_blend_op,
++         .colorWriteMask = a->write_mask,
++      };
++   }
++   VkPipeline pipeline;
++   VkResult result = hsw_resolve_variant(anv_device_to_handle(cmd->device),
++                                          &so->variants, &k, &pipeline);
++   if (result != VK_SUCCESS) {
++      anv_batch_set_error(&cmd->batch, result);
++      return false;
++   }
++   if (gfx->pipeline == anv_pipeline_to_graphics(anv_pipeline_from_handle(pipeline)))
++      return true;
++   so->internal = true;
++   anv_CmdBindPipeline(vk_command_buffer_to_handle(&cmd->vk),
++                       VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
++   so->internal = false;
++   return true;
++}
++
+diff --git a/src/intel/vulkan_hasvk/anv_command_nir.cpp b/src/intel/vulkan_hasvk/anv_command_nir.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..8b03f7f4a50b5c9f72a4ea0a921376100233da0a
+--- /dev/null
++++ b/src/intel/vulkan_hasvk/anv_command_nir.cpp
+@@ -0,0 +1,108 @@
++#include "nir/nir_builder.h"
++
++namespace {
++struct AddressLowering {
++   unsigned slot;
++};
++
++bool is_global(const nir_instr *instr, const void *)
++{
++   if (instr->type != nir_instr_type_intrinsic)
++      return false;
++   switch (nir_instr_as_intrinsic(instr)->intrinsic) {
++   case nir_intrinsic_load_global:
++   case nir_intrinsic_load_global_constant:
++   case nir_intrinsic_store_global:
++   case nir_intrinsic_global_atomic:
++   case nir_intrinsic_global_atomic_swap:
++      return true;
++   default:
++      return false;
++   }
++}
++
++nir_def *lower_address(nir_builder *b, nir_instr *instr, void *data)
++{
++   auto *op = nir_instr_as_intrinsic(instr);
++   auto &state = *static_cast<AddressLowering *>(data);
++   const bool store = op->intrinsic == nir_intrinsic_store_global;
++   const bool load = op->intrinsic == nir_intrinsic_load_global ||
++                     op->intrinsic == nir_intrinsic_load_global_constant;
++   const bool atomic = op->intrinsic == nir_intrinsic_global_atomic;
++   nir_def *address = op->src[store ? 1 : 0].ssa;
++   nir_def *low = nir_unpack_64_2x32_split_x(b, address);
++   nir_def *tag = nir_unpack_64_2x32_split_y(b, address);
++   low = nir_bcsel(b, nir_ieq_imm(b, tag, 1), low, nir_imm_int(b,-1));
++   const auto access = nir_intrinsic_has_access(op) ? nir_intrinsic_access(op) : gl_access_qualifier(0);
++   auto emit = [&](unsigned view, nir_def *offset) -> nir_def * {
++      nir_def *slot = nir_imm_int(b, state.slot + view);
++      nir_def *result = nullptr;
++      if (load) {
++         _nir_load_ssbo_indices indices{};
++         indices.access = access;
++         indices.align_mul = nir_intrinsic_align_mul(op);
++         indices.align_offset = nir_intrinsic_align_offset(op);
++         result = _nir_build_load_ssbo(b,op->def.num_components,op->def.bit_size,slot,offset,indices);
++      } else if (store) {
++         _nir_store_ssbo_indices indices{};
++         indices.access = access;
++         indices.write_mask = nir_intrinsic_write_mask(op);
++         indices.align_mul = nir_intrinsic_align_mul(op);
++         indices.align_offset = nir_intrinsic_align_offset(op);
++         _nir_build_store_ssbo(b,op->src[0].ssa,slot,offset,indices);
++      } else if (atomic) {
++         _nir_ssbo_atomic_indices indices{};
++         indices.access = access;
++         indices.atomic_op = nir_intrinsic_atomic_op(op);
++         result = _nir_build_ssbo_atomic(b,op->def.bit_size,slot,offset,op->src[1].ssa,indices);
++      } else {
++         _nir_ssbo_atomic_swap_indices indices{};
++         indices.access = access;
++         indices.atomic_op = nir_intrinsic_atomic_op(op);
++         result = _nir_build_ssbo_atomic_swap(b,op->def.bit_size,slot,offset,op->src[1].ssa,op->src[2].ssa,indices);
++      }
++
++      return result;
++   };
++   constexpr unsigned split = (1u << 30) - 65536;
++   auto *branch = nir_push_if(b, nir_ult_imm(b, low, split));
++   auto *first = emit(0, low);
++   nir_push_else(b, branch);
++   auto *second = emit(1, nir_isub(b, low, nir_imm_int(b, split)));
++   nir_pop_if(b, branch);
++   return store ? NIR_LOWER_INSTR_PROGRESS_REPLACE : nir_if_phi(b, first, second);
++}
++}
++extern "C" bool
++anv_command_lower_addresses(nir_shader *shader, unsigned slot)
++{
++   AddressLowering state{slot};
++   return nir_shader_lower_instructions(shader,is_global,lower_address,&state);
++}
++
++extern "C" nir_def *
++anv_command_narrow_push(nir_builder *b, nir_intrinsic_instr *op,
++                        unsigned push_start)
++{
++   const unsigned bits = op->def.bit_size;
++   const unsigned base = nir_intrinsic_base(op) - push_start;
++   const unsigned first = base & ~3u;
++   const unsigned end = (base + nir_intrinsic_range(op) + 3u) & ~3u;
++   nir_def *items[NIR_MAX_VEC_COMPONENTS];
++   for (unsigned i = 0; i < op->def.num_components; i++) {
++      nir_def *offset = nir_iadd_imm(b, op->src[0].ssa, base + i * (bits / 8));
++      nir_def *word = nir_iand_imm(b, offset, ~3u);
++      nir_def *value = nir_imm_int(b, 0);
++      for (unsigned at = first; at < end; at += 4) {
++         _nir_load_uniform_indices idx{};
++         idx.base = at;
++         idx.range = 4;
++         idx.dest_type = nir_type_uint32;
++         nir_def *candidate = _nir_build_load_uniform(b, 1, 32, nir_imm_int(b, 0), idx);
++         value = nir_bcsel(b, nir_ieq_imm(b, word, at), candidate, value);
++      }
++      nir_def *shift = nir_ishl_imm(b, nir_iand_imm(b, offset, 3), 3);
++      items[i] = nir_u2uN(b, nir_ushr(b, value, shift), bits);
++   }
++   return nir_vec(b, items, op->def.num_components);
++}
+diff --git a/src/intel/vulkan_hasvk/anv_device.c b/src/intel/vulkan_hasvk/anv_device.c
+index 2d189130802bfd41782761f9eb0bab9fac9f5474..f2e34047cfd579c63f7d664d432a1d130f3f9d92 100644
+--- a/src/intel/vulkan_hasvk/anv_device.c
++++ b/src/intel/vulkan_hasvk/anv_device.c
+@@ -112,7 +112,7 @@ compiler_perf_log(UNUSED void *data, UNUSED unsigned *id, const char *fmt, ...)
+ #else
+ #define ANV_API_VERSION_1_3 VK_MAKE_VERSION(1, 3, VK_HEADER_VERSION)
+ #define ANV_API_VERSION_1_2 VK_MAKE_VERSION(1, 2, VK_HEADER_VERSION)
+-#define ANV_API_VERSION ANV_API_VERSION_1_3
++#define ANV_API_VERSION VK_MAKE_VERSION(1, 4, VK_HEADER_VERSION)
+ #endif
+ 
+ VkResult anv_EnumerateInstanceVersion(
+@@ -171,10 +171,11 @@ get_device_extensions(const struct anv_physical_device *device,
+       (device->sync_syncobj_type.features & VK_SYNC_FEATURE_CPU_WAIT) != 0;
+ 
+    *ext = (struct vk_device_extension_table) {
+-      .KHR_8bit_storage                      = device->info.ver >= 8,
+-      .KHR_16bit_storage                     = device->info.ver >= 8 && !device->instance->drirc.performance.no_16bit,
++      .KHR_8bit_storage                      = device->info.verx10 >= 75,
++      .KHR_16bit_storage                     = device->info.verx10 >= 75 && !device->instance->drirc.performance.no_16bit,
+       .KHR_bind_memory2                      = true,
+-      .KHR_buffer_device_address             = device->has_a64_buffer_access,
++      .KHR_buffer_device_address             = device->has_a64_buffer_access ||
++                                                device->info.platform == INTEL_PLATFORM_HSW,
+       .KHR_calibrated_timestamps             = device->has_reg_timestamp,
+       .KHR_copy_commands2                    = true,
+       .KHR_create_renderpass2                = true,
+@@ -186,6 +187,11 @@ get_device_extensions(const struct anv_physical_device *device,
+       .KHR_draw_indirect_count               = true,
+       .KHR_driver_properties                 = true,
+       .KHR_dynamic_rendering                 = true,
++      .KHR_extended_flags                    = device->info.platform == INTEL_PLATFORM_HSW,
++      .KHR_dynamic_rendering_local_read      = device->info.platform == INTEL_PLATFORM_HSW,
++      .KHR_global_priority                   = device->info.platform == INTEL_PLATFORM_HSW,
++      .KHR_shader_float_controls2            = device->info.platform == INTEL_PLATFORM_HSW,
++      .EXT_pipeline_robustness               = device->info.platform == INTEL_PLATFORM_HSW,
+       .KHR_external_fence                    = has_syncobj_wait,
+       .KHR_external_fence_fd                 = has_syncobj_wait,
+       .KHR_external_memory                   = true,
+@@ -205,6 +211,7 @@ get_device_extensions(const struct anv_physical_device *device,
+       .KHR_maintenance4                      = true,
+       .KHR_maintenance5                      = true,
+       .KHR_maintenance6                      = true,
++      .KHR_map_memory2                       = true,
+       .KHR_multiview                         = true,
+       .KHR_performance_query =
+          !anv_use_relocations(device) && device->perf &&
+@@ -227,13 +234,14 @@ get_device_extensions(const struct anv_physical_device *device,
+       .KHR_shader_clock                      = true,
+       .KHR_shader_draw_parameters            = true,
+       .KHR_shader_expect_assume              = true,
+-      .KHR_shader_float16_int8               = device->info.ver >= 8 && !device->instance->drirc.performance.no_16bit,
++      .KHR_shader_float16_int8               = device->info.verx10 >= 75 && !device->instance->drirc.performance.no_16bit,
+       .KHR_shader_float_controls             = true,
+       .KHR_shader_integer_dot_product        = true,
+       .KHR_shader_non_semantic_info          = true,
+       .KHR_shader_relaxed_extended_instruction = true,
+       .KHR_shader_subgroup_extended_types    = device->info.ver >= 8,
+       .KHR_shader_subgroup_uniform_control_flow = true,
++      .KHR_shader_subgroup_rotate            = device->info.platform == INTEL_PLATFORM_HSW,
+       .KHR_shader_terminate_invocation       = true,
+       .KHR_spirv_1_4                         = true,
+       .KHR_storage_buffer_storage_class      = true,
+@@ -294,6 +302,7 @@ get_device_extensions(const struct anv_physical_device *device,
+ #endif
+       .EXT_primitives_generated_query        = true,
+       .EXT_primitive_topology_list_restart   = true,
++      .EXT_primitive_restart_index           = device->info.platform == INTEL_PLATFORM_HSW,
+       .EXT_private_data                      = true,
+       .EXT_provoking_vertex                  = true,
+       .EXT_queue_family_foreign              = true,
+@@ -312,6 +321,8 @@ get_device_extensions(const struct anv_physical_device *device,
+       .EXT_texel_buffer_alignment            = true,
+       .EXT_tooling_info                      = true,
+       .EXT_transform_feedback                = true,
++      .EXT_vertex_input_dynamic_state        = device->info.platform == INTEL_PLATFORM_HSW,
++      .EXT_shader_object = device->info.platform == INTEL_PLATFORM_HSW,
+       .EXT_vertex_attribute_divisor          = true,
+       .EXT_ycbcr_image_arrays                = true,
+ #ifdef VK_USE_PLATFORM_ANDROID_KHR
+@@ -383,19 +394,20 @@ get_features(const struct anv_physical_device *pdevice,
+       .shaderStorageImageArrayDynamicIndexing   = true,
+       .shaderClipDistance                       = true,
+       .shaderCullDistance                       = true,
+-      .shaderFloat64                            = pdevice->info.ver >= 8 &&
++      .shaderFloat64                            = (pdevice->info.ver >= 8 || pdevice->info.platform == INTEL_PLATFORM_HSW) &&
+                                                   pdevice->info.has_64bit_float,
+-      .shaderInt64                              = pdevice->info.ver >= 8,
+-      .shaderInt16                              = pdevice->info.ver >= 8,
++      .shaderInt64                              = pdevice->info.ver >= 8 ||
++                                                   pdevice->info.platform == INTEL_PLATFORM_HSW,
++      .shaderInt16                              = pdevice->info.verx10 >= 75,
+       .shaderResourceMinLod                     = false,
+       .variableMultisampleRate                  = true,
+       .inheritedQueries                         = true,
+ 
+       /* Vulkan 1.1 */
+-      .storageBuffer16BitAccess            = pdevice->info.ver >= 8 && !pdevice->instance->drirc.performance.no_16bit,
+-      .uniformAndStorageBuffer16BitAccess  = pdevice->info.ver >= 8 && !pdevice->instance->drirc.performance.no_16bit,
+-      .storagePushConstant16               = pdevice->info.ver >= 8,
+-      .storageInputOutput16                = false,
++      .storageBuffer16BitAccess            = pdevice->info.verx10 >= 75 && !pdevice->instance->drirc.performance.no_16bit,
++      .uniformAndStorageBuffer16BitAccess  = pdevice->info.verx10 >= 75 && !pdevice->instance->drirc.performance.no_16bit,
++      .storagePushConstant16               = pdevice->info.verx10 >= 75,
++      .storageInputOutput16                = pdevice->info.platform == INTEL_PLATFORM_HSW,
+       .multiview                           = true,
+       .multiviewGeometryShader             = true,
+       .multiviewTessellationShader         = true,
+@@ -408,18 +420,20 @@ get_features(const struct anv_physical_device *pdevice,
+       /* Vulkan 1.2 */
+       .samplerMirrorClampToEdge            = true,
+       .drawIndirectCount                   = true,
+-      .storageBuffer8BitAccess             = pdevice->info.ver >= 8,
+-      .uniformAndStorageBuffer8BitAccess   = pdevice->info.ver >= 8,
+-      .storagePushConstant8                = pdevice->info.ver >= 8,
++      .storageBuffer8BitAccess             = pdevice->info.verx10 >= 75,
++      .uniformAndStorageBuffer8BitAccess   = pdevice->info.verx10 >= 75,
++      .storagePushConstant8                = pdevice->info.verx10 >= 75,
+       .shaderBufferInt64Atomics            = false,
+       .shaderSharedInt64Atomics            = false,
+       .shaderFloat16                       = pdevice->info.ver >= 8 && !pdevice->instance->drirc.performance.no_16bit,
+-      .shaderInt8                          = pdevice->info.ver >= 8,
++      .shaderInt8                          = pdevice->info.verx10 >= 75,
++      .shaderSubgroupRotate                = pdevice->info.platform == INTEL_PLATFORM_HSW,
++      .shaderSubgroupRotateClustered       = pdevice->info.platform == INTEL_PLATFORM_HSW,
+ 
+       .descriptorIndexing                                 = false,
+       .shaderInputAttachmentArrayDynamicIndexing          = false,
+-      .shaderUniformTexelBufferArrayDynamicIndexing       = false,
+-      .shaderStorageTexelBufferArrayDynamicIndexing       = false,
++      .shaderUniformTexelBufferArrayDynamicIndexing       = pdevice->info.platform == INTEL_PLATFORM_HSW,
++      .shaderStorageTexelBufferArrayDynamicIndexing       = pdevice->info.platform == INTEL_PLATFORM_HSW,
+       .shaderUniformBufferArrayNonUniformIndexing         = false,
+       .shaderSampledImageArrayNonUniformIndexing          = false,
+       .shaderStorageBufferArrayNonUniformIndexing         = false,
+@@ -446,8 +460,10 @@ get_features(const struct anv_physical_device *pdevice,
+       .separateDepthStencilLayouts         = true,
+       .hostQueryReset                      = true,
+       .timelineSemaphore                   = true,
+-      .bufferDeviceAddress                 = pdevice->has_a64_buffer_access,
+-      .bufferDeviceAddressCaptureReplay    = pdevice->has_a64_buffer_access,
++      .bufferDeviceAddress                 = pdevice->has_a64_buffer_access ||
++                                              pdevice->info.platform == INTEL_PLATFORM_HSW,
++      .bufferDeviceAddressCaptureReplay    = pdevice->has_a64_buffer_access ||
++                                              pdevice->info.platform == INTEL_PLATFORM_HSW,
+       .bufferDeviceAddressMultiDevice      = false,
+       .vulkanMemoryModel                   = true,
+       .vulkanMemoryModelDeviceScope        = true,
+@@ -599,6 +615,8 @@ get_features(const struct anv_physical_device *pdevice,
+       .geometryStreams = true,
+ 
+       /* VK_EXT_vertex_attribute_divisor */
++      .vertexInputDynamicState = pdevice->info.platform == INTEL_PLATFORM_HSW,
++      .shaderObject = pdevice->info.platform == INTEL_PLATFORM_HSW,
+       .vertexAttributeInstanceRateDivisor = true,
+       .vertexAttributeInstanceRateZeroDivisor = true,
+ 
+@@ -628,6 +646,7 @@ get_features(const struct anv_physical_device *pdevice,
+       /* VK_EXT_primitive_topology_list_restart */
+       .primitiveTopologyListRestart = true,
+       .primitiveTopologyPatchListRestart = true,
++      .primitiveRestartIndex = pdevice->info.platform == INTEL_PLATFORM_HSW,
+ 
+       /* VK_EXT_depth_clamp_control */
+       .depthClampControl = true,
+@@ -656,6 +675,11 @@ get_features(const struct anv_physical_device *pdevice,
+ 
+       /* VK_KHR_shader_expect_assume */
+       .shaderExpectAssume = true,
++      .pushDescriptor = true,
++      .shaderFloatControls2 = pdevice->info.platform == INTEL_PLATFORM_HSW,
++      .pipelineRobustness = pdevice->info.platform == INTEL_PLATFORM_HSW,
++      .extendedFlags = pdevice->info.platform == INTEL_PLATFORM_HSW,
++      .dynamicRenderingLocalRead = pdevice->info.platform == INTEL_PLATFORM_HSW,
+ 
+       /* VK_KHR_shader_relaxed_extended_instruction */
+       .shaderRelaxedExtendedInstruction = true,
+@@ -672,8 +696,9 @@ get_features(const struct anv_physical_device *pdevice,
+ 
+    /* We can't do image stores in vec4 shaders */
+    features->vertexPipelineStoresAndAtomics =
+-      pdevice->compiler->scalar_stage[MESA_SHADER_VERTEX] &&
+-      pdevice->compiler->scalar_stage[MESA_SHADER_GEOMETRY];
++      pdevice->info.platform == INTEL_PLATFORM_HSW ||
++      (pdevice->compiler->scalar_stage[MESA_SHADER_VERTEX] &&
++       pdevice->compiler->scalar_stage[MESA_SHADER_GEOMETRY]);
+ 
+    struct vk_app_info *app_info = &pdevice->instance->vk.app_info;
+ 
+@@ -716,6 +741,11 @@ get_properties_1_1(const struct anv_physical_device *pdevice,
+                                     VK_SUBGROUP_FEATURE_SHUFFLE_BIT |
+                                     VK_SUBGROUP_FEATURE_SHUFFLE_RELATIVE_BIT |
+                                     VK_SUBGROUP_FEATURE_QUAD_BIT;
++   if (pdevice->info.platform == INTEL_PLATFORM_HSW)
++      p->subgroupSupportedOperations |= VK_SUBGROUP_FEATURE_ROTATE_BIT_KHR |
++                                       VK_SUBGROUP_FEATURE_ROTATE_CLUSTERED_BIT_KHR;
++   if (pdevice->info.platform == INTEL_PLATFORM_HSW)
++      p->subgroupSupportedOperations |= VK_SUBGROUP_FEATURE_ARITHMETIC_BIT;
+    if (pdevice->info.ver >= 8) {
+       /* TODO: There's no technical reason why these can't be made to
+        * work on gfx7 but they don't at the moment so it's best to leave
+@@ -747,7 +777,8 @@ get_properties_1_2(const struct anv_physical_device *pdevice,
+             "Intel open-source Mesa driver");
+    memset(p->driverInfo, 0, sizeof(p->driverInfo));
+    snprintf(p->driverInfo, VK_MAX_DRIVER_INFO_SIZE,
+-            "Mesa " PACKAGE_VERSION MESA_GIT_SHA1);
++            "Mesa " PACKAGE_VERSION MESA_GIT_SHA1 "%s",
++            pdevice->info.platform == INTEL_PLATFORM_HSW ? " Command HasVK experimental" : "");
+ 
+    /* Don't advertise conformance with a particular version if the hardware's
+     * support is incomplete/alpha.
+@@ -964,7 +995,8 @@ get_properties(const struct anv_physical_device *pdevice,
+    /* If we can use bindless for everything, claim a high per-stage limit,
+     * otherwise use the binding table size, minus the slots reserved for
+     * render targets and one slot for the descriptor buffer. */
+-   const uint32_t max_per_stage = MAX_BINDING_TABLE_SIZE - MAX_RTS - 1;
++   const uint32_t max_per_stage = MAX_BINDING_TABLE_SIZE - MAX_RTS - 1 -
++                                  2 * (devinfo->platform == INTEL_PLATFORM_HSW);
+ 
+    const uint32_t max_workgroup_size =
+       MIN2(1024, 32 * devinfo->max_cs_workgroup_threads);
+@@ -972,11 +1004,65 @@ get_properties(const struct anv_physical_device *pdevice,
+    VkSampleCountFlags sample_counts =
+       isl_device_get_sample_counts(&pdevice->isl_dev);
+ 
++   const struct vk_features *f = &pdevice->vk.supported_features;
++   const bool hsw13 = devinfo->platform == INTEL_PLATFORM_HSW &&
++      f->bufferDeviceAddress && f->shaderTerminateInvocation &&
++      f->shaderDemoteToHelperInvocation && f->privateData &&
++      f->pipelineCreationCacheControl && f->synchronization2 &&
++      f->shaderZeroInitializeWorkgroupMemory && f->robustImageAccess &&
++      f->subgroupSizeControl && f->computeFullSubgroups &&
++      f->dynamicRendering && f->shaderIntegerDotProduct && f->maintenance4 &&
++      f->vulkanMemoryModel && f->vulkanMemoryModelDeviceScope && f->inlineUniformBlock;
++   const bool hsw14 = hsw13 && pdevice->queue.family_count >= 2 &&
++      f->fullDrawIndexUint32 &&
++      f->imageCubeArray &&
++      f->independentBlend &&
++      f->sampleRateShading &&
++      f->drawIndirectFirstInstance &&
++      f->depthClamp &&
++      f->depthBiasClamp &&
++      f->samplerAnisotropy &&
++      f->fragmentStoresAndAtomics &&
++      f->shaderStorageImageExtendedFormats &&
++      f->shaderUniformBufferArrayDynamicIndexing &&
++      f->shaderSampledImageArrayDynamicIndexing &&
++      f->shaderStorageBufferArrayDynamicIndexing &&
++      f->shaderStorageImageArrayDynamicIndexing &&
++      f->shaderImageGatherExtended &&
++      f->shaderInt16 &&
++      f->largePoints &&
++      f->samplerYcbcrConversion &&
++      f->storageBuffer16BitAccess &&
++      f->variablePointers &&
++      f->variablePointersStorageBuffer &&
++      f->samplerMirrorClampToEdge &&
++      f->scalarBlockLayout &&
++      f->shaderUniformTexelBufferArrayDynamicIndexing &&
++      f->shaderStorageTexelBufferArrayDynamicIndexing &&
++      f->shaderInt8 &&
++      f->storageBuffer8BitAccess &&
++      f->globalPriorityQuery &&
++      f->shaderSubgroupRotate &&
++      f->shaderSubgroupRotateClustered &&
++      f->shaderFloatControls2 &&
++      f->shaderExpectAssume &&
++      f->bresenhamLines &&
++      f->vertexAttributeInstanceRateDivisor &&
++      f->indexTypeUint8 &&
++      f->maintenance5 &&
++      f->pushDescriptor &&
++      f->dynamicRenderingLocalRead &&
++      f->maintenance6 &&
++      f->pipelineRobustness &&
++      max_per_stage >= 200 && max_workgroup_size >= 256 &&
++      MAX_PUSH_CONSTANTS_SIZE >= 256;
+    *props = (struct vk_properties) {
+ #ifdef VK_USE_PLATFORM_ANDROID_KHR
+       .apiVersion = ANV_API_VERSION,
+ #else
+-      .apiVersion = (pdevice->use_softpin || pdevice->instance->drirc.performance.report_vk_1_3_version) ?
++      .apiVersion = hsw14 ? ANV_API_VERSION :
++                    (pdevice->use_softpin || hsw13 ||
++                     pdevice->instance->drirc.performance.report_vk_1_3_version) ?
+          ANV_API_VERSION_1_3 : ANV_API_VERSION_1_2,
+ #endif /* VK_USE_PLATFORM_ANDROID_KHR */
+       .driverVersion = vk_get_driver_version(),
+@@ -1136,6 +1222,12 @@ get_properties(const struct anv_physical_device *pdevice,
+    get_properties_1_1(pdevice, props);
+    get_properties_1_2(pdevice, props);
+    get_properties_1_3(pdevice, props);
++   if (devinfo->platform == INTEL_PLATFORM_HSW) {
++      props->defaultRobustnessStorageBuffers = VK_PIPELINE_ROBUSTNESS_BUFFER_BEHAVIOR_ROBUST_BUFFER_ACCESS;
++      props->defaultRobustnessUniformBuffers = VK_PIPELINE_ROBUSTNESS_BUFFER_BEHAVIOR_ROBUST_BUFFER_ACCESS;
++      props->defaultRobustnessVertexInputs = VK_PIPELINE_ROBUSTNESS_BUFFER_BEHAVIOR_ROBUST_BUFFER_ACCESS;
++      props->defaultRobustnessImages = VK_PIPELINE_ROBUSTNESS_IMAGE_BEHAVIOR_ROBUST_IMAGE_ACCESS;
++   }
+ 
+    /* VK_KHR_performance_query */
+    {
+@@ -1152,6 +1244,12 @@ get_properties(const struct anv_physical_device *pdevice,
+    {
+       /* We have to restrict this a bit for multiview */
+       props->maxVertexAttribDivisor = UINT32_MAX / 16;
++      props->supportsNonZeroFirstInstance = devinfo->platform == INTEL_PLATFORM_HSW;
++      if (devinfo->platform == INTEL_PLATFORM_HSW) {
++         memcpy(props->shaderBinaryUUID, pdevice->pipeline_cache_uuid, VK_UUID_SIZE);
++         props->shaderBinaryUUID[0] ^= 0x53;
++         props->shaderBinaryVersion = 1;
++      }
+    }
+ 
+    /* VK_EXT_custom_border_color */
+@@ -1525,7 +1623,7 @@ anv_physical_device_init_queue_families(struct anv_physical_device *pdevice)
+       int gc_count =
+          intel_engines_count(pdevice->engine_info,
+                              INTEL_ENGINE_CLASS_RENDER);
+-      int g_count = 0;
++      int g_count = pdevice->info.platform == INTEL_PLATFORM_HSW && gc_count > 0 ? 1 : 0;
+       int c_count = 0;
+ 
+       anv_override_engine_counts(&gc_count, &g_count, &c_count);
+@@ -1864,6 +1962,12 @@ anv_physical_device_try_create(struct vk_instance *vk_instance,
+    get_features(device, &device->vk.supported_features);
+    get_properties(device, &device->vk.properties);
+ 
++   device->memory_budget = vk_memory_budget_acquire(
++      makedev(device->local_major, device->local_minor));
++   if (!device->memory_budget) {
++      result = VK_ERROR_OUT_OF_HOST_MEMORY;
++      goto fail_perf;
++   }
+    result = anv_init_wsi(device);
+    if (result != VK_SUCCESS)
+       goto fail_perf;
+@@ -1877,6 +1981,7 @@ anv_physical_device_try_create(struct vk_instance *vk_instance,
+    return VK_SUCCESS;
+ 
+ fail_perf:
++   vk_memory_budget_release(device->memory_budget);
+    intel_perf_free(device->perf);
+    free(device->engine_info);
+    anv_physical_device_free_disk_cache(device);
+@@ -1900,6 +2005,7 @@ anv_physical_device_destroy(struct vk_physical_device *vk_device)
+       container_of(vk_device, struct anv_physical_device, vk);
+ 
+    anv_finish_wsi(device);
++   vk_memory_budget_release(device->memory_budget);
+    anv_measure_device_destroy(device);
+    free(device->engine_info);
+    anv_physical_device_free_disk_cache(device);
+@@ -2020,6 +2126,16 @@ vk_priority_to_gen(int priority)
+    }
+ }
+ 
++static bool
++anv_supports_global_priority(const struct anv_physical_device *pdevice,
++                             VkQueueGlobalPriorityKHR priority)
++{
++   /* A kernel without context scheduling still runs the default queue. */
++   if (pdevice->max_context_priority < INTEL_CONTEXT_MEDIUM_PRIORITY)
++      return priority == VK_QUEUE_GLOBAL_PRIORITY_MEDIUM_KHR;
++   return vk_priority_to_gen(priority) <= pdevice->max_context_priority;
++}
++
+ static const VkQueueFamilyProperties
+ anv_queue_family_properties_template = {
+    .timestampValidBits = 36, /* XXX: Real value here */
+@@ -2058,9 +2174,8 @@ void anv_GetPhysicalDeviceQueueFamilyProperties2(
+ 
+                uint32_t count = 0;
+                for (unsigned i = 0; i < ARRAY_SIZE(all_priorities); i++) {
+-                  if (vk_priority_to_gen(all_priorities[i]) >
+-                      pdevice->max_context_priority)
+-                     break;
++                  if (!anv_supports_global_priority(pdevice, all_priorities[i]))
++                     continue;
+ 
+                   properties->priorities[count++] = all_priorities[i];
+                }
+@@ -2116,7 +2231,7 @@ anv_get_memory_budget(VkPhysicalDevice physicalDevice,
+ 
+    for (size_t i = 0; i < device->memory.heap_count; i++) {
+       VkDeviceSize heap_size = device->memory.heaps[i].size;
+-      VkDeviceSize heap_used = device->memory.heaps[i].used;
++      VkDeviceSize heap_used = vk_memory_budget_used(device->memory_budget, i);
+       VkDeviceSize heap_budget, total_heaps_size;
+       uint64_t mem_available = 0;
+ 
+@@ -2350,6 +2465,16 @@ anv_device_setup_context(struct anv_device *device,
+    struct anv_physical_device *physical_device = device->physical;
+    VkResult result = VK_SUCCESS;
+ 
++   if (device->vk.enabled_features.globalPriorityQuery) {
++      for (uint32_t i = 0; i < pCreateInfo->queueCreateInfoCount; i++) {
++         const VkDeviceQueueGlobalPriorityCreateInfoKHR *info =
++            vk_find_struct_const(pCreateInfo->pQueueCreateInfos[i].pNext,
++                                 DEVICE_QUEUE_GLOBAL_PRIORITY_CREATE_INFO_KHR);
++         if (info && !anv_supports_global_priority(physical_device, info->globalPriority))
++            return vk_error(device, VK_ERROR_INITIALIZATION_FAILED);
++      }
++   }
++
+    if (device->physical->engine_info) {
+       /* The kernel API supports at most 64 engines */
+       assert(num_queues <= 64);
+@@ -2406,6 +2531,11 @@ anv_device_setup_context(struct anv_device *device,
+     * have sufficient privileges. In this scenario VK_ERROR_NOT_PERMITTED_KHR
+     * is returned.
+     */
++   if (physical_device->max_context_priority < INTEL_CONTEXT_MEDIUM_PRIORITY &&
++       priority > VK_QUEUE_GLOBAL_PRIORITY_MEDIUM_KHR) {
++      result = vk_error(device, VK_ERROR_NOT_PERMITTED_KHR);
++      goto fail_context;
++   }
+    if (physical_device->max_context_priority >= INTEL_CONTEXT_MEDIUM_PRIORITY) {
+       int err = anv_gem_set_context_param(device->fd, device->context_id,
+                                           I915_CONTEXT_PARAM_PRIORITY,
+@@ -2635,6 +2765,19 @@ VkResult anv_CreateDevice(
+    if (result != VK_SUCCESS)
+       goto fail_surface_state_pool;
+ 
++   device->command_arena = NULL;
++   device->command_host = NULL;
++   if (physical_device->info.platform == INTEL_PLATFORM_HSW &&
++       device->vk.enabled_features.bufferDeviceAddress) {
++      uint64_t heap_size = physical_device->memory.heaps[0].size;
++      result = anv_device_alloc_bo(device, "command-arena", heap_size,
++                                   0, 0, &device->command_arena);
++      if (result != VK_SUCCESS)
++         goto fail_binding_table_pool;
++      util_vma_heap_init(&device->command_heap, 65536, heap_size);
++      device->command_heap.alloc_high = false;
++   }
++
+    result = anv_device_alloc_bo(device, "workaround", 4096,
+                                 ANV_BO_ALLOC_CAPTURE |
+                                 ANV_BO_ALLOC_MAPPED,
+@@ -2701,6 +2844,7 @@ VkResult anv_CreateDevice(
+    }
+ 
+    device->robust_buffer_access =
++      device->vk.enabled_features.pipelineRobustness ||
+       device->vk.enabled_features.robustBufferAccess ||
+       device->vk.enabled_features.nullDescriptor;
+ 
+@@ -2724,6 +2868,13 @@ VkResult anv_CreateDevice(
+  fail_workaround_bo:
+    anv_device_release_bo(device, device->workaround_bo);
+  fail_binding_table_pool:
++   if (device->command_arena) {
++      if (device->command_host)
++         anv_device_unmap_bo(device, device->command_arena, device->command_host,
++                             device->command_arena->size);
++      util_vma_heap_finish(&device->command_heap);
++      anv_device_release_bo(device, device->command_arena);
++   }
+    if (!anv_use_relocations(physical_device))
+       anv_state_pool_finish(&device->binding_table_pool);
+  fail_surface_state_pool:
+@@ -2793,6 +2944,13 @@ void anv_DestroyDevice(
+ 
+    anv_device_release_bo(device, device->workaround_bo);
+    anv_device_release_bo(device, device->trivial_batch_bo);
++   if (device->command_arena) {
++      if (device->command_host)
++         anv_device_unmap_bo(device, device->command_arena, device->command_host,
++                             device->command_arena->size);
++      util_vma_heap_finish(&device->command_heap);
++      anv_device_release_bo(device, device->command_arena);
++   }
+ 
+    if (!anv_use_relocations(device->physical))
+       anv_state_pool_finish(&device->binding_table_pool);
+@@ -2967,7 +3125,7 @@ VkResult anv_AllocateMemory(
+    struct anv_memory_heap *mem_heap =
+       &pdevice->memory.heaps[mem_type->heapIndex];
+ 
+-   uint64_t mem_heap_used = p_atomic_read(&mem_heap->used);
++   uint64_t mem_heap_used = vk_memory_budget_used(pdevice->memory_budget, mem_type->heapIndex);
+    if (mem_heap_used + aligned_alloc_size > mem_heap->size)
+       return vk_error(device, VK_ERROR_OUT_OF_DEVICE_MEMORY);
+ 
+@@ -2977,6 +3135,8 @@ VkResult anv_AllocateMemory(
+       return vk_error(device, VK_ERROR_OUT_OF_HOST_MEMORY);
+ 
+    mem->type = mem_type;
++   mem->command_offset = 0;
++   mem->command_size = 0;
+    mem->map = NULL;
+    mem->map_size = 0;
+    mem->map_delta = 0;
+@@ -3052,6 +3212,40 @@ VkResult anv_AllocateMemory(
+     * create AHardwareBuffer and import memory from it.
+     */
+    bool android_export = false;
++   if (device->command_arena &&
++       (vk_flags & (VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT |
++                    VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_CAPTURE_REPLAY_BIT))) {
++      if ((alloc_flags & ANV_BO_ALLOC_EXTERNAL) || ahw_import_info) {
++         result = VK_ERROR_FEATURE_NOT_PRESENT;
++         goto fail;
++      }
++      uint64_t pos = 0;
++      if (client_address &&
++          (!(vk_flags & VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_CAPTURE_REPLAY_BIT) ||
++           (client_address >> 32) != 1 || (client_address & 65535) ||
++           (uint32_t)client_address > mem_heap->size - aligned_alloc_size)) {
++         result = VK_ERROR_INVALID_OPAQUE_CAPTURE_ADDRESS;
++         goto fail;
++      }
++      pthread_mutex_lock(&device->mutex);
++      if (client_address) {
++         uint64_t requested = (uint32_t)client_address + 65536ull;
++         if (util_vma_heap_alloc_addr(&device->command_heap, requested, aligned_alloc_size))
++            pos = requested;
++      } else {
++         pos = util_vma_heap_alloc(&device->command_heap, aligned_alloc_size, 65536);
++      }
++      pthread_mutex_unlock(&device->mutex);
++      if (!pos) {
++         result = client_address ? VK_ERROR_INVALID_OPAQUE_CAPTURE_ADDRESS :
++                                   VK_ERROR_OUT_OF_DEVICE_MEMORY;
++         goto fail;
++      }
++      mem->command_offset = pos - 65536;
++      mem->command_size = aligned_alloc_size;
++      mem->bo = anv_bo_ref(device->command_arena);
++      goto success;
++   }
+    if (export_info && export_info->handleTypes &
+        VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID)
+       android_export = true;
+@@ -3166,10 +3360,15 @@ VkResult anv_AllocateMemory(
+       }
+    }
+ 
+- success:
+-   mem_heap_used = p_atomic_add_return(&mem_heap->used, mem->bo->size);
+-   if (mem_heap_used > mem_heap->size) {
+-      p_atomic_add(&mem_heap->used, -mem->bo->size);
++ success:;
++   const uint64_t charge = mem->command_size ? mem->command_size : mem->bo->size;
++   if (!vk_memory_budget_try_add(pdevice->memory_budget, mem_type->heapIndex,
++                                 charge, mem_heap->size)) {
++      if (mem->command_size) {
++         pthread_mutex_lock(&device->mutex);
++         util_vma_heap_free(&device->command_heap, mem->command_offset + 65536, mem->command_size);
++         pthread_mutex_unlock(&device->mutex);
++      }
+       anv_device_release_bo(device, mem->bo);
+       result = vk_errorf(device, VK_ERROR_OUT_OF_DEVICE_MEMORY,
+                          "Out of heap memory");
+@@ -3270,13 +3469,15 @@ void anv_FreeMemory(
+ 
+    pthread_mutex_lock(&device->mutex);
+    list_del(&mem->link);
++   if (mem->command_size)
++      util_vma_heap_free(&device->command_heap, mem->command_offset + 65536, mem->command_size);
+    pthread_mutex_unlock(&device->mutex);
+ 
+    if (mem->map)
+       anv_UnmapMemory(_device, _mem);
+ 
+-   p_atomic_add(&device->physical->memory.heaps[mem->type->heapIndex].used,
+-                -mem->bo->size);
++   vk_memory_budget_sub(device->physical->memory_budget, mem->type->heapIndex,
++                        mem->command_size ? mem->command_size : mem->bo->size);
+ 
+    anv_device_release_bo(device, mem->bo);
+ 
+@@ -3319,6 +3520,31 @@ VkResult anv_MapMemory(
+                        "Memory object not mappable.");
+    }
+ 
++   if (mem->command_size) {
++      if (offset >= mem->command_size ||
++          (size != VK_WHOLE_SIZE && size > mem->command_size - offset))
++         return VK_ERROR_MEMORY_MAP_FAILED;
++      if (size == VK_WHOLE_SIZE)
++         size = mem->command_size - offset;
++      if (mem->map)
++         return VK_ERROR_MEMORY_MAP_FAILED;
++      offset += mem->command_offset;
++      if (device->physical->info.has_mmap_offset) {
++         pthread_mutex_lock(&device->mutex);
++         VkResult map_result = VK_SUCCESS;
++         if (!device->command_host)
++            map_result = anv_device_map_bo(device, mem->bo, 0, mem->bo->size,
++                                           0, &device->command_host);
++         if (map_result == VK_SUCCESS) {
++            mem->map = device->command_host;
++            mem->map_size = mem->bo->size;
++            mem->map_delta = offset;
++            *ppData = (char *)mem->map + offset;
++         }
++         pthread_mutex_unlock(&device->mutex);
++         return map_result;
++      }
++   }
+    if (size == VK_WHOLE_SIZE)
+       size = mem->bo->size - offset;
+ 
+@@ -3389,13 +3615,27 @@ void anv_UnmapMemory(
+    if (mem == NULL || mem->host_ptr)
+       return;
+ 
+-   anv_device_unmap_bo(device, mem->bo, mem->map, mem->map_size);
++   if (!mem->command_size || !device->physical->info.has_mmap_offset)
++      anv_device_unmap_bo(device, mem->bo, mem->map, mem->map_size);
+ 
+    mem->map = NULL;
+    mem->map_size = 0;
+    mem->map_delta = 0;
+ }
+ 
++VkResult anv_MapMemory2KHR(VkDevice device, const VkMemoryMapInfo *info,
++                           void **data)
++{
++   return anv_MapMemory(device, info->memory, info->offset, info->size,
++                        info->flags, data);
++}
++
++VkResult anv_UnmapMemory2KHR(VkDevice device, const VkMemoryUnmapInfo *info)
++{
++   anv_UnmapMemory(device, info->memory);
++   return VK_SUCCESS;
++}
++
+ VkResult anv_FlushMappedMemoryRanges(
+     VkDevice                                    _device,
+     uint32_t                                    memoryRangeCount,
+@@ -3488,7 +3728,7 @@ anv_bind_buffer_memory(const VkBindBufferMemoryInfo *pBindInfo)
+       assert(mem->bo->size - pBindInfo->memoryOffset >= buffer->vk.size);
+       buffer->address = (struct anv_address) {
+          .bo = mem->bo,
+-         .offset = pBindInfo->memoryOffset,
++         .offset = mem->command_offset + pBindInfo->memoryOffset,
+       };
+    } else {
+       buffer->address = ANV_NULL_ADDRESS;
+@@ -3732,6 +3972,8 @@ VkDeviceAddress anv_GetBufferDeviceAddress(
+    ANV_FROM_HANDLE(anv_buffer, buffer, pInfo->buffer);
+ 
+    assert(!anv_address_is_null(buffer->address));
++   if (anv_device->command_arena && buffer->address.bo == anv_device->command_arena)
++      return (1ull << 32) + buffer->address.offset;
+    assert(anv_bo_is_pinned(buffer->address.bo));
+ 
+    return anv_address_physical(anv_device->info, buffer->address);
+@@ -3751,6 +3993,9 @@ uint64_t anv_GetDeviceMemoryOpaqueCaptureAddress(
+    ANV_FROM_HANDLE(anv_device, anv_device, device);
+    ANV_FROM_HANDLE(anv_device_memory, memory, pInfo->memory);
+ 
++   if (memory->command_size)
++      return (1ull << 32) + memory->command_offset;
++
+    assert(anv_bo_is_pinned(memory->bo));
+    assert(memory->bo->has_client_visible_address);
+ 
+diff --git a/src/intel/vulkan_hasvk/anv_formats.c b/src/intel/vulkan_hasvk/anv_formats.c
+index dc4c0f46d2f78afeb2e4aa7c14246b6ac887074b..d0038f1c37dc843cd2b5f385350b16d25a97dff9 100644
+--- a/src/intel/vulkan_hasvk/anv_formats.c
++++ b/src/intel/vulkan_hasvk/anv_formats.c
+@@ -826,7 +826,9 @@ get_buffer_format_features2(const struct intel_device_info *devinfo,
+        !isl_format_is_compressed(isl_format))
+       flags |= VK_FORMAT_FEATURE_2_UNIFORM_TEXEL_BUFFER_BIT;
+ 
+-   if (isl_format_supports_vertex_fetch(devinfo, isl_format))
++   if (isl_format_supports_vertex_fetch(devinfo, isl_format) ||
++       (devinfo->platform == INTEL_PLATFORM_HSW &&
++        (vk_format == VK_FORMAT_R64_SFLOAT || vk_format == VK_FORMAT_R64G64_SFLOAT)))
+       flags |= VK_FORMAT_FEATURE_2_VERTEX_BUFFER_BIT;
+ 
+    if (isl_is_storage_image_format(devinfo, isl_format))
+@@ -941,6 +943,13 @@ void anv_GetPhysicalDeviceFormatProperties2(
+                                                    ext);
+          break;
+ 
++      case VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_4_KHR: {
++         VkFormatProperties4KHR *props = (VkFormatProperties4KHR *)ext;
++         props->linearTilingFeatures = 0;
++         props->optimalTilingFeatures = 0;
++         props->bufferFeatures = 0;
++         break;
++      }
+       case VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_3: {
+          VkFormatProperties3 *props = (VkFormatProperties3 *)ext;
+          props->linearTilingFeatures = linear2;
+@@ -1348,6 +1357,8 @@ VkResult anv_GetPhysicalDeviceImageFormatProperties2(
+    UNUSED VkAndroidHardwareBufferUsageANDROID *android_usage = NULL;
+    VkResult result;
+    bool from_wsi = false;
++   VkPhysicalDeviceImageFormatInfo2 normalized = *base_info;
++   base_info = &normalized;
+ 
+    /* Extract input structs */
+    vk_foreach_struct_const(sType, s, base_info->pNext) {
+@@ -1359,6 +1370,20 @@ VkResult anv_GetPhysicalDeviceImageFormatProperties2(
+       case VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO:
+          /* anv_get_image_format_properties will handle these */
+          break;
++      case VK_STRUCTURE_TYPE_IMAGE_CREATE_FLAGS_2_CREATE_INFO_KHR: {
++         const VkImageCreateFlags2CreateInfoKHR *in = s;
++         if (in->flags > UINT32_MAX)
++            return VK_ERROR_FORMAT_NOT_SUPPORTED;
++         normalized.flags = in->flags;
++         break;
++      }
++      case VK_STRUCTURE_TYPE_IMAGE_USAGE_FLAGS_2_CREATE_INFO_KHR: {
++         const VkImageUsageFlags2CreateInfoKHR *in = s;
++         if (in->usage > UINT32_MAX)
++            return VK_ERROR_FORMAT_NOT_SUPPORTED;
++         normalized.usage = in->usage;
++         break;
++      }
+       case VK_STRUCTURE_TYPE_IMAGE_STENCIL_USAGE_CREATE_INFO:
+          /* Ignore but don't warn */
+          break;
+diff --git a/src/intel/vulkan_hasvk/anv_genX.h b/src/intel/vulkan_hasvk/anv_genX.h
+index 3ff74396817fbd043fe411995dd551110afcee0a..8c0886d0544337a551c05ed93f3c40d881bf7ed4 100644
+--- a/src/intel/vulkan_hasvk/anv_genX.h
++++ b/src/intel/vulkan_hasvk/anv_genX.h
+@@ -68,6 +68,10 @@ void genX(cmd_buffer_update_dirty_vbs_for_gfx8_vb_flush)(struct anv_cmd_buffer *
+                                                          uint32_t access_type,
+                                                          uint64_t vb_used);
+ 
++void genX(emit_vertex_input)(struct anv_batch *batch,
++                             struct anv_graphics_pipeline *pipeline,
++                             const struct vk_vertex_input_state *vi);
++
+ void genX(flush_pipeline_select_3d)(struct anv_cmd_buffer *cmd_buffer);
+ void genX(flush_pipeline_select_gpgpu)(struct anv_cmd_buffer *cmd_buffer);
+ 
+diff --git a/src/intel/vulkan_hasvk/anv_hsw_shader.cpp b/src/intel/vulkan_hasvk/anv_hsw_shader.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..b5a17d19779183ef816db60624e76f7b3a1b27d9
+--- /dev/null
++++ b/src/intel/vulkan_hasvk/anv_hsw_shader.cpp
+@@ -0,0 +1,309 @@
++/* SPDX-License-Identifier: MIT
++ * Native Haswell shader objects. Build compute code at creation and specialize
++ * a graphics variant when the attachments and shader stages are known.
++ */
++#include "anv_hsw_shader.h"
++#include "anv_entrypoints.h"
++#include "vk_common_entrypoints.h"
++#include "vk_alloc.h"
++#include "vk_object.h"
++#include <cstring>
++#include <new>
++
++namespace {
++struct Binary {
++   uint32_t magic, version, stage, size, checksum;
++};
++constexpr uint32_t magic = 0x31575348;
++static uint32_t checksum(const void *data, size_t size)
++{
++   const auto *p = static_cast<const unsigned char *>(data);
++   uint32_t h = 2166136261u;
++   for (size_t i=0; i<size; ++i) h = (h ^ p[i]) * 16777619u;
++   return h;
++}
++struct Object {
++   vk_object_base base;
++   VkPipelineShaderStageCreateInfo info;
++   VkSpecializationInfo spec;
++   VkPipelineShaderStageRequiredSubgroupSizeCreateInfo subgroup;
++   VkPipelineLayout layout;
++   VkPipeline compute;
++   Binary binary;
++   const void *code;
++};
++static Object *get(VkShaderEXT handle) { return (Object *)(uintptr_t)handle; }
++
++static void release(VkDevice dev, Object *s, const VkAllocationCallbacks *alloc)
++{
++   if (!s) return;
++   if (s->compute) anv_DestroyPipeline(dev, s->compute, alloc);
++   if (s->layout) anv_DestroyPipelineLayout(dev, s->layout, alloc);
++   if (s->info.module) vk_common_DestroyShaderModule(dev, s->info.module, alloc);
++   vk_object_base_finish(&s->base);
++   s->~Object();
++   vk_free2(hsw_allocator(dev), alloc, s);
++}
++
++static VkResult create(VkDevice dev, const VkShaderCreateInfoEXT &ci,
++                       const VkAllocationCallbacks *alloc, VkShaderEXT *result)
++{
++   auto *code = static_cast<const unsigned char *>(ci.pCode);
++   size_t size = ci.codeSize;
++   if (ci.codeType == VK_SHADER_CODE_TYPE_BINARY_EXT) {
++      Binary b;
++      if (size < sizeof(b)) return VK_ERROR_INCOMPATIBLE_SHADER_BINARY_EXT;
++      memcpy(&b,code,sizeof(b));
++      size -= sizeof(b);
++      code += sizeof(b);
++      if (b.magic != magic || b.version != 1 || b.stage != ci.stage ||
++          b.size != size || b.checksum != checksum(code,size))
++         return VK_ERROR_INCOMPATIBLE_SHADER_BINARY_EXT;
++   } else if (ci.codeType != VK_SHADER_CODE_TYPE_SPIRV_EXT) {
++      return VK_ERROR_INCOMPATIBLE_SHADER_BINARY_EXT;
++   }
++   if (size < 20 || (size&3) || size > UINT32_MAX)
++      return VK_ERROR_INCOMPATIBLE_SHADER_BINARY_EXT;
++   const auto *spec=ci.pSpecializationInfo;
++   size_t entries=0;
++   if (spec && __builtin_mul_overflow(sizeof(VkSpecializationMapEntry),
++                                      spec->mapEntryCount, &entries))
++      return VK_ERROR_OUT_OF_HOST_MEMORY;
++   const char *name=ci.pName ? ci.pName : "main";
++   const size_t len=strlen(name)+1;
++   size_t bytes=sizeof(Object);
++   if (__builtin_add_overflow(bytes,entries,&bytes) ||
++       __builtin_add_overflow(bytes,size,&bytes) ||
++       __builtin_add_overflow(bytes,len,&bytes) ||
++       (spec && __builtin_add_overflow(bytes,spec->dataSize,&bytes)))
++      return VK_ERROR_OUT_OF_HOST_MEMORY;
++   void *mem=vk_alloc2(hsw_allocator(dev),alloc,bytes,alignof(Object),VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
++   if (!mem) return VK_ERROR_OUT_OF_HOST_MEMORY;
++   auto *s=new(mem) Object{};
++   vk_object_base_init(hsw_device(dev),&s->base,VK_OBJECT_TYPE_SHADER_EXT);
++   auto *p=reinterpret_cast<unsigned char *>(s+1);
++   if (entries) {
++      s->spec.mapEntryCount=spec->mapEntryCount;
++      s->spec.pMapEntries=reinterpret_cast<const VkSpecializationMapEntry *>(p);
++      memcpy(p,spec->pMapEntries,entries); p+=entries;
++   }
++   s->code=p;
++   memcpy(p,code,size); p+=size;
++   s->binary={magic,1,uint32_t(ci.stage),uint32_t(size),checksum(code,size)};
++   s->info.sType=VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
++   s->info.stage=ci.stage;
++   s->info.pName=reinterpret_cast<const char *>(p);
++   memcpy(p,name,len); p+=len;
++   if (spec && entries) {
++      s->spec.pData=p; s->spec.dataSize=spec->dataSize;
++      if (spec->dataSize) memcpy(p,spec->pData,spec->dataSize);
++      s->info.pSpecializationInfo=&s->spec;
++   }
++   if (ci.flags & VK_SHADER_CREATE_ALLOW_VARYING_SUBGROUP_SIZE_BIT_EXT)
++      s->info.flags |= VK_PIPELINE_SHADER_STAGE_CREATE_ALLOW_VARYING_SUBGROUP_SIZE_BIT;
++   if (ci.flags & VK_SHADER_CREATE_REQUIRE_FULL_SUBGROUPS_BIT_EXT)
++      s->info.flags |= VK_PIPELINE_SHADER_STAGE_CREATE_REQUIRE_FULL_SUBGROUPS_BIT;
++   for (auto *b=static_cast<const VkBaseInStructure *>(ci.pNext); b; b=b->pNext) {
++      if (b->sType==VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO) {
++         s->subgroup=*reinterpret_cast<const VkPipelineShaderStageRequiredSubgroupSizeCreateInfo *>(b);
++         s->subgroup.pNext=nullptr;
++         s->info.pNext=&s->subgroup;
++      }
++   }
++   VkShaderModuleCreateInfo module{};
++   module.sType=VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
++   module.pCode=static_cast<const uint32_t *>(s->code);
++   module.codeSize=size;
++   VkResult r=vk_common_CreateShaderModule(dev,&module,alloc,&s->info.module);
++   VkPipelineLayoutCreateInfo layout{};
++   layout.sType=VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
++   layout.setLayoutCount=ci.setLayoutCount;
++   layout.pSetLayouts=ci.pSetLayouts;
++   layout.pushConstantRangeCount=ci.pushConstantRangeCount;
++   layout.pPushConstantRanges=ci.pPushConstantRanges;
++   if (r==VK_SUCCESS) r=anv_CreatePipelineLayout(dev,&layout,alloc,&s->layout);
++   if (r==VK_SUCCESS && ci.stage==VK_SHADER_STAGE_COMPUTE_BIT) {
++      VkComputePipelineCreateInfo c{};
++      c.sType=VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
++      c.stage=s->info;
++      c.layout=s->layout;
++      r=anv_CreateComputePipelines(dev,VK_NULL_HANDLE,1,&c,alloc,&s->compute);
++   }
++   if (r!=VK_SUCCESS) { release(dev,s,alloc); return r; }
++   *result=(VkShaderEXT)(uintptr_t)s;
++   return VK_SUCCESS;
++}
++}
++
++VKAPI_ATTR VkResult VKAPI_CALL
++anv_CreateShadersEXT(VkDevice dev, uint32_t count, const VkShaderCreateInfoEXT *infos,
++                     const VkAllocationCallbacks *alloc, VkShaderEXT *out)
++{
++   for (uint32_t i=0; i<count; ++i) out[i]=VK_NULL_HANDLE;
++   for (uint32_t i=0; i<count; ++i) {
++      VkResult r=create(dev,infos[i],alloc,&out[i]);
++      if (r!=VK_SUCCESS) return r;
++   }
++   return VK_SUCCESS;
++}
++
++VKAPI_ATTR void VKAPI_CALL
++anv_DestroyShaderEXT(VkDevice dev, VkShaderEXT handle, const VkAllocationCallbacks *alloc)
++{
++   release(dev,get(handle),alloc);
++}
++
++VKAPI_ATTR VkResult VKAPI_CALL
++anv_GetShaderBinaryDataEXT(VkDevice, VkShaderEXT handle, size_t *size, void *data)
++{
++   const auto *s=get(handle);
++   const size_t bytes=sizeof(Binary)+s->binary.size;
++   if (data && *size<bytes) { *size=0; return VK_INCOMPLETE; }
++   *size=bytes;
++   if (data) {
++      memcpy(data,&s->binary,sizeof(Binary));
++      memcpy(static_cast<unsigned char *>(data)+sizeof(Binary),s->code,s->binary.size);
++   }
++   return VK_SUCCESS;
++}
++
++VKAPI_ATTR void VKAPI_CALL
++anv_CmdBindShadersEXT(VkCommandBuffer cmd, uint32_t count, const VkShaderStageFlagBits *stages,
++                      const VkShaderEXT *shaders)
++{
++   auto *binding=hsw_binding_for(cmd);
++   for (uint32_t i=0; i<count; ++i) {
++      const auto h=shaders ? shaders[i] : VK_NULL_HANDLE;
++      if (stages[i]==VK_SHADER_STAGE_COMPUTE_BIT) {
++         if (h) anv_CmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,get(h)->compute);
++      } else if (stages[i] && stages[i]<=VK_SHADER_STAGE_FRAGMENT_BIT) {
++         binding->stages[__builtin_ctz(stages[i])]=h;
++         binding->active=true;
++      }
++   }
++}
++
++struct hsw_variants {
++   hsw_variants *next;
++   hsw_draw_key key;
++   VkPipeline pipeline;
++};
++
++void hsw_free_variants(VkDevice dev, hsw_variants *list)
++{
++   while (list) {
++      auto *next=list->next;
++      anv_DestroyPipeline(dev,list->pipeline,nullptr);
++      list->~hsw_variants();
++      vk_free(hsw_allocator(dev),list);
++      list=next;
++   }
++}
++
++VkResult hsw_resolve_variant(VkDevice dev, hsw_variants **list, const hsw_draw_key *key, VkPipeline *out)
++{
++   for (auto **slot=list; *slot; slot=&(*slot)->next) {
++      auto *node=*slot;
++      if (!memcmp(&node->key,key,sizeof(*key))) {
++         *out=node->pipeline;
++         if (slot!=list) { *slot=node->next; node->next=*list; *list=node; }
++         return VK_SUCCESS;
++      }
++   }
++   const auto &k=*key;
++   if (!k.stages[0]) return VK_ERROR_UNKNOWN;
++   VkPipelineShaderStageCreateInfo stages[5];
++   VkGraphicsPipelineCreateInfo g{};
++   g.sType=VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
++   g.layout=get(k.stages[0])->layout;
++   for (auto h : k.stages)
++      if (h) stages[g.stageCount++]=get(h)->info;
++   g.pStages=stages;
++   VkPipelineRenderingCreateInfo render{};
++   render.sType=VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
++   render.viewMask=k.view_mask;
++   render.colorAttachmentCount=k.color_count;
++   render.pColorAttachmentFormats=k.colors;
++   render.depthAttachmentFormat=k.depth;
++   render.stencilAttachmentFormat=k.stencil;
++   VkRenderingAttachmentLocationInfoKHR locations{};
++   locations.sType=VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_LOCATION_INFO_KHR;
++   locations.colorAttachmentCount=k.color_count;
++   locations.pColorAttachmentLocations=k.locations;
++   render.pNext=&locations;
++   g.pNext=&render;
++   VkPipelineVertexInputStateCreateInfo vi{};
++   vi.sType=VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
++   g.pVertexInputState=&vi;
++   VkPipelineInputAssemblyStateCreateInfo ia{};
++   ia.sType=VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
++   ia.topology=k.topology;
++   g.pInputAssemblyState=&ia;
++   VkPipelineTessellationDomainOriginStateCreateInfo origin{};
++   origin.sType=VK_STRUCTURE_TYPE_PIPELINE_TESSELLATION_DOMAIN_ORIGIN_STATE_CREATE_INFO;
++   origin.domainOrigin=k.origin;
++   VkPipelineTessellationStateCreateInfo tess{};
++   tess.sType=VK_STRUCTURE_TYPE_PIPELINE_TESSELLATION_STATE_CREATE_INFO;
++   tess.pNext=&origin;
++   tess.patchControlPoints=k.patch_size;
++   if (k.stages[1]) g.pTessellationState=&tess;
++   VkPipelineViewportStateCreateInfo vp{};
++   vp.sType=VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
++   g.pViewportState=&vp;
++   VkPipelineRasterizationLineStateCreateInfoKHR line{};
++   line.sType=VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_LINE_STATE_CREATE_INFO_KHR;
++   line.lineRasterizationMode=k.line_mode;
++   VkPipelineRasterizationStateCreateInfo rs{};
++   rs.sType=VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
++   rs.pNext=&line;
++   rs.depthClampEnable=k.clamp;
++   rs.rasterizerDiscardEnable=k.discard;
++   rs.polygonMode=k.polygon;
++   rs.lineWidth=1.0f;
++   g.pRasterizationState=&rs;
++   VkPipelineMultisampleStateCreateInfo ms{};
++   ms.sType=VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
++   ms.rasterizationSamples=k.samples;
++   ms.pSampleMask=&k.mask;
++   ms.alphaToCoverageEnable=k.alpha_coverage;
++   ms.alphaToOneEnable=k.alpha_one;
++   g.pMultisampleState=&ms;
++   VkPipelineDepthStencilStateCreateInfo ds{};
++   ds.sType=VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
++   g.pDepthStencilState=&ds;
++   VkPipelineColorBlendStateCreateInfo cb{};
++   cb.sType=VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
++   cb.logicOpEnable=k.logic;
++   cb.logicOp=k.op;
++   cb.attachmentCount=k.color_count;
++   cb.pAttachments=k.attachments;
++   g.pColorBlendState=&cb;
++   static const VkDynamicState states[]={
++      VK_DYNAMIC_STATE_COLOR_WRITE_ENABLE_EXT,VK_DYNAMIC_STATE_VERTEX_INPUT_EXT,
++      VK_DYNAMIC_STATE_VIEWPORT_WITH_COUNT,
++      VK_DYNAMIC_STATE_SCISSOR_WITH_COUNT,VK_DYNAMIC_STATE_CULL_MODE,
++      VK_DYNAMIC_STATE_FRONT_FACE,VK_DYNAMIC_STATE_LINE_WIDTH,
++      VK_DYNAMIC_STATE_DEPTH_BIAS,VK_DYNAMIC_STATE_DEPTH_BIAS_ENABLE,
++      VK_DYNAMIC_STATE_BLEND_CONSTANTS,VK_DYNAMIC_STATE_DEPTH_TEST_ENABLE,
++      VK_DYNAMIC_STATE_DEPTH_WRITE_ENABLE,VK_DYNAMIC_STATE_DEPTH_COMPARE_OP,
++      VK_DYNAMIC_STATE_STENCIL_TEST_ENABLE,VK_DYNAMIC_STATE_STENCIL_OP,
++      VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK,VK_DYNAMIC_STATE_STENCIL_WRITE_MASK,
++      VK_DYNAMIC_STATE_STENCIL_REFERENCE,VK_DYNAMIC_STATE_PRIMITIVE_RESTART_ENABLE
++   };
++   VkPipelineDynamicStateCreateInfo dyn{};
++   dyn.sType=VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
++   dyn.dynamicStateCount=sizeof(states)/sizeof(*states);
++   dyn.pDynamicStates=states;
++   g.pDynamicState=&dyn;
++   void *mem=vk_alloc(hsw_allocator(dev),sizeof(hsw_variants),alignof(hsw_variants),VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
++   if (!mem) return VK_ERROR_OUT_OF_HOST_MEMORY;
++   VkResult r=anv_CreateGraphicsPipelines(dev,VK_NULL_HANDLE,1,&g,nullptr,out);
++   if (r!=VK_SUCCESS) { vk_free(hsw_allocator(dev),mem); return r; }
++   auto *v=new(mem) hsw_variants{};
++   memcpy(&v->key,key,sizeof(*key));
++   v->next=*list;
++   v->pipeline=*out;
++   *list=v;
++   return VK_SUCCESS;
++}
++
+diff --git a/src/intel/vulkan_hasvk/anv_hsw_shader.h b/src/intel/vulkan_hasvk/anv_hsw_shader.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..9518076c96290a6495988c97bc22580d0153ec2e
+--- /dev/null
++++ b/src/intel/vulkan_hasvk/anv_hsw_shader.h
+@@ -0,0 +1,41 @@
++/* SPDX-License-Identifier: MIT */
++#pragma once
++#include <vulkan/vulkan_core.h>
++#include <stdbool.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++struct hsw_variants;
++struct hsw_draw_key {
++   VkShaderEXT stages[5];
++   VkFormat colors[8], depth, stencil;
++   uint32_t color_count, view_mask;
++   uint32_t locations[8];
++   VkPipelineColorBlendAttachmentState attachments[8];
++   VkPrimitiveTopology topology;
++   VkPolygonMode polygon;
++   VkSampleCountFlagBits samples;
++   VkSampleMask mask;
++   VkBool32 alpha_coverage, alpha_one, clamp, discard, logic;
++   VkLogicOp op;
++   uint32_t patch_size;
++   VkTessellationDomainOrigin origin;
++   VkLineRasterizationModeKHR line_mode;
++};
++struct hsw_binding {
++   VkShaderEXT stages[5];
++   struct hsw_variants *variants;
++   bool active, internal;
++};
++struct hsw_binding *hsw_binding_for(VkCommandBuffer cmd);
++struct vk_device *hsw_device(VkDevice device);
++const VkAllocationCallbacks *hsw_allocator(VkDevice device);
++VkResult hsw_resolve_variant(VkDevice device, struct hsw_variants **list,
++                             const struct hsw_draw_key *key, VkPipeline *result);
++void hsw_free_variants(VkDevice device, struct hsw_variants *list);
++struct anv_cmd_buffer;
++bool hsw_prepare_draw(struct anv_cmd_buffer *cmd);
++#ifdef __cplusplus
++}
++#endif
+diff --git a/src/intel/vulkan_hasvk/anv_image.c b/src/intel/vulkan_hasvk/anv_image.c
+index d91b900da7be48419f36c82bf1be31a37b3bb74f..8e033b38aeda9e6dfee9704bd3ed02e1a12b801f 100644
+--- a/src/intel/vulkan_hasvk/anv_image.c
++++ b/src/intel/vulkan_hasvk/anv_image.c
+@@ -1228,7 +1228,7 @@ anv_image_init(struct anv_device *device, struct anv_image *image,
+     *    with the VK_IMAGE_CREATE_DISJOINT_BIT bit set.
+     */
+    image->disjoint = image->n_planes > 1 &&
+-                     (pCreateInfo->flags & VK_IMAGE_CREATE_DISJOINT_BIT);
++                     (vk_image_create_flags(pCreateInfo) & VK_IMAGE_CREATE_DISJOINT_BIT);
+ 
+    /* Disable aux if image supports export without modifiers. */
+    if (image->vk.external_handle_types != 0 &&
+@@ -1622,7 +1622,7 @@ anv_bind_image_memory(struct anv_device *device,
+ 
+          binding->address = (struct anv_address) {
+             .bo = mem->bo,
+-            .offset = bind_info->memoryOffset,
++            .offset = mem->command_offset + bind_info->memoryOffset,
+          };
+ 
+          did_bind = true;
+@@ -1696,7 +1696,7 @@ anv_bind_image_memory(struct anv_device *device,
+       image->bindings[ANV_IMAGE_MEMORY_BINDING_MAIN].address =
+          (struct anv_address) {
+          .bo = mem->bo,
+-         .offset = bind_info->memoryOffset,
++         .offset = mem->command_offset + bind_info->memoryOffset,
+       };
+ 
+       did_bind = true;
+diff --git a/src/intel/vulkan_hasvk/anv_nir_apply_pipeline_layout.c b/src/intel/vulkan_hasvk/anv_nir_apply_pipeline_layout.c
+index d1da8dfd2357bb826433968d75868c32d47749a3..442d34258525c23649c2ce949ab08a11d4706f36 100644
+--- a/src/intel/vulkan_hasvk/anv_nir_apply_pipeline_layout.c
++++ b/src/intel/vulkan_hasvk/anv_nir_apply_pipeline_layout.c
+@@ -27,6 +27,8 @@
+ #include "util/mesa-blake3.h"
+ #include "util/set.h"
+ 
++extern bool anv_command_lower_addresses(nir_shader *, unsigned);
++
+ /* Sampler tables don't actually have a maximum size but we pick one just so
+  * that we don't end up emitting too much state on-the-fly.
+  */
+@@ -1469,6 +1471,15 @@ anv_nir_apply_pipeline_layout(nir_shader *shader,
+                                 nir_metadata_control_flow,
+                                 &state);
+ 
++   if (pdevice->info.platform == INTEL_PLATFORM_HSW &&
++       map->surface_count + 2 <= MAX_BINDING_TABLE_SIZE &&
++       anv_command_lower_addresses(shader, map->surface_count)) {
++      for (unsigned i = 0; i < 2; ++i)
++         map->surface_to_descriptor[map->surface_count++] =
++            (struct anv_pipeline_binding) { .set = ANV_DESCRIPTOR_SET_COMMAND_ARENA,
++                                            .index = i };
++   }
++
+    ralloc_free(mem_ctx);
+ 
+    /* Now that we're done computing the surface and sampler portions of the
+diff --git a/src/intel/vulkan_hasvk/anv_nir_compute_push_layout.c b/src/intel/vulkan_hasvk/anv_nir_compute_push_layout.c
+index 1eceff85fe43766e61af5d637c156500bb65fe63..6b7476d2e49dc673c3a41fa387b6eb707e30f1a2 100644
+--- a/src/intel/vulkan_hasvk/anv_nir_compute_push_layout.c
++++ b/src/intel/vulkan_hasvk/anv_nir_compute_push_layout.c
+@@ -26,6 +26,8 @@
+ #include "compiler/elk/elk_nir.h"
+ #include "util/mesa-blake3.h"
+ 
++extern nir_def *anv_command_narrow_push(nir_builder *, nir_intrinsic_instr *, unsigned);
++
+ #define sizeof_field(type, field) sizeof(((type *)0)->field)
+ 
+ bool
+@@ -40,6 +42,7 @@ anv_nir_compute_push_layout(nir_shader *nir,
+    memset(map->push_ranges, 0, sizeof(map->push_ranges));
+ 
+    bool has_const_ubo = false;
++   bool narrow_ubo = (nir->info.bit_sizes_float | nir->info.bit_sizes_int) & (8 | 16);
+    unsigned push_start = UINT_MAX, push_end = 0;
+    nir_foreach_function_impl(impl, nir) {
+       nir_foreach_block(block, impl) {
+@@ -50,6 +53,7 @@ anv_nir_compute_push_layout(nir_shader *nir,
+             nir_intrinsic_instr *intrin = nir_instr_as_intrinsic(instr);
+             switch (intrin->intrinsic) {
+             case nir_intrinsic_load_ubo:
++               narrow_ubo |= intrin->def.bit_size < 32;
+                if (nir_src_is_const(intrin->src[0]) &&
+                    nir_src_is_const(intrin->src[1]))
+                   has_const_ubo = true;
+@@ -72,7 +76,12 @@ anv_nir_compute_push_layout(nir_shader *nir,
+ 
+    const bool has_push_intrinsic = push_start <= push_end;
+ 
++   bool uses_arena = false;
++   for (unsigned i = 0; i < map->surface_count; i++)
++      uses_arena |= map->surface_to_descriptor[i].set == ANV_DESCRIPTOR_SET_COMMAND_ARENA;
+    const bool push_ubo_ranges =
++      !uses_arena && !(pdevice->info.platform == INTEL_PLATFORM_HSW &&
++                       (narrow_ubo || (robust_flags & ELK_ROBUSTNESS_UBO))) &&
+       pdevice->info.verx10 >= 75 &&
+       has_const_ubo && nir->info.stage != MESA_SHADER_COMPUTE;
+ 
+@@ -144,7 +153,11 @@ anv_nir_compute_push_layout(nir_shader *nir,
+ 
+                b.cursor = nir_before_instr(instr);
+ 
+-               nir_def *load =
++               const bool narrow = (intrin->def.bit_size == 8 || intrin->def.bit_size == 16) &&
++                                   pdevice->info.platform == INTEL_PLATFORM_HSW &&
++                                   nir_intrinsic_range(intrin) <= sizeof(struct anv_push_constants);
++               nir_def *load = narrow ?
++                  anv_command_narrow_push(&b, intrin, base_offset) :
+                   nir_load_uniform(&b, intrin->def.num_components,
+                                    intrin->def.bit_size, intrin->src->ssa,
+                                    .base = nir_intrinsic_base(intrin) - base_offset,
+diff --git a/src/intel/vulkan_hasvk/anv_pipeline.c b/src/intel/vulkan_hasvk/anv_pipeline.c
+index 573fa82ee9b5110c6bc9507f125c92d538318505..c5d364de80139489de171d3b32fb0edce1a209d3 100644
+--- a/src/intel/vulkan_hasvk/anv_pipeline.c
++++ b/src/intel/vulkan_hasvk/anv_pipeline.c
+@@ -108,6 +108,22 @@ anv_shader_stage_to_nir(struct anv_device *device,
+ 
+    struct elk_nir_compiler_opts opts = {};
+ 
++   if (pdevice->info.platform == INTEL_PLATFORM_HSW) {
++      nir_foreach_function_impl(impl, nir) {
++         nir_foreach_block(block, impl) {
++            nir_foreach_instr(instr, block) {
++               if (instr->type != nir_instr_type_alu)
++                  continue;
++               nir_alu_instr *alu = nir_instr_as_alu(instr);
++               if (nir_alu_instr_is_signed_zero_preserve(alu) &&
++                   (alu->op == nir_op_ffma_weak || alu->op == nir_op_ffma ||
++                    alu->op == nir_op_fadd))
++                  alu->fp_math_ctrl |= nir_op_valid_fp_math_ctrl(
++                     alu->op, nir_fp_no_reassoc | nir_fp_no_transform);
++            }
++         }
++      }
++   }
+    elk_preprocess_nir(compiler, nir, &opts);
+ 
+    return nir;
+@@ -368,6 +384,7 @@ static void
+ anv_pipeline_hash_graphics(struct anv_graphics_pipeline *pipeline,
+                            struct anv_pipeline_layout *layout,
+                            struct anv_pipeline_stage *stages,
++                           const struct vk_color_attachment_location_state *cal,
+                            unsigned char *blake3_out)
+ {
+    blake3_hasher ctx;
+@@ -375,6 +392,8 @@ anv_pipeline_hash_graphics(struct anv_graphics_pipeline *pipeline,
+ 
+    _mesa_blake3_update(&ctx, &pipeline->view_mask,
+                      sizeof(pipeline->view_mask));
++   if (cal)
++      _mesa_blake3_update(&ctx, cal->color_map, sizeof(cal->color_map));
+ 
+    if (layout)
+       _mesa_blake3_update(&ctx, layout->blake3, sizeof(layout->blake3));
+@@ -799,6 +818,7 @@ anv_pipeline_compile_gs(const struct elk_compiler *compiler,
+ static void
+ anv_pipeline_link_fs(const struct elk_compiler *compiler,
+                      struct anv_pipeline_stage *stage,
++                     const struct vk_color_attachment_location_state *cal,
+                      const struct vk_render_pass_state *rp)
+ {
+    /* Initially the valid outputs value is set to all possible render targets
+@@ -818,8 +838,15 @@ anv_pipeline_link_fs(const struct elk_compiler *compiler,
+ 
+       stage->key.fs.color_outputs_valid |= BITFIELD_RANGE(rt, array_len);
+    }
+-   stage->key.fs.color_outputs_valid &=
+-      (1u << rp->color_attachment_count) - 1;
++   uint32_t rt_to_att[MAX_RTS], valid = 0;
++   for (unsigned att = 0; att < rp->color_attachment_count; att++) {
++      unsigned loc = cal ? cal->color_map[att] : att;
++      if (loc < MAX_RTS) {
++         rt_to_att[loc] = att;
++         valid |= BITFIELD_BIT(loc);
++      }
++   }
++   stage->key.fs.color_outputs_valid &= valid;
+    stage->key.fs.nr_color_regions =
+       util_last_bit(stage->key.fs.color_outputs_valid);
+ 
+@@ -831,7 +858,7 @@ anv_pipeline_link_fs(const struct elk_compiler *compiler,
+          if (stage->key.fs.color_outputs_valid & BITFIELD_BIT(rt)) {
+             rt_bindings[rt] = (struct anv_pipeline_binding) {
+                .set = ANV_DESCRIPTOR_SET_COLOR_ATTACHMENTS,
+-               .index = rt,
++               .index = rt_to_att[rt],
+             };
+          } else {
+             /* Setup a null render target */
+@@ -1231,7 +1258,7 @@ anv_graphics_pipeline_compile(struct anv_graphics_pipeline *pipeline,
+    anv_graphics_pipeline_init_keys(pipeline, state, stages);
+ 
+    unsigned char blake3[BLAKE3_KEY_LEN];
+-   anv_pipeline_hash_graphics(pipeline, layout, stages, blake3);
++   anv_pipeline_hash_graphics(pipeline, layout, stages, state->cal, blake3);
+ 
+    for (unsigned s = 0; s < ARRAY_SIZE(stages); s++) {
+       if (!stages[s].info)
+@@ -1282,7 +1309,7 @@ anv_graphics_pipeline_compile(struct anv_graphics_pipeline *pipeline,
+          anv_pipeline_link_gs(compiler, &stages[s], next_stage);
+          break;
+       case MESA_SHADER_FRAGMENT:
+-         anv_pipeline_link_fs(compiler, &stages[s], state->rp);
++         anv_pipeline_link_fs(compiler, &stages[s], state->cal, state->rp);
+          break;
+       default:
+          UNREACHABLE("Invalid graphics shader stage");
+@@ -1473,7 +1500,7 @@ anv_pipeline_compile_cs(struct anv_compute_pipeline *pipeline,
+    }
+ 
+    if (bin == NULL &&
+-       (info->flags & VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT))
++       (pipeline->base.flags & VK_PIPELINE_CREATE_2_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT_KHR))
+       return VK_PIPELINE_COMPILE_REQUIRED;
+ 
+    void *mem_ctx = ralloc_context(NULL);
+@@ -1716,7 +1743,8 @@ anv_graphics_pipeline_init(struct anv_graphics_pipeline *pipeline,
+    VkResult result;
+ 
+    result = anv_pipeline_init(&pipeline->base, device,
+-                              ANV_PIPELINE_GRAPHICS, pCreateInfo->flags,
++                              ANV_PIPELINE_GRAPHICS,
++                              get_pipeline_flags(pCreateInfo->flags, pCreateInfo->pNext),
+                               alloc);
+    if (result != VK_SUCCESS)
+       return result;
+@@ -1747,18 +1775,21 @@ anv_graphics_pipeline_init(struct anv_graphics_pipeline *pipeline,
+ 
+    anv_pipeline_setup_l3_config(&pipeline->base, false);
+ 
+-   const uint64_t inputs_read = get_vs_prog_data(pipeline)->inputs_read;
++   pipeline->dynamic_vi = BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_VI);
++   if (!pipeline->dynamic_vi) {
++      const uint64_t inputs_read = get_vs_prog_data(pipeline)->inputs_read;
+ 
+-   u_foreach_bit(a, state->vi->attributes_valid) {
+-      if (inputs_read & BITFIELD64_BIT(VERT_ATTRIB_GENERIC0 + a))
+-         pipeline->vb_used |= BITFIELD64_BIT(state->vi->attributes[a].binding);
+-   }
++      u_foreach_bit(a, state->vi->attributes_valid) {
++         if (inputs_read & BITFIELD64_BIT(VERT_ATTRIB_GENERIC0 + a))
++            pipeline->vb_used |= BITFIELD64_BIT(state->vi->attributes[a].binding);
++      }
+ 
+-   u_foreach_bit(b, state->vi->bindings_valid) {
+-      pipeline->vb[b].stride = state->vi->bindings[b].stride;
+-      pipeline->vb[b].instanced = state->vi->bindings[b].input_rate ==
+-         VK_VERTEX_INPUT_RATE_INSTANCE;
+-      pipeline->vb[b].instance_divisor = state->vi->bindings[b].divisor;
++      u_foreach_bit(b, state->vi->bindings_valid) {
++         pipeline->vb[b].stride = state->vi->bindings[b].stride;
++         pipeline->vb[b].instanced = state->vi->bindings[b].input_rate ==
++            VK_VERTEX_INPUT_RATE_INSTANCE;
++         pipeline->vb[b].instance_divisor = state->vi->bindings[b].divisor;
++      }
+    }
+ 
+    pipeline->instance_multiplier = 1;
+diff --git a/src/intel/vulkan_hasvk/anv_private.h b/src/intel/vulkan_hasvk/anv_private.h
+index 7f8e73ccb1f3244e1ec1875bd3b5a769808b196c..8e7441aeb1696d2c360bb13f6c7341eed66307ac 100644
+--- a/src/intel/vulkan_hasvk/anv_private.h
++++ b/src/intel/vulkan_hasvk/anv_private.h
+@@ -23,6 +23,7 @@
+ 
+ #ifndef ANV_PRIVATE_H
+ #define ANV_PRIVATE_H
++#include "anv_hsw_shader.h"
+ 
+ #include <stdlib.h>
+ #include <stdio.h>
+@@ -73,6 +74,7 @@
+ #include "vk_debug_report.h"
+ #include "vk_descriptor_update_template.h"
+ #include "vk_device.h"
++#include "vk_memory.h"
+ #include "vk_drm_syncobj.h"
+ #include "vk_enum_defines.h"
+ #include "vk_format.h"
+@@ -208,7 +210,7 @@ struct intel_perf_query_result;
+ #define MAX_RTS          8
+ #define MAX_VIEWPORTS   16
+ #define MAX_SCISSORS    16
+-#define MAX_PUSH_CONSTANTS_SIZE 128
++#define MAX_PUSH_CONSTANTS_SIZE 256
+ #define MAX_DYNAMIC_BUFFERS 16
+ #define MAX_IMAGES 64
+ #define MAX_PUSH_DESCRIPTORS 32 /* Minimum requirement */
+@@ -818,12 +820,6 @@ struct anv_memory_heap {
+    /* Standard bits passed on to the client */
+    VkDeviceSize      size;
+    VkMemoryHeapFlags flags;
+-
+-   /** Driver-internal book-keeping.
+-    *
+-    * Align it to 64 bits to make atomic operations faster on 32 bit platforms.
+-    */
+-   alignas(8) VkDeviceSize used;
+ };
+ 
+ struct anv_memregion {
+@@ -839,6 +835,7 @@ enum anv_timestamp_capture_type {
+ 
+ struct anv_physical_device {
+     struct vk_physical_device                   vk;
++    struct vk_memory_budget                    *memory_budget;
+ 
+     /* Link in anv_instance::physical_devices */
+     struct list_head                            link;
+@@ -1002,6 +999,9 @@ struct anv_device {
+ 
+     /** List of all anv_device_memory objects */
+     struct list_head                            memory_objects;
++    struct anv_bo                              *command_arena;
++    struct util_vma_heap                        command_heap;
++    void                                       *command_host;
+ 
+     struct anv_bo_pool                          batch_bo_pool;
+     struct anv_bo_pool                          utrace_bo_pool;
+@@ -1482,6 +1482,8 @@ _anv_combine_address(struct anv_batch *batch, void *location,
+ 
+ struct anv_device_memory {
+    struct vk_object_base                        base;
++   uint64_t command_offset;
++   uint64_t command_size;
+ 
+    struct list_head                             link;
+ 
+@@ -1859,6 +1861,7 @@ anv_descriptor_set_write_template(struct anv_device *device,
+                                   const struct vk_descriptor_update_template *template,
+                                   const void *data);
+ 
++#define ANV_DESCRIPTOR_SET_COMMAND_ARENA    (UINT8_MAX - 6)
+ #define ANV_DESCRIPTOR_SET_NULL             (UINT8_MAX - 5)
+ #define ANV_DESCRIPTOR_SET_PUSH_CONSTANTS   (UINT8_MAX - 4)
+ #define ANV_DESCRIPTOR_SET_DESCRIPTORS      (UINT8_MAX - 3)
+@@ -2383,6 +2386,7 @@ struct anv_cmd_pipeline_state {
+  * state which is graphics-specific.
+  */
+ struct anv_cmd_graphics_state {
++   struct hsw_binding objects;
+    struct anv_cmd_pipeline_state base;
+ 
+    struct anv_graphics_pipeline *pipeline;
+@@ -2418,6 +2422,8 @@ struct anv_cmd_graphics_state {
+    uint32_t index_offset;
+    uint32_t index_size;
+ 
++   struct vk_vertex_input_state vertex_input;
++   uint32_t dynamic_vb_used;
+    struct vk_sample_locations_state sample_locations;
+ 
+    bool has_uint_rt;
+@@ -2792,6 +2798,7 @@ struct anv_graphics_pipeline {
+    bool                                         force_fragment_thread_dispatch;
+    bool                                         negative_one_to_one;
+ 
++   bool                                         dynamic_vi;
+    uint32_t                                     vb_used;
+    struct anv_pipeline_vertex_binding {
+       uint32_t                                  stride;
+diff --git a/src/intel/vulkan_hasvk/genX_cmd_buffer.c b/src/intel/vulkan_hasvk/genX_cmd_buffer.c
+index ef6fd44ab44f9a1de30dc6a510b9a8c8370b9c2d..d69dc1a13ef7e0ab3b80059e889b93d3580d7395 100644
+--- a/src/intel/vulkan_hasvk/genX_cmd_buffer.c
++++ b/src/intel/vulkan_hasvk/genX_cmd_buffer.c
+@@ -1380,12 +1380,12 @@ genX(BeginCommandBuffer)(
+          vk_get_command_buffer_inheritance_as_rendering_resume(cmd_buffer->vk.level,
+                                                                pBeginInfo,
+                                                                gcbiar_data);
++      const VkCommandBufferInheritanceRenderingInfo *inheritance_info =
++         vk_get_command_buffer_inheritance_rendering_info(cmd_buffer->vk.level,
++                                                          pBeginInfo);
+       if (resume_info != NULL) {
+          genX(CmdBeginRendering)(commandBuffer, resume_info);
+       } else {
+-         const VkCommandBufferInheritanceRenderingInfo *inheritance_info =
+-            vk_get_command_buffer_inheritance_rendering_info(cmd_buffer->vk.level,
+-                                                             pBeginInfo);
+          assert(inheritance_info);
+ 
+          gfx->rendering_flags = inheritance_info->flags;
+@@ -1412,6 +1412,14 @@ genX(BeginCommandBuffer)(
+ 
+          anv_cmd_graphic_state_update_has_uint_rt(gfx);
+       }
++      /* Continue with the primary's attachment locations, as in ANV. */
++      if (inheritance_info) {
++         const VkRenderingAttachmentLocationInfoKHR *locations =
++            vk_find_struct_const(inheritance_info->pNext,
++                                 RENDERING_ATTACHMENT_LOCATION_INFO_KHR);
++         if (locations)
++            vk_cmd_set_rendering_attachment_locations(&cmd_buffer->vk, locations);
++      }
+    }
+ 
+ #if GFX_VER >= 8
+@@ -2162,6 +2170,26 @@ emit_binding_table(struct anv_cmd_buffer *cmd_buffer,
+       struct anv_state surface_state;
+ 
+       switch (binding->set) {
++      case ANV_DESCRIPTOR_SET_COMMAND_ARENA: {
++         struct anv_bo *bo = cmd_buffer->device->command_arena;
++         if (!bo)
++            return VK_ERROR_FEATURE_NOT_PRESENT;
++         const uint64_t split = (1ull << 30) - 65536;
++         uint64_t base = binding->index && bo->size > split ? split : 0;
++         uint64_t length = MIN2(bo->size - base, 1ull << 30);
++         struct anv_address addr = { .bo = bo, .offset = base };
++         surface_state = anv_cmd_buffer_alloc_surface_state(cmd_buffer);
++         if (!surface_state.map)
++            return VK_ERROR_OUT_OF_DEVICE_MEMORY;
++         anv_fill_buffer_surface_state(cmd_buffer->device, surface_state,
++             anv_isl_format_for_descriptor_type(cmd_buffer->device,
++                                                VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
++             ISL_SWIZZLE_IDENTITY, ISL_SURF_USAGE_STORAGE_BIT, addr, length, 1);
++         bt_map[s] = surface_state.offset + state_offset;
++         if (need_client_mem_relocs)
++            add_surface_reloc(cmd_buffer, surface_state, addr);
++         break;
++      }
+       case ANV_DESCRIPTOR_SET_NULL:
+          bt_map[s] = 0;
+          break;
+@@ -3227,9 +3255,27 @@ genX(cmd_buffer_flush_gfx_state)(struct anv_cmd_buffer *cmd_buffer)
+     */
+    genX(cmd_buffer_apply_pipe_flushes)(cmd_buffer);
+ 
+-   uint32_t vb_emit = cmd_buffer->state.gfx.vb_dirty & pipeline->vb_used;
+-   if (cmd_buffer->state.gfx.dirty & ANV_CMD_DIRTY_PIPELINE)
+-      vb_emit |= pipeline->vb_used;
++   const bool new_pipeline = cmd_buffer->state.gfx.dirty & ANV_CMD_DIRTY_PIPELINE;
++   const bool new_vi = pipeline->dynamic_vi &&
++      (new_pipeline || BITSET_TEST(dyn->dirty, MESA_VK_DYNAMIC_VI));
++   uint32_t used = pipeline->vb_used;
++   if (pipeline->dynamic_vi) {
++      if (new_vi) {
++         const uint32_t inputs = get_vs_prog_data(pipeline)->inputs_read >>
++                                 VERT_ATTRIB_GENERIC0;
++         uint32_t mask = 0;
++         u_foreach_bit(a, dyn->vi->attributes_valid & inputs)
++            mask |= BITFIELD_BIT(dyn->vi->attributes[a].binding);
++         cmd_buffer->state.gfx.dynamic_vb_used = mask;
++         genX(emit_vertex_input)(&cmd_buffer->batch, pipeline, dyn->vi);
++      }
++      used = cmd_buffer->state.gfx.dynamic_vb_used;
++   }
++
++   uint32_t vb_emit = cmd_buffer->state.gfx.vb_dirty & used;
++   if (new_pipeline || new_vi ||
++       BITSET_TEST(dyn->dirty, MESA_VK_DYNAMIC_VI_BINDING_STRIDES))
++      vb_emit |= used;
+ 
+    if (vb_emit) {
+       const uint32_t num_buffers = __builtin_popcount(vb_emit);
+@@ -3248,8 +3294,12 @@ genX(cmd_buffer_flush_gfx_state)(struct anv_cmd_buffer *cmd_buffer)
+             UNUSED uint32_t size = cmd_buffer->state.vertex_bindings[vb].size;
+ 
+ #if GFX_VER <= 7
+-            bool per_instance = pipeline->vb[vb].instanced;
+-            uint32_t divisor = pipeline->vb[vb].instance_divisor *
++            bool per_instance = pipeline->dynamic_vi ?
++               dyn->vi->bindings[vb].input_rate == VK_VERTEX_INPUT_RATE_INSTANCE :
++               pipeline->vb[vb].instanced;
++            uint32_t divisor = (pipeline->dynamic_vi ?
++                               dyn->vi->bindings[vb].divisor :
++                               pipeline->vb[vb].instance_divisor) *
+                                pipeline->instance_multiplier;
+ #endif
+ 
+@@ -3265,10 +3315,12 @@ genX(cmd_buffer_flush_gfx_state)(struct anv_cmd_buffer *cmd_buffer)
+                .AddressModifyEnable = true,
+                .BufferPitch = stride,
+                .BufferStartingAddress = anv_address_add(buffer->address, offset),
+-               .NullVertexBuffer = offset >= buffer->vk.size,
++               .NullVertexBuffer = offset >= buffer->vk.size || (GFX_VERx10 == 75 && size == 0),
+ 
+ #if GFX_VER >= 8
+                .BufferSize = size,
++#elif GFX_VERx10 == 75
++               .EndAddress = anv_address_add(buffer->address, offset + (size ? size - 1 : 0)),
+ #else
+                /* XXX: to handle dynamic offset for older gens we might want
+                 * to modify Endaddress, but there are issues when doing so:
+@@ -3541,7 +3593,8 @@ update_dirty_vbs_for_gfx8_vb_flush(struct anv_cmd_buffer *cmd_buffer,
+    struct anv_graphics_pipeline *pipeline = cmd_buffer->state.gfx.pipeline;
+    const struct elk_vs_prog_data *vs_prog_data = get_vs_prog_data(pipeline);
+ 
+-   uint64_t vb_used = pipeline->vb_used;
++   uint64_t vb_used = pipeline->dynamic_vi ?
++      cmd_buffer->state.gfx.dynamic_vb_used : pipeline->vb_used;
+    if (vs_prog_data->uses_firstvertex ||
+        vs_prog_data->uses_baseinstance)
+       vb_used |= 1ull << ANV_SVGS_VB_INDEX;
+@@ -3586,6 +3639,8 @@ void genX(CmdDraw)(
+     uint32_t                                    firstInstance)
+ {
+    ANV_FROM_HANDLE(anv_cmd_buffer, cmd_buffer, commandBuffer);
++   if (unlikely(cmd_buffer->state.gfx.objects.active) && !hsw_prepare_draw(cmd_buffer))
++      return;
+    struct anv_graphics_pipeline *pipeline = cmd_buffer->state.gfx.pipeline;
+    const struct elk_vs_prog_data *vs_prog_data = get_vs_prog_data(pipeline);
+ 
+@@ -3640,6 +3695,8 @@ void genX(CmdDrawMultiEXT)(
+     uint32_t                                    stride)
+ {
+    ANV_FROM_HANDLE(anv_cmd_buffer, cmd_buffer, commandBuffer);
++   if (unlikely(cmd_buffer->state.gfx.objects.active) && !hsw_prepare_draw(cmd_buffer))
++      return;
+    struct anv_graphics_pipeline *pipeline = cmd_buffer->state.gfx.pipeline;
+    const struct elk_vs_prog_data *vs_prog_data = get_vs_prog_data(pipeline);
+ 
+@@ -3691,6 +3748,8 @@ void genX(CmdDrawIndexed)(
+     uint32_t                                    firstInstance)
+ {
+    ANV_FROM_HANDLE(anv_cmd_buffer, cmd_buffer, commandBuffer);
++   if (unlikely(cmd_buffer->state.gfx.objects.active) && !hsw_prepare_draw(cmd_buffer))
++      return;
+    struct anv_graphics_pipeline *pipeline = cmd_buffer->state.gfx.pipeline;
+    const struct elk_vs_prog_data *vs_prog_data = get_vs_prog_data(pipeline);
+ 
+@@ -3747,6 +3806,8 @@ void genX(CmdDrawMultiIndexedEXT)(
+     const int32_t                              *pVertexOffset)
+ {
+    ANV_FROM_HANDLE(anv_cmd_buffer, cmd_buffer, commandBuffer);
++   if (unlikely(cmd_buffer->state.gfx.objects.active) && !hsw_prepare_draw(cmd_buffer))
++      return;
+    struct anv_graphics_pipeline *pipeline = cmd_buffer->state.gfx.pipeline;
+    const struct elk_vs_prog_data *vs_prog_data = get_vs_prog_data(pipeline);
+ 
+@@ -3866,6 +3927,8 @@ void genX(CmdDrawIndirectByteCountEXT)(
+ {
+ #if GFX_VERx10 >= 75
+    ANV_FROM_HANDLE(anv_cmd_buffer, cmd_buffer, commandBuffer);
++   if (unlikely(cmd_buffer->state.gfx.objects.active) && !hsw_prepare_draw(cmd_buffer))
++      return;
+    ANV_FROM_HANDLE(anv_buffer, counter_buffer, counterBuffer);
+    struct anv_graphics_pipeline *pipeline = cmd_buffer->state.gfx.pipeline;
+    const struct elk_vs_prog_data *vs_prog_data = get_vs_prog_data(pipeline);
+@@ -3977,6 +4040,8 @@ void genX(CmdDrawIndirect)(
+     uint32_t                                    stride)
+ {
+    ANV_FROM_HANDLE(anv_cmd_buffer, cmd_buffer, commandBuffer);
++   if (unlikely(cmd_buffer->state.gfx.objects.active) && !hsw_prepare_draw(cmd_buffer))
++      return;
+    ANV_FROM_HANDLE(anv_buffer, buffer, _buffer);
+    struct anv_graphics_pipeline *pipeline = cmd_buffer->state.gfx.pipeline;
+    const struct elk_vs_prog_data *vs_prog_data = get_vs_prog_data(pipeline);
+@@ -4034,6 +4099,8 @@ void genX(CmdDrawIndexedIndirect)(
+     uint32_t                                    stride)
+ {
+    ANV_FROM_HANDLE(anv_cmd_buffer, cmd_buffer, commandBuffer);
++   if (unlikely(cmd_buffer->state.gfx.objects.active) && !hsw_prepare_draw(cmd_buffer))
++      return;
+    ANV_FROM_HANDLE(anv_buffer, buffer, _buffer);
+    struct anv_graphics_pipeline *pipeline = cmd_buffer->state.gfx.pipeline;
+    const struct elk_vs_prog_data *vs_prog_data = get_vs_prog_data(pipeline);
+@@ -4195,6 +4262,8 @@ void genX(CmdDrawIndirectCount)(
+     uint32_t                                    stride)
+ {
+    ANV_FROM_HANDLE(anv_cmd_buffer, cmd_buffer, commandBuffer);
++   if (unlikely(cmd_buffer->state.gfx.objects.active) && !hsw_prepare_draw(cmd_buffer))
++      return;
+    ANV_FROM_HANDLE(anv_buffer, buffer, _buffer);
+    ANV_FROM_HANDLE(anv_buffer, count_buffer, _countBuffer);
+    struct anv_cmd_state *cmd_state = &cmd_buffer->state;
+@@ -4265,6 +4334,8 @@ void genX(CmdDrawIndexedIndirectCount)(
+     uint32_t                                    stride)
+ {
+    ANV_FROM_HANDLE(anv_cmd_buffer, cmd_buffer, commandBuffer);
++   if (unlikely(cmd_buffer->state.gfx.objects.active) && !hsw_prepare_draw(cmd_buffer))
++      return;
+    ANV_FROM_HANDLE(anv_buffer, buffer, _buffer);
+    ANV_FROM_HANDLE(anv_buffer, count_buffer, _countBuffer);
+    struct anv_cmd_state *cmd_state = &cmd_buffer->state;
+@@ -4612,6 +4683,14 @@ void genX(CmdDispatchBase)(
+     uint32_t                                    groupCountY,
+     uint32_t                                    groupCountZ)
+ {
++#if GFX_VER == 7
++   /* Any empty dimension means there are no invocations. Emitting the
++    * direct walker with a zero extent hangs the Haswell render engine.
++    * The indirect path handles its dimensions with MI_PREDICATE.
++    */
++   if (!groupCountX || !groupCountY || !groupCountZ)
++      return;
++#endif
+    ANV_FROM_HANDLE(anv_cmd_buffer, cmd_buffer, commandBuffer);
+    struct anv_compute_pipeline *pipeline = cmd_buffer->state.compute.pipeline;
+    const struct elk_cs_prog_data *prog_data = get_cs_prog_data(pipeline);
+@@ -5085,6 +5164,13 @@ void genX(CmdBeginRendering)(
+    }
+ 
+    anv_measure_beginrenderpass(cmd_buffer);
++
++   /* Dynamic rendering begins with the identity map, including after a remap. */
++   vk_cmd_set_rendering_attachment_locations(
++      &cmd_buffer->vk, &(VkRenderingAttachmentLocationInfoKHR) {
++         .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_LOCATION_INFO_KHR,
++         .colorAttachmentCount = MAX_RTS,
++      });
+    trace_intel_begin_render_pass(&cmd_buffer->trace);
+ 
+    gfx->rendering_flags = pRenderingInfo->flags;
+@@ -5920,7 +6006,11 @@ void genX(CmdBindIndexBuffer2KHR)(
+    ANV_FROM_HANDLE(anv_cmd_buffer, cmd_buffer, commandBuffer);
+    ANV_FROM_HANDLE(anv_buffer, buffer, _buffer);
+ 
++#if GFX_VERx10 == 75
++   vk_cmd_set_index_buffer_type(&cmd_buffer->vk, indexType);
++#else
+    cmd_buffer->state.gfx.restart_index = vk_index_to_restart(indexType);
++#endif
+    cmd_buffer->state.gfx.index_buffer = buffer;
+    cmd_buffer->state.gfx.index_type = vk_to_intel_index_type(indexType);
+    cmd_buffer->state.gfx.index_offset = offset;
+diff --git a/src/intel/vulkan_hasvk/genX_pipeline.c b/src/intel/vulkan_hasvk/genX_pipeline.c
+index f727f1c3089bdca7563df59867f6684a0b8344dc..79c618ff4ea969f5a3c8c71084d8f7d71e657a6b 100644
+--- a/src/intel/vulkan_hasvk/genX_pipeline.c
++++ b/src/intel/vulkan_hasvk/genX_pipeline.c
+@@ -89,8 +89,9 @@ vertex_element_comp_control(enum isl_format format, unsigned comp)
+    }
+ }
+ 
+-static void
+-emit_vertex_input(struct anv_graphics_pipeline *pipeline,
++void
++genX(emit_vertex_input)(struct anv_batch *batch,
++                        struct anv_graphics_pipeline *pipeline,
+                   const struct vk_vertex_input_state *vi)
+ {
+    const struct elk_vs_prog_data *vs_prog_data = get_vs_prog_data(pipeline);
+@@ -116,7 +117,7 @@ emit_vertex_input(struct anv_graphics_pipeline *pipeline,
+    uint32_t *p;
+ 
+    const uint32_t num_dwords = 1 + total_elems * 2;
+-   p = anv_batch_emitn(&pipeline->base.batch, num_dwords,
++   p = anv_batch_emitn(batch, num_dwords,
+                        GENX(3DSTATE_VERTEX_ELEMENTS));
+    if (!p)
+       return;
+@@ -155,17 +156,23 @@ emit_vertex_input(struct anv_graphics_pipeline *pipeline,
+                                                   VK_IMAGE_ASPECT_COLOR_BIT,
+                                                   VK_IMAGE_TILING_LINEAR);
+       assume(format < ISL_NUM_FORMATS);
++#if GFX_VERx10 == 75
++      if (format == ISL_FORMAT_R64_PASSTHRU)
++         format = ISL_FORMAT_R32G32_UINT;
++      else if (format == ISL_FORMAT_R64G64_PASSTHRU)
++         format = ISL_FORMAT_R32G32B32A32_UINT;
++#endif
+ 
+       uint32_t binding = vi->attributes[a].binding;
+       assert(binding < MAX_VBS);
+ 
+-      if ((elements & (1 << a)) == 0)
++      if ((elements & BITFIELD_BIT(a)) == 0)
+          continue; /* Binding unused */
+ 
+       uint32_t slot =
+-         __builtin_popcount(elements & ((1 << a) - 1)) -
++         __builtin_popcount(elements & (BITFIELD_BIT(a) - 1)) -
+          DIV_ROUND_UP(__builtin_popcount(elements_double &
+-                                        ((1 << a) -1)), 2);
++                                        (BITFIELD_BIT(a) -1)), 2);
+ 
+       struct GENX(VERTEX_ELEMENT_STATE) element = {
+          .VertexBufferIndex = vi->attributes[a].binding,
+@@ -185,7 +192,7 @@ emit_vertex_input(struct anv_graphics_pipeline *pipeline,
+        * that controls instancing.  On Haswell and prior, that's part of
+        * VERTEX_BUFFER_STATE which we emit later.
+        */
+-      anv_batch_emit(&pipeline->base.batch, GENX(3DSTATE_VF_INSTANCING), vfi) {
++      anv_batch_emit(batch, GENX(3DSTATE_VF_INSTANCING), vfi) {
+          bool per_instance = pipeline->vb[binding].instanced;
+          uint32_t divisor = pipeline->vb[binding].instance_divisor *
+                             pipeline->instance_multiplier;
+@@ -229,14 +236,14 @@ emit_vertex_input(struct anv_graphics_pipeline *pipeline,
+       GENX(VERTEX_ELEMENT_STATE_pack)(NULL, &p[1 + id_slot * 2], &element);
+ 
+ #if GFX_VER >= 8
+-      anv_batch_emit(&pipeline->base.batch, GENX(3DSTATE_VF_INSTANCING), vfi) {
++      anv_batch_emit(batch, GENX(3DSTATE_VF_INSTANCING), vfi) {
+          vfi.VertexElementIndex = id_slot;
+       }
+ #endif
+    }
+ 
+ #if GFX_VER >= 8
+-   anv_batch_emit(&pipeline->base.batch, GENX(3DSTATE_VF_SGVS), sgvs) {
++   anv_batch_emit(batch, GENX(3DSTATE_VF_SGVS), sgvs) {
+       sgvs.VertexIDEnable              = vs_prog_data->uses_vertexid;
+       sgvs.VertexIDComponentNumber     = 2;
+       sgvs.VertexIDElementOffset       = id_slot;
+@@ -262,7 +269,7 @@ emit_vertex_input(struct anv_graphics_pipeline *pipeline,
+                                       &element);
+ 
+ #if GFX_VER >= 8
+-      anv_batch_emit(&pipeline->base.batch, GENX(3DSTATE_VF_INSTANCING), vfi) {
++      anv_batch_emit(batch, GENX(3DSTATE_VF_INSTANCING), vfi) {
+          vfi.VertexElementIndex = drawid_slot;
+       }
+ #endif
+@@ -1854,7 +1861,8 @@ genX(graphics_pipeline_emit)(struct anv_graphics_pipeline *pipeline,
+       gfx7_emit_vs_workaround_flush(elk);
+ #endif
+ 
+-   emit_vertex_input(pipeline, state->vi);
++   if (!pipeline->dynamic_vi)
++      genX(emit_vertex_input)(&pipeline->base.batch, pipeline, state->vi);
+ 
+    emit_3dstate_vs(pipeline);
+    emit_3dstate_hs_te_ds(pipeline, state->ts);
+diff --git a/src/intel/vulkan_hasvk/gfx7_cmd_buffer.c b/src/intel/vulkan_hasvk/gfx7_cmd_buffer.c
+index ef653ab9f24b01e4841b8a7b0bf7cba7bb63a618..2d21b4d57f14bc92d6fc0a2ecf9f5e2f25158426 100644
+--- a/src/intel/vulkan_hasvk/gfx7_cmd_buffer.c
++++ b/src/intel/vulkan_hasvk/gfx7_cmd_buffer.c
+@@ -199,6 +199,7 @@ genX(cmd_buffer_flush_dynamic_state)(struct anv_cmd_buffer *cmd_buffer)
+    if (cmd_buffer->state.gfx.index_buffer &&
+        ((cmd_buffer->state.gfx.dirty & (ANV_CMD_DIRTY_PIPELINE |
+                                         ANV_CMD_DIRTY_INDEX_BUFFER)) ||
++        BITSET_TEST(dyn->dirty, MESA_VK_DYNAMIC_IA_PRIMITIVE_RESTART_INDEX) ||
+         BITSET_TEST(dyn->dirty, MESA_VK_DYNAMIC_IA_PRIMITIVE_RESTART_ENABLE))) {
+       struct anv_buffer *buffer = cmd_buffer->state.gfx.index_buffer;
+       uint32_t offset = cmd_buffer->state.gfx.index_offset;
+@@ -206,7 +207,7 @@ genX(cmd_buffer_flush_dynamic_state)(struct anv_cmd_buffer *cmd_buffer)
+ #if GFX_VERx10 == 75
+       anv_batch_emit(&cmd_buffer->batch, GFX75_3DSTATE_VF, vf) {
+          vf.IndexedDrawCutIndexEnable  = dyn->ia.primitive_restart_enable;
+-         vf.CutIndex                   = cmd_buffer->state.gfx.restart_index;
++         vf.CutIndex                   = dyn->ia.primitive_restart_index;
+       }
+ #endif
+ 
+@@ -219,9 +220,13 @@ genX(cmd_buffer_flush_dynamic_state)(struct anv_cmd_buffer *cmd_buffer)
+                                              buffer ? buffer->address.bo : NULL,
+                                              ISL_SURF_USAGE_INDEX_BUFFER_BIT);
+ 
+-         if (buffer) {
++         /* Gen7, like Crocus, uses an inclusive last byte. The binding
++          * can describe only part of a VkBuffer. Do not widen that range.
++          */
++         const uint32_t size = cmd_buffer->state.gfx.index_size;
++         if (buffer && size) {
+             ib.BufferStartingAddress = anv_address_add(buffer->address, offset);
+-            ib.BufferEndingAddress   = anv_address_add(buffer->address, buffer->vk.size);
++            ib.BufferEndingAddress = anv_address_add(ib.BufferStartingAddress, size - 1);
+          }
+       }
+    }
+@@ -275,22 +280,29 @@ genX(cmd_buffer_flush_dynamic_state)(struct anv_cmd_buffer *cmd_buffer)
+       /* Skip this part */
+       dws += GENX(BLEND_STATE_length);
+ 
++      const struct anv_shader_bin *fs = pipeline->shaders[MESA_SHADER_FRAGMENT];
+       for (uint32_t i = 0; i < MAX_RTS; i++) {
+-         /* Disable anything above the current number of color attachments. */
+-         bool write_disabled = i >= cmd_buffer->state.gfx.color_att_count ||
+-                               (color_writes & BITFIELD_BIT(i)) == 0;
++         uint32_t att = MAX_RTS;
++         if (fs && i < fs->bind_map.surface_count) {
++            const struct anv_pipeline_binding *binding =
++               &fs->bind_map.surface_to_descriptor[i];
++            if (binding->set == ANV_DESCRIPTOR_SET_COLOR_ATTACHMENTS)
++               att = binding->index;
++         }
++         bool write_disabled = att >= cmd_buffer->state.gfx.color_att_count ||
++                               att >= MAX_RTS || (color_writes & BITFIELD_BIT(att)) == 0;
+          struct GENX(BLEND_STATE_ENTRY) entry = {
+             .WriteDisableAlpha = write_disabled ||
+-                                 (pipeline->color_comp_writes[i] &
++                                 (pipeline->color_comp_writes[att] &
+                                   VK_COLOR_COMPONENT_A_BIT) == 0,
+             .WriteDisableRed   = write_disabled ||
+-                                 (pipeline->color_comp_writes[i] &
++                                 (pipeline->color_comp_writes[att] &
+                                   VK_COLOR_COMPONENT_R_BIT) == 0,
+             .WriteDisableGreen = write_disabled ||
+-                                 (pipeline->color_comp_writes[i] &
++                                 (pipeline->color_comp_writes[att] &
+                                   VK_COLOR_COMPONENT_G_BIT) == 0,
+             .WriteDisableBlue  = write_disabled ||
+-                                 (pipeline->color_comp_writes[i] &
++                                 (pipeline->color_comp_writes[att] &
+                                   VK_COLOR_COMPONENT_B_BIT) == 0,
+             .LogicOpFunction   = genX(vk_to_intel_logic_op)[dyn->cb.logic_op],
+          };
+diff --git a/src/intel/vulkan_hasvk/meson.build b/src/intel/vulkan_hasvk/meson.build
+index d71fa5320eed80e5da40bfabc46c2d5fd2dc9b74..221713e5ca577cd65b99ca856fc67a1dba874840 100644
+--- a/src/intel/vulkan_hasvk/meson.build
++++ b/src/intel/vulkan_hasvk/meson.build
+@@ -24,7 +24,7 @@ intel_hasvk_icd = custom_target(
+   output : 'intel_hasvk_icd.' + vulkan_manifest_suffix,
+   command : [
+     prog_python, '@INPUT0@',
+-    '--api-version', '1.3', '--xml', '@INPUT1@',
++    '--api-version', '1.4', '--xml', '@INPUT1@',
+     '--sizeof-pointer', sizeof_pointer,
+     '--icd-lib-path', vulkan_icd_lib_path,
+     '--icd-filename', icd_file_name,
+@@ -43,7 +43,7 @@ _dev_icd = custom_target(
+   output : _dev_icdname,
+   command : [
+     prog_python, '@INPUT0@',
+-    '--api-version', '1.3', '--xml', '@INPUT1@',
++    '--api-version', '1.4', '--xml', '@INPUT1@',
+     '--sizeof-pointer', sizeof_pointer,
+     '--icd-lib-path', meson.current_build_dir(),
+     '--icd-filename', icd_file_name,
+@@ -141,6 +141,8 @@ libanv_files = files(
+   'anv_nir_lower_ycbcr_textures.c',
+   'anv_perf.c',
+   'anv_pipeline.c',
++  'anv_command_nir.cpp',
++  'anv_hsw_shader.cpp',
+   'anv_pipeline_cache.c',
+   'anv_private.h',
+   'anv_queue.c',
+diff --git a/src/util/disk_cache.c b/src/util/disk_cache.c
+index 3aaa4a8bf6661076789812634c0604d916983938..5415d204938043b9dd34d74e9e57c3c8ed221fe3 100644
+--- a/src/util/disk_cache.c
++++ b/src/util/disk_cache.c
+@@ -40,6 +40,7 @@
+ #include "util/compress.h"
+ #include "util/crc32.h"
+ #include "util/u_debug.h"
++#include "util/u_cpu_detect.h"
+ #include "util/rand_xor.h"
+ #include "util/u_atomic.h"
+ #include "util/mesa-blake3.h"
+@@ -77,17 +78,12 @@ disk_cache_init_queue(struct disk_cache *cache)
+    if (util_queue_is_initialized(&cache->cache_queue))
+       return true;
+ 
+-   /* 4 threads were chosen below because just about all modern CPUs currently
+-    * available that run Mesa have *at least* 4 cores. For these CPUs allowing
+-    * more threads can result in the queue being processed faster, thus
+-    * avoiding excessive memory use due to a backlog of cache entrys building
+-    * up in the queue. Since we set the UTIL_QUEUE_INIT_USE_MINIMUM_PRIORITY
+-    * flag this should have little negative impact on low core systems.
+-    *
+-    * The queue will resize automatically when it's full, so adding new jobs
+-    * doesn't stall.
++   /* Avoid starting several compression workers during a cold pipeline
++    * build on two-core Haswell. Keep the resizable FIFO and its memory
++    * backpressure. Additional workers remain available on larger hosts.
+     */
+-   return util_queue_init(&cache->cache_queue, "disk$", 32, 4,
++   const unsigned workers = util_get_cpu_caps()->nr_cpus <= 4 ? 1 : 4;
++   return util_queue_init(&cache->cache_queue, "disk$", 32, workers,
+                           UTIL_QUEUE_INIT_RESIZE_IF_FULL |
+                           UTIL_QUEUE_INIT_USE_MINIMUM_PRIORITY |
+                           UTIL_QUEUE_INIT_SET_FULL_THREAD_AFFINITY, NULL);
+diff --git a/src/vulkan/runtime/vk_pipeline_cache.c b/src/vulkan/runtime/vk_pipeline_cache.c
+index 225ba3a870ff97815ae726cfb411741a61b49ee1..cbc2f38c87381c7f1b226929399c51a4e6b0bbf3 100644
+--- a/src/vulkan/runtime/vk_pipeline_cache.c
++++ b/src/vulkan/runtime/vk_pipeline_cache.c
+@@ -441,18 +441,22 @@ vk_pipeline_cache_add_object(struct vk_pipeline_cache *cache,
+ 
+       struct disk_cache *disk_cache = get_disk_cache(cache);
+       if (!cache->skip_disk_cache && object->ops->serialize && disk_cache) {
+-         struct blob blob;
+-         blob_init(&blob);
+-
+-         if (object->ops->serialize(object, &blob) && !blob.out_of_memory) {
+-            cache_key cache_key;
+-            disk_cache_compute_key(disk_cache, object->key_data,
+-                                   object->key_size, cache_key);
+-
+-            disk_cache_put(disk_cache, cache_key, blob.data, blob.size, NULL);
++         cache_key key;
++         disk_cache_compute_key(disk_cache, object->key_data,
++                                object->key_size, key);
++         if (object->ops == &vk_raw_data_cache_object_ops) {
++            /* A raw object's serialized form is already its byte payload.
++             * disk_cache_put copies it into the job before returning. */
++            const struct vk_raw_data_cache_object *raw =
++               container_of(object, struct vk_raw_data_cache_object, base);
++            disk_cache_put(disk_cache, key, raw->data, raw->data_size, NULL);
++         } else {
++            struct blob blob;
++            blob_init(&blob);
++            if (object->ops->serialize(object, &blob) && !blob.out_of_memory)
++               disk_cache_put(disk_cache, key, blob.data, blob.size, NULL);
++            blob_finish(&blob);
+          }
+-
+-         blob_finish(&blob);
+       }
+    }
+ 

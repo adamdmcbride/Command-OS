@@ -1,0 +1,14 @@
+--- a/src/gallium/drivers/v3d/patches/binary32_nir.hpp
++++ b/src/gallium/drivers/v3d/patches/binary32_nir.hpp
+@@ -332,8 +332,9 @@
+     if (off) n=nir_iadd_imm(b,n,off);
+     auto *q=nir_frcp(b,nir_u2f32(b,n));
+     auto *prod=nir_umul24(b,n,q);
+-    auto *rem=nir_ishr_imm(b,nir_ishl_imm(b,prod,20),20);
+-    auto *corr=nir_fround_even(b,nir_fmul(b,nir_i2f32(b,rem),q));
++    auto *rem=nir_ishl_imm(b,prod,20);
++    auto *small=nir_fmul(b,q,nir_imm_float(b,0x1p-20f));
++    auto *corr=nir_fround_even(b,nir_fmul(b,nir_i2f32(b,rem),small));
+     return nir_isub(b,q,nir_f2i32(b,corr));
+ }
+ 

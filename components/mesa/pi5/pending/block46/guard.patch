@@ -1,0 +1,20 @@
+--- a/src/compiler/glsl/gl_nir_link_varyings.c
++++ b/src/compiler/glsl/gl_nir_link_varyings.c
+@@ -1912,6 +1912,17 @@
+    unsigned size = xfb_decl->size;
+    /* Handle gl_SkipComponents. */
+    if (xfb_decl->skip_components) {
++      /* ARB_transform_feedback3 counts padding against this buffer's
++       * component limit, even at the end or before gl_NextBuffer.
++       */
++      const unsigned stride = info->Buffers[buffer].Stride;
++      const unsigned limit = consts->MaxTransformFeedbackInterleavedComponents;
++      if (stride > limit || xfb_decl->skip_components > limit - stride) {
++         linker_error(prog,
++                      "The MAX_TRANSFORM_FEEDBACK_INTERLEAVED_COMPONENTS "
++                      "limit has been exceeded.");
++         return false;
++      }
+       info->Buffers[buffer].Stride += xfb_decl->skip_components;
+       size = xfb_decl->skip_components;
+       goto store_varying;

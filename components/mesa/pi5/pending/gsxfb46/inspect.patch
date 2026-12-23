@@ -1,0 +1,20 @@
+--- a/src/gallium/drivers/v3d/v3d_program.c
++++ b/src/gallium/drivers/v3d/v3d_program.c
+@@ -538,6 +538,17 @@
+         if (output->num_outputs &&
+             so->base.ir.nir->info.stage == MESA_SHADER_GEOMETRY)
+                 so->base.stream_output = *output;
++        if (output->num_outputs) {
++                unsigned variables = 0, matrices = 0;
++                nir_foreach_shader_out_variable(var, so->base.ir.nir) {
++                        const struct glsl_type *type = glsl_type_is_array(var->type) ?
++                                glsl_get_array_element(var->type) : var->type;
++                        ++variables;
++                        matrices += glsl_type_is_matrix(type);
++                }
++                fprintf(stderr, "XFB_SHAPE vars=%u matrix=%u outputs=%u\n",
++                        variables, matrices, (unsigned)output->num_outputs);
++        }
+         if (!v3d_set_transform_feedback_outputs(so, output)) {
+                 ralloc_free(so->base.ir.nir);
+                 free(so);

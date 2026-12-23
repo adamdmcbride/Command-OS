@@ -1,0 +1,26 @@
+--- a/src/mesa/main/transformfeedback.c
++++ b/src/mesa/main/transformfeedback.c
+@@ -431,12 +431,18 @@
+       struct gl_buffer_object *bo = obj->Buffers[i];
+ 
+       if (bo && bo->buffer) {
+-         unsigned stream = obj->program->sh.LinkedTransformFeedback->
+-            Buffers[i].Stream;
+-
+-         /* Check whether we need to recreate the target. */
++         /* Changing programs can move a binding to another stream.
++          * Retain all counts from the last completed capture until End.
++          */
++         bool retained = false;
++         for (unsigned s = 0; s < ARRAY_SIZE(obj->draw_count); s++) {
++            if (obj->targets[i] == obj->draw_count[s]) {
++               retained = true;
++               break;
++            }
++         }
+          if (!obj->targets[i] ||
+-             obj->targets[i] == obj->draw_count[stream] ||
++             retained ||
+              obj->targets[i]->buffer != bo->buffer ||
+              obj->targets[i]->buffer_offset != obj->Offset[i] ||
+              obj->targets[i]->buffer_size != obj->Size[i]) {

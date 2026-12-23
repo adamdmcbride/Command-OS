@@ -1,0 +1,478 @@
+--- a/src/gallium/drivers/v3d/v3d_fence.c
++++ b/src/gallium/drivers/v3d/v3d_fence.c
+@@ -34,6 +34,7 @@
+  * fired off as our fence marker.
+  */
+ #include <fcntl.h>
++#include "util/u_atomic.h"
+ #include <libsync.h>
+ 
+ #include "util/perf/cpu_trace.h"
+@@ -50,6 +51,7 @@
+         /* An imported opaque syncobj (GL_EXT_semaphore_fd), or 0. */
+         uint32_t syncobj;
+         int drm_fd;
++        int failed;
+ };
+ 
+ static void
+@@ -93,6 +95,8 @@
+ 
+         MESA_TRACE_FUNC();
+ 
++        if (p_atomic_read(&fence->failed))
++                return false;
+         uint64_t abs_timeout = os_time_get_absolute_timeout(timeout_ns);
+         if (abs_timeout == OS_TIMEOUT_INFINITE)
+                 abs_timeout = INT64_MAX;
+@@ -181,7 +185,10 @@
+                 return;
+         }
+         assert(type == PIPE_FD_TYPE_NATIVE_SYNC);
+-        *fence = v3d_fence_create(v3d, fcntl(fd, F_DUPFD_CLOEXEC, 3));
++        int owned = fcntl(fd, F_DUPFD_CLOEXEC, 3);
++        *fence = owned < 0 ? NULL : v3d_fence_create(v3d, owned);
++        if (owned >= 0 && !*fence)
++                close(owned);
+ }
+ 
+ /* Semaphores (GL_EXT_semaphore, cl_khr_semaphore) start with no work and
+@@ -201,6 +208,18 @@
+ }
+ 
+ static void
++v3d_fence_failure(struct v3d_context *v3d, struct v3d_fence *destination,
++                  const char *message)
++{
++        /* A void callback cannot return the error. Block later publication,
++         * including an old payload if the destination was reused. */
++        v3d->sync_failed = true;
++        if (destination)
++                p_atomic_set(&destination->failed, 1);
++        mesa_loge("%s", message);
++}
++
++static void
+ v3d_fence_server_signal(struct pipe_context *pctx,
+                         struct pipe_fence_handle *pfence,
+                         uint64_t value)
+@@ -211,36 +230,81 @@
+ 
+         MESA_TRACE_FUNC();
+ 
++        if (v3d->sync_failed || p_atomic_read(&fence->failed)) {
++                v3d_fence_failure(v3d, fence, "Signal on a failed context or fence");
++                return;
++        }
+         v3d_flush(pctx);
+         /* An external wait can still be pending when no GPU job followed
+          * it. Snapshot both dependencies without consuming the wait. */
+         uint32_t ready = v3d->out_sync;
+-        if (!v3d_input_sync(v3d->fd, v3d->in_fence_fd, v3d->in_syncobj,
++        if (v3d->sync_failed ||
++            !v3d_input_sync(v3d->fd, v3d->in_fence_fd, v3d->in_syncobj,
+                             &ready)) {
+-                mesa_loge("Failed to merge pending wait into semaphore signal");
++                v3d_fence_failure(v3d, fence, "Failed to merge pending wait into semaphore signal");
+                 return;
+         }
+         if (value) {
+                 /* Include any wait added after the last submission. */
+-                assert(fence->syncobj);
+-                if (drmSyncobjTransfer(v3d->fd, fence->syncobj, value,
++                if (!fence->syncobj ||
++                    drmSyncobjTransfer(v3d->fd, fence->syncobj, value,
+                                        ready, 0, 0))
+-                        mesa_loge("Failed to transfer the semaphore timeline point");
++                        v3d_fence_failure(v3d, fence, "Failed to transfer the semaphore timeline point");
+                 return;
+         }
+         if (drmSyncobjExportSyncFile(v3d->fd, ready, &fd) || fd < 0) {
+-                mesa_loge("Failed to export the context fence to signal");
++                v3d_fence_failure(v3d, fence, "Failed to export the context fence to signal");
+                 return;
+         }
+         if (fence->syncobj) {
+                 if (drmSyncobjImportSyncFile(v3d->fd, fence->syncobj, fd))
+-                        mesa_loge("Failed to signal an imported semaphore");
++                        v3d_fence_failure(v3d, fence, "Failed to signal an imported semaphore");
+                 close(fd);
+                 return;
+         }
+         if (fence->fd >= 0)
+                 close(fence->fd);
+         fence->fd = fd;
++}
++
++static bool
++v3d_wait_snapshot(struct v3d_context *v3d, struct v3d_fence *fence, uint64_t value)
++{
++        if (p_atomic_read(&fence->failed))
++                return false;
++        if (!fence->syncobj) {
++                if (value)
++                        return false;
++                return fence->fd < 0 ||
++                       (!sync_accumulate("v3d", &v3d->in_fence_fd, fence->fd) &&
++                        v3d->in_fence_fd >= 0);
++        }
++
++        /* Wait only for attachment. GPU work waits for completion. */
++        uint32_t src = fence->syncobj;
++        /* Point zero selects the binary fence. */
++        if (drmSyncobjTimelineWait(v3d->fd, &src, &value, 1, INT64_MAX,
++                                   DRM_SYNCOBJ_WAIT_FLAGS_WAIT_FOR_SUBMIT |
++                                   DRM_SYNCOBJ_WAIT_FLAGS_WAIT_AVAILABLE, NULL))
++                return false;
++        if (value) {
++                if (drmSyncobjCreate(v3d->fd, 0, &src))
++                        return false;
++                if (drmSyncobjTransfer(v3d->fd, src, 0, fence->syncobj, value, 0)) {
++                        drmSyncobjDestroy(v3d->fd, src);
++                        return false;
++                }
++        }
++
++        int fd = -1;
++        int rc = drmSyncobjExportSyncFile(v3d->fd, src, &fd);
++        if (value)
++                drmSyncobjDestroy(v3d->fd, src);
++        if (rc || fd < 0)
++                return false;
++        rc = sync_accumulate("v3d", &v3d->in_fence_fd, fd);
++        close(fd);
++        return !rc && v3d->in_fence_fd >= 0;
+ }
+ 
+ static void
+@@ -248,48 +312,16 @@
+                       struct pipe_fence_handle *pfence,
+                       uint64_t value)
+ {
+-        struct v3d_context *v3d = (struct v3d_context*)pctx;
++        struct v3d_context *v3d = (struct v3d_context *)pctx;
+         struct v3d_fence *fence = (struct v3d_fence *)pfence;
+ 
+         MESA_TRACE_FUNC();
+-
+-        if (fence->syncobj && value) {
+-                /* Timeline point: move that point's fence into a binary
+-                 * syncobj and wait on its sync file.
+-                 */
+-                uint32_t tmp;
+-                int fd = -1;
+-                if (drmSyncobjCreate(v3d->fd, 0, &tmp))
+-                        return;
+-                if (drmSyncobjTransfer(v3d->fd, tmp, 0, fence->syncobj, value, 0) == 0 &&
+-                    drmSyncobjExportSyncFile(v3d->fd, tmp, &fd) == 0 && fd >= 0) {
+-                        sync_accumulate("v3d", &v3d->in_fence_fd, fd);
+-                        close(fd);
+-                }
+-                drmSyncobjDestroy(v3d->fd, tmp);
+-                v3d_external_epoch_bump(&v3d->screen->ext_epoch);
++        if (v3d->sync_failed)
+                 return;
++        if (!v3d_wait_snapshot(v3d, fence, value)) {
++                v3d_fence_failure(v3d, NULL, "Failed to acquire external wait");
++                return;
+         }
+-        assert(!value);
+-
+-        if (fence->syncobj) {
+-                int fd = -1;
+-                /* Wait-before-signal (as vk_drm_syncobj does): block until a
+-                 * fence is attached to the imported syncobj, not until it
+-                 * signals, so a wait enqueued before the signalling submit is
+-                 * not dropped. rusticl calls this on its queue thread; in GL
+-                 * only a wait on a semaphore nobody signals blocks, which
+-                 * EXT_semaphore leaves undefined. */
+-                drmSyncobjWait(v3d->fd, &fence->syncobj, 1, INT64_MAX,
+-                               DRM_SYNCOBJ_WAIT_FLAGS_WAIT_AVAILABLE, NULL);
+-                if (!drmSyncobjExportSyncFile(v3d->fd, fence->syncobj, &fd) && fd >= 0) {
+-                        sync_accumulate("v3d", &v3d->in_fence_fd, fd);
+-                        close(fd);
+-                }
+-        } else if (fence->fd >= 0) {
+-                sync_accumulate("v3d", &v3d->in_fence_fd, fence->fd);
+-        }
+-        /* perf 0003: external content may have changed at this sync point. */
+         v3d_external_epoch_bump(&v3d->screen->ext_epoch);
+ }
+ 
+@@ -300,6 +332,8 @@
+ 
+         MESA_TRACE_FUNC();
+ 
++        if (p_atomic_read(&fence->failed))
++                return -1;
+         if (fence->syncobj) {
+                 int fd = -1;
+                 if (drmSyncobjExportSyncFile(fence->drm_fd, fence->syncobj, &fd))
+--- a/src/gallium/drivers/v3d/v3d_context.c
++++ b/src/gallium/drivers/v3d/v3d_context.c
+@@ -75,9 +75,11 @@
+                  * Leave it pending for the next draw or compute submission. */
+                 uint32_t ready = v3d->out_sync;
+                 struct pipe_screen *screen = pctx->screen;
+-                if (!v3d_input_sync(v3d->fd, v3d->in_fence_fd, v3d->in_syncobj,
++                if (v3d->sync_failed ||
++                    !v3d_input_sync(v3d->fd, v3d->in_fence_fd, v3d->in_syncobj,
+                                     &ready) ||
+                     drmSyncobjExportSyncFile(v3d->fd, ready, &fd) || fd < 0) {
++                        v3d->sync_failed = true;
+                         mesa_loge("Export failed");
+                         screen->fence_reference(screen, fence, NULL);
+                         return;
+@@ -86,6 +88,7 @@
+                 struct v3d_fence *f = v3d_fence_create(v3d, fd);
+                 if (!f) {
+                         close(fd);
++                        v3d->sync_failed = true;
+                         mesa_loge("Could not allocate the exported fence");
+                 }
+                 screen->fence_reference(screen, fence, NULL);
+@@ -568,6 +571,11 @@
+ v3d_get_device_reset_status(struct pipe_context *pctx)
+ {
+         struct v3d_context *v3d = v3d_context(pctx);
++
++        if (v3d->sync_failed)
++                return PIPE_UNKNOWN_CONTEXT_RESET;
++        if (!v3d->screen->devinfo.has_reset_counter)
++                return PIPE_NO_RESET;
+ 
+         uint32_t global_reset_count = v3d_get_reset_count(v3d->fd, false);
+         if (global_reset_count == v3d->global_reset_count)
+@@ -697,8 +705,8 @@
+         slab_create_child(&v3d->transfer_pool, &screen->transfer_pool);
+ 
+         v3d->robust_buffer = flags & PIPE_CONTEXT_ROBUST_BUFFER_ACCESS;
++        pctx->get_device_reset_status = v3d_get_device_reset_status;
+         if (screen->devinfo.has_reset_counter) {
+-                pctx->get_device_reset_status = v3d_get_device_reset_status;
+                 v3d->global_reset_count = v3d_get_reset_count(v3d->fd, false);
+                 v3d->context_reset_count = v3d_get_reset_count(v3d->fd, true);
+         }
+@@ -817,7 +825,7 @@
+                         if (b->generated)
+                                 b->capture_count = v3d_patch_capture_count;
+                 }
+-                b->unsupported = v->in_fence_fd >= 0 ||
++                b->unsupported = v->sync_failed || v->in_fence_fd >= 0 ||
+                                  (gs && (!b->geometry || gs->command_geometry_stride)) ||
+                                  v->n_primitives_generated_queries_in_flight > 1 ||
+                                  (v->n_primitives_generated_queries_in_flight &&
+--- a/src/gallium/drivers/v3d/v3d_context.h
++++ b/src/gallium/drivers/v3d/v3d_context.h
+@@ -971,6 +971,8 @@
+         bool cond_cond;
+         enum pipe_render_cond_flag cond_mode;
+ 
++        /* Sticky error from a server wait, signal or failed submission. */
++        bool sync_failed;
+         int in_fence_fd;
+         /** Handle of the syncobj that holds in_fence_fd for submission. */
+         uint32_t in_syncobj;
+--- a/src/gallium/drivers/v3d/v3d_job.c
++++ b/src/gallium/drivers/v3d/v3d_job.c
+@@ -766,14 +766,17 @@
+ 
+         if (!V3D_DBG(NORAST)) {
+                 const bool ordered = job->submit.in_sync_bcl != 0;
+-                if (!v3d_input_sync(v3d->fd, v3d->in_fence_fd, v3d->in_syncobj,
++                if (v3d->sync_failed ||
++                    !v3d_input_sync(v3d->fd, v3d->in_fence_fd, v3d->in_syncobj,
+                                     &job->submit.in_sync_bcl)) {
++                        v3d->sync_failed = true;
+                         ++v3d->cl_failures;
+                         mesa_loge("Could not prepare V3D binning dependencies");
+                         goto done;
+                 }
+                 int ret = v3d_ioctl(v3d->fd, DRM_IOCTL_V3D_SUBMIT_CL, &job->submit);
+                 if (ret) {
++                        v3d->sync_failed = true;
+                         ++v3d->cl_failures;
+                         mesa_loge_once("Draw call returned %s.  Expect corruption.",
+                                        strerror(errno));
+--- a/src/gallium/drivers/v3d/v3dx_draw.c
++++ b/src/gallium/drivers/v3d/v3dx_draw.c
+@@ -2582,8 +2582,10 @@
+         }
+ 
+         if (!V3D_DBG(NORAST)) {
+-                if (!v3d_input_sync(v3d->fd, v3d->in_fence_fd, v3d->in_syncobj,
++                if (v3d->sync_failed ||
++                    !v3d_input_sync(v3d->fd, v3d->in_fence_fd, v3d->in_syncobj,
+                                     &submit.in_sync)) {
++                        v3d->sync_failed = true;
+                         mesa_loge("Could not prepare V3D compute dependencies");
+                         v3d_job_free(v3d, job);
+                         goto release_uniforms;
+@@ -2592,6 +2594,7 @@
+                 int ret = v3d_ioctl(screen->fd, DRM_IOCTL_V3D_SUBMIT_CSD,
+                                     &submit);
+                 if (ret) {
++                        v3d->sync_failed = true;
+                         mesa_loge_once("CSD submit call returned %s. Expect corruption.",
+                                        strerror(errno));
+                         v3d_job_free(v3d, job);
+--- a/src/gallium/drivers/v3d/v3dx_tfu.c
++++ b/src/gallium/drivers/v3d/v3dx_tfu.c
+@@ -26,6 +26,20 @@
+ #include "util/perf/cpu_trace.h"
+ #include "util/libsync.h"
+ #include "v3dx_format_table.h"
++
++/* Keep the wait pending for binning as well. A TFU submission
++ * alone does not order the next binning job. */
++static bool
++v3d_tfu_dependencies(struct v3d_context *v3d, uint32_t *wait)
++{
++        if (v3d->sync_failed)
++                return false;
++        if (v3d_input_sync(v3d->fd, v3d->in_fence_fd, v3d->in_syncobj, wait))
++                return true;
++        v3d->sync_failed = true;
++        mesa_loge("Failed to prepare TFU dependencies");
++        return false;
++}
+ 
+ bool
+ v3dX(tfu)(struct pipe_context *pctx,
+@@ -204,6 +218,8 @@
+ 
+         tfu.flags |= v3d->submit_priority_flags;
+ 
++        if (!v3d_tfu_dependencies(v3d, &tfu.in_sync))
++                return false;
+         int ret = v3d_ioctl(screen->fd, DRM_IOCTL_V3D_SUBMIT_TFU, &tfu);
+         if (ret != 0) {
+                 mesa_loge("Failed to submit TFU job: %d", ret);
+@@ -299,10 +315,12 @@
+          * cover everything submitted. Any failure keeps the serial path.
+          */
+         int prior = -1;
+-        if (!v3d->sand_sync &&
++        if (v3d->sync_failed)
++                return false;
++        if (v3d->in_fence_fd < 0 && !v3d->sand_sync &&
+             drmSyncobjCreate(v3d->fd, 0, &v3d->sand_sync))
+                 v3d->sand_sync = 0;
+-        if (v3d->sand_sync &&
++        if (v3d->in_fence_fd < 0 && v3d->sand_sync &&
+             !drmSyncobjExportSyncFile(v3d->fd, v3d->out_sync, &prior) &&
+             prior >= 0) {
+                 tfu.in_sync = 0;
+@@ -328,6 +346,8 @@
+ 
+         tfu.flags |= v3d->submit_priority_flags;
+ 
++        if (!v3d_tfu_dependencies(v3d, &tfu.in_sync))
++                return false;
+         int ret = v3d_ioctl(screen->fd, DRM_IOCTL_V3D_SUBMIT_TFU, &tfu);
+         if (ret != 0) {
+                 if (prior >= 0)
+@@ -346,9 +366,13 @@
+                 close(prior);
+                 /* Should never happen; fall back to a CPU wait so out_sync
+                  * cannot signal before this detile. */
+-                if (!merged)
+-                        drmSyncobjWait(v3d->fd, &v3d->sand_sync, 1, INT64_MAX,
+-                                       DRM_SYNCOBJ_WAIT_FLAGS_WAIT_ALL, NULL);
++                if (!merged &&
++                    drmSyncobjWait(v3d->fd, &v3d->sand_sync, 1, INT64_MAX,
++                                   DRM_SYNCOBJ_WAIT_FLAGS_WAIT_ALL, NULL)) {
++                        v3d->sync_failed = true;
++                        mesa_loge("Could not join the detile completion fence");
++                        return false;
++                }
+         }
+         if (V3D_DBG(SYNC)) {
+                 drmSyncobjWait(v3d->fd, &v3d->out_sync, 1, INT64_MAX,
+@@ -446,6 +470,8 @@
+ 
+                 tfu.flags |= v3d->submit_priority_flags;
+ 
++                if (!v3d_tfu_dependencies(v3d, &tfu.in_sync))
++                        return false;
+                 int ret = v3d_ioctl(screen->fd, DRM_IOCTL_V3D_SUBMIT_TFU, &tfu);
+                 if (ret != 0) {
+                         mesa_loge("Failed to submit TFU clear job: %d", ret);
+--- a/src/gallium/drivers/v3d/v3d_resource.c
++++ b/src/gallium/drivers/v3d/v3d_resource.c
+@@ -23,6 +23,7 @@
+  */
+ 
+ #include "pipe/p_defines.h"
++#include <libsync.h>
+ #include "util/u_memory.h"
+ #include "util/format/u_format.h"
+ #include "util/perf/cpu_trace.h"
+@@ -1481,6 +1482,14 @@
+                                              clear_value, clear_value_size))
+                 return;
+ 
++        if (v3d->sync_failed)
++                return;
++        /* A fallback can write through a CPU mapping, outside the GPU queues. */
++        if (v3d->in_fence_fd >= 0 && sync_wait(v3d->in_fence_fd, -1)) {
++                v3d->sync_failed = true;
++                mesa_loge("Could not wait for a clear dependency");
++                return;
++        }
+         u_default_clear_buffer(pctx, prsc, offset, size, clear_value,
+                                clear_value_size);
+ }
+--- a/src/gallium/drivers/v3d/v3d_pending.cpp
++++ b/src/gallium/drivers/v3d/v3d_pending.cpp
+@@ -63,7 +63,10 @@
+ void
+ v3d_sync_submitted(v3d_pending *pending, int *external, bool ordered)
+ {
+-        if (*external >= 0) {
++        /* A submit on one engine does not prevent unrelated binning or
++         * asynchronous detiling from starting. Keep the snapshot until
++         * completion, including on timeout or poll failure. */
++        if (*external >= 0 && sync_wait(*external, 0) == 0) {
+                 close(*external);
+                 *external = -1;
+         }
+--- a/src/gallium/drivers/v3d/v3d_query.c
++++ b/src/gallium/drivers/v3d/v3d_query.c
+@@ -223,9 +223,15 @@
+         /* check for a valid syncobj */
+         assert(sync);
+ 
++        uint32_t ready = v3d->out_sync;
++        if (v3d->sync_failed ||
++            !v3d_input_sync(v3d->fd, v3d->in_fence_fd, v3d->in_syncobj, &ready)) {
++                v3d->sync_failed = true;
++                return -EIO;
++        }
+         struct v3d_submit_sync_info sync_info = {
+            .wait_count = 1,
+-           .waits = &v3d->out_sync,
++           .waits = &ready,
+            .signal_count = 1,
+            .signals = &v3d->out_sync,
+         };
+--- a/src/gallium/drivers/v3d/v3d_blit.c
++++ b/src/gallium/drivers/v3d/v3d_blit.c
+@@ -283,6 +283,8 @@
+                                          base_level, last_level,
+                                          layer, layer,
+                                          true)) {
++                        if (v3d->sync_failed)
++                                return false;
+                         assert(layer == first_layer);
+                         goto fallback;
+                 }
+@@ -343,6 +345,8 @@
+                                          info->src.box.z + i,
+                                          info->dst.box.z + i,
+                                          false)) {
++                        if (v3d->sync_failed)
++                                return;
+                         assert(i == 0);
+                         return;
+                 }

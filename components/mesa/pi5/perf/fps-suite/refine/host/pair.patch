@@ -1,0 +1,83 @@
+--- a/placement.rs
++++ b/placement.rs
+@@ -1,10 +1,11 @@
+ // SPDX-License-Identifier: GPL-2.0
+ //! Linux ARM64 only. Each pair of workers exits before the next trial.
+ #![cfg(all(target_os = "linux", target_arch = "aarch64"))]
++mod handoff;
+ use std::{
+     env,
+     mem::size_of,
+-    sync::mpsc::{sync_channel, Receiver},
++    sync::mpsc::sync_channel,
+     thread,
+     time::{Duration, Instant},
+ };
+@@ -64,16 +65,7 @@
+     assert_eq!(cpu(), id);
+     only
+ }
+-fn get(rx: &Receiver<u64>, deadline: Instant) -> u64 {
+-    rx.recv_timeout(
+-        deadline
+-            .checked_duration_since(Instant::now())
+-            .unwrap()
+-            .min(Duration::from_secs(1)),
+-    )
+-    .unwrap()
+-}
+-fn run(mask: &Mask, targets: Option<[usize; 2]>, deadline: Instant, trial: usize) {
++fn run(brief: bool, mask: &Mask, targets: Option<[usize; 2]>, deadline: Instant, trial: usize) {
+     let (tx, rx) = sync_channel::<u64>(1);
+     let (back, ack) = sync_channel::<u64>(1);
+     thread::scope(|scope| {
+@@ -86,7 +78,7 @@
+                     first = cpu();
+                     before = cpu_ns();
+                 }
+-                let got = get(&rx, deadline);
++                let got = handoff::receive(&rx, deadline, brief).unwrap();
+                 assert_eq!(got, seq as u64);
+                 back.try_send(!got).unwrap();
+             }
+@@ -108,7 +100,10 @@
+                 }
+                 let t = Instant::now();
+                 tx.try_send(seq as u64).unwrap();
+-                assert_eq!(get(&ack, deadline), !(seq as u64));
++                assert_eq!(
++                    handoff::receive(&ack, deadline, brief).unwrap(),
++                    !(seq as u64)
++                );
+                 if seq >= WARM {
+                     samples[seq - WARM] = t.elapsed().as_nanos() as u64;
+                 }
+@@ -125,7 +120,7 @@
+         }
+         t.sort_unstable();
+         assert!(wall >= t.iter().sum() && t[N / 2 - 1] > 0 && Instant::now() < deadline);
+-        println!("PAIR {trial} split={} send={a},{b} reply={c},{d} n={N} wall_ns={wall} cpu_ns={} p50_ns={} p99_ns={} max_ns={}", u8::from(targets.is_some()),acpu+bcpu,t[N/2-1],t[(99*N).div_ceil(100)-1],t[N-1]);
++        println!("PAIR {trial} brief={} send={a},{b} reply={c},{d} n={N} wall_ns={wall} cpu_ns={} p50_ns={} p99_ns={} max_ns={}", u8::from(brief),acpu+bcpu,t[N/2-1],t[(99*N).div_ceil(100)-1],t[N-1]);
+     });
+ }
+ fn main() {
+@@ -138,16 +133,16 @@
+     };
+     let deadline = Instant::now() + Duration::from_secs(8);
+     println!(
+-        "PLACEMENT allowed={:?} pair={ids:?}",
++        "HANDOFF allowed={:?} pair={ids:?}",
+         members(&base).collect::<Vec<_>>()
+     );
+     for (i, split) in ORDER.into_iter().enumerate() {
+         assert_eq!(allowed(), base);
+-        run(&base, split.then_some(ids), deadline, i);
++        run(split, &base, Some(ids), deadline, i);
+         assert_eq!(allowed(), base);
+     }
+     println!(
+-        "PLACEMENT_PASS samples={} warmed={} trials=8",
++        "HANDOFF_PASS samples={} warmed={} trials=8",
+         8 * N,
+         8 * WARM
+     );

@@ -1,0 +1,48 @@
+--- a/feedback.cpp
++++ b/feedback.cpp
+@@ -34,8 +34,8 @@
+         const std::string header = desktop ? "#version 430 core\n" :
+             "#version 320 es\nprecision highp float; precision highp int;\n";
+         const std::string source = header + (stage == GL_VERTEX_SHADER ?
+-            "flat out uint value; void main(){gl_Position=vec4(0,0,0,1);gl_PointSize=1.;"
+-            "value=0xabc00000u+uint(gl_InstanceID)*256u+uint(gl_VertexID);}" :
++            "layout(location=0) in uvec2 seed; flat out uint value; void main(){gl_Position=vec4(0,0,0,1);gl_PointSize=1.;"
++            "value=seed.x+seed.y+uint(gl_InstanceID)*256u;}" :
+             "out vec4 color; void main(){color=vec4(1.);}");
+         const char *text = source.c_str();
+         GLuint shader = glCreateShader(stage);
+@@ -84,7 +84,7 @@
+     const bool desktop = mode=="reference";
+     const bool pixels = desktop || mode=="software-es";
+     const bool listed = !desktop && mode!="parent";
+-    require(pixels || mode=="updated" || mode=="parent", "mode");
++    require(pixels, "software modes only");
+     auto d = eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA,nullptr,nullptr);
+     require(d!=EGL_NO_DISPLAY && eglInitialize(d,nullptr,nullptr), "display");
+     require(eglBindAPI(desktop ? EGL_OPENGL_API : EGL_OPENGL_ES_API), "api");
+@@ -115,6 +115,17 @@
+     GLuint vao{}, objects[2]{}, buffers[2]{};
+     glGenVertexArrays(1,&vao);
+     glBindVertexArray(vao);
++    GLuint input{};
++    glGenBuffers(1,&input);
++    glBindBuffer(GL_ARRAY_BUFFER,input);
++    Data seeds{};
++    for (unsigned i=0; i<seeds.size()/2; ++i) {
++        seeds[2*i] = 0xabc00000u-i;
++        seeds[2*i+1] = 2*i;
++    }
++    glBufferData(GL_ARRAY_BUFFER,sizeof(seeds),seeds.data(),GL_STATIC_DRAW);
++    glVertexAttribIPointer(0,2,GL_UNSIGNED_INT,2*sizeof(GLuint),nullptr);
++    glEnableVertexAttribArray(0);
+     GLuint p = program(desktop);
+     glUseProgram(p);
+     glEnable(GL_RASTERIZER_DISCARD);
+@@ -191,6 +202,7 @@
+     glDeleteTransformFeedbacks(2,objects);
+     glDeleteBuffers(2,buffers);
+     glDeleteVertexArrays(1,&vao);
++    glDeleteBuffers(1,&input);
+     glUseProgram(0);
+     glDeleteProgram(p);
+     glFinish();

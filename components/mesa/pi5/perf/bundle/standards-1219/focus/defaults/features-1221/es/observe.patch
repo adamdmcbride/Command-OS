@@ -1,0 +1,22 @@
+--- a/src/gallium/drivers/v3d/v3dx_draw.c
++++ b/src/gallium/drivers/v3d/v3dx_draw.c
+@@ -2255,6 +2255,9 @@
+                         uint32_t vert_count = so ?
+                                 v3d_stream_output_target_get_vertex_count(so) :
+                                 draws[0].count;
++                        if (so)
++                                fprintf(stderr, "REPLAY first=%u vertices=%u instances=%u\n",
++                                        draws[0].start, vert_count, info->instance_count);
+                         cl_emit(&job->bcl, VERTEX_ARRAY_INSTANCED_PRIMS, prim) {
+                                 prim.mode = hw_prim_type | prim_tf_enable;
+                                 prim.index_of_first_vertex = draws[0].start;
+@@ -2268,6 +2271,9 @@
+                         uint32_t vert_count = so ?
+                                 v3d_stream_output_target_get_vertex_count(so) :
+                                 draws[0].count;
++                        if (so)
++                                fprintf(stderr, "REPLAY first=%u vertices=%u instances=%u\n",
++                                        draws[0].start, vert_count, info->instance_count);
+                         cl_emit(&job->bcl, VERTEX_ARRAY_PRIMS, prim) {
+                                 prim.mode = hw_prim_type | prim_tf_enable;
+                                 prim.length = vert_count;

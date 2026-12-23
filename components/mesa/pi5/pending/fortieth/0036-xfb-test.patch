@@ -1,0 +1,51 @@
+diff --git a/src/gallium/drivers/v3d/v3dx_emit.c b/src/gallium/drivers/v3d/v3dx_emit.c
+--- a/src/gallium/drivers/v3d/v3dx_emit.c
++++ b/src/gallium/drivers/v3d/v3dx_emit.c
+@@ -666,6 +666,10 @@
+                         bool tf_enabled = v3d_transform_feedback_enabled(v3d);
+                         job->tf_enabled |= tf_enabled;
+ 
++                        fprintf(stderr, "XFB SPECS mode=%u enabled=%u specs=%u words=%u\n",
++                                (unsigned)v3d->prim_mode, (unsigned)tf_enabled,
++                                tf_shader->num_tf_specs, tf_shader->num_tf_outputs);
++
+                         cl_emit(&job->bcl, TRANSFORM_FEEDBACK_SPECS, tfe) {
+                                 tfe.number_of_16_bit_output_data_specs_following =
+                                         tf_shader->num_tf_specs;
+@@ -705,6 +709,10 @@
+                          */
+                         offset = MIN2(offset, target->buffer_size);
+ 
++                        fprintf(stderr, "XFB VIEW index=%u handle=%u stride=%u start=%u bytes=%u\n",
++                                (unsigned)i, rsc->bo->handle, (unsigned)info->stride[i],
++                                target->buffer_offset + offset, target->buffer_size - offset);
++
+                         cl_emit(&job->bcl, TRANSFORM_FEEDBACK_BUFFER, output) {
+                                 output.buffer_address =
+                                         cl_address(rsc->bo,
+diff --git a/src/gallium/drivers/v3d/v3d_job.c b/src/gallium/drivers/v3d/v3d_job.c
+--- a/src/gallium/drivers/v3d/v3d_job.c
++++ b/src/gallium/drivers/v3d/v3d_job.c
+@@ -711,6 +711,22 @@
+         if (!V3D_DBG(NORAST)) {
+                 int ret;
+                 ret = v3d_ioctl(v3d->fd, DRM_IOCTL_V3D_SUBMIT_CL, &job->submit);
++                if (!ret && job->tf_draw_calls_queued) {
++                        const uint32_t *ids = (const uint32_t *)(uintptr_t)job->submit.bo_handles;
++                        fprintf(stderr, "XFB JOB enabled=%u draws=%u targets=%u",
++                                (unsigned)job->tf_enabled, (unsigned)job->tf_draw_calls_queued,
++                                v3d->streamout.num_targets);
++                        for (unsigned k = 0; k < v3d->streamout.num_targets; ++k) {
++                                struct pipe_stream_output_target *t = v3d->streamout.targets[k];
++                                uint32_t handle = v3d_resource(t->buffer)->bo->handle;
++                                unsigned hits = 0;
++                                for (unsigned j = 0; j < job->submit.bo_handle_count; ++j)
++                                        hits += ids[j] == handle;
++                                fprintf(stderr, " %u/%u", handle, hits);
++                        }
++                        fprintf(stderr, "\n");
++                }
++
+                 if (ret) {
+                         mesa_loge_once("Draw call returned %s.  Expect corruption.",
+                                        strerror(errno));

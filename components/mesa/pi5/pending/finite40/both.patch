@@ -1,0 +1,37 @@
+--- a/src/gallium/drivers/v3d/patches/binary32.hpp
++++ b/src/gallium/drivers/v3d/patches/binary32.hpp
+@@ -17,7 +17,7 @@
+     W mantissa(W x) const { return (x & c(0x7fffff)) | c(0x800000); }
+     W exponent(W x) const { return (x >> c(23)) & c(255); }
+     W choose(W t, W yes, W no) const { return op.pick(t, yes, no); }
+-    W div(W x, W y, bool positive_normal=false) const {
++    W div(W x, W y, bool positive_normal=false, bool both_bounded=false) const {
+         const W zero=c(0), one=c(1), inf=c(0x7f800000), nan=c(0x7fc00000);
+         const W sign=(positive_normal ? y : x^y) & c(0x80000000);
+         const W ax=positive_normal ? x : x & c(0x7fffffff), ay=y & c(0x7fffffff);
+@@ -52,6 +52,9 @@
+         const W unit=c(0x800000);
+         W result=(code & c(0xff800000))+(q-unit);
+         if (!positive_normal) result=choose(code<inf,result,inf);
++        // Both operands in [2^-32,2^64] give a positive quotient in
++        // [2^-96,2^96]. All exceptional and boundary cases are excluded.
++        if (positive_normal && both_bounded) return result;
+         result=choose(code<c(0xc0000000),result,zero);
+         // At exponent 0 only a=0xffffff and b=0x800000 can
+         // round up to min-normal. A borrowed exponent has a smaller
+--- a/src/gallium/drivers/v3d/patches/binary32_nir.hpp
++++ b/src/gallium/drivers/v3d/patches/binary32_nir.hpp
+@@ -102,7 +102,12 @@
+                 const Range range=dividend_range(alu->src[0],i);
+                 specialize=range.valid() && range.positive;
+             }
+-            out[i] = math.div(x, {b, nir_channel(b, den, i)}, specialize).v;
++            bool bounded=false;
++            if (specialize) {
++                const Range divisor=dividend_range(alu->src[1],i);
++                bounded=divisor.valid() && divisor.positive;
++            }
++            out[i] = math.div(x, {b, nir_channel(b, den, i)}, specialize, bounded).v;
+             break;
+         }
+         case nir_op_frcp: out[i] = math.div(one, x).v; break;

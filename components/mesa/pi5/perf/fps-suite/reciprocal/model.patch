@@ -1,0 +1,26 @@
+--- a/nested.hpp
++++ b/nested.hpp
+@@ -6,7 +6,7 @@
+ 
+ // Exact reference lowering. The same code emits scalar 32-bit NIR for V3D
+ // and executes with unsigned integers in the standalone oracle comparison.
+-namespace binary32 {
++namespace nested {
+ // The V3D 24-bit multiplies still return the low 32 bits. Only narrow
+ // products of normalized significands or bounded fixed-point terms.
+ inline uint32_t product24(uint32_t x, uint32_t y) {
+@@ -243,7 +243,7 @@
+         const W odd=vertex ? biased&one : mant>>c(23);
+         const W low=x << (c(23)+odd);
+         const W t=mant+offset;
+-        const W s=estimate(t,true);
++        const W s=::binary32::Normal<Ops>{op,vertex,compact}.root(t,true);
+         // In fragment shaders both seeds are biased down to fit the low
+         // 24-bit products. Verify the raw estimate window separately.
+         const W r=(!compact || vertex) ? upper_clamp(s-c(125u<<23),c(0xffffff)) : s-c((125u<<23)+32);
+@@ -282,4 +282,4 @@
+     }
+     W rsqrt(W x) const { return root(x,true); }
+ };
+-} // namespace binary32
++} // namespace nested

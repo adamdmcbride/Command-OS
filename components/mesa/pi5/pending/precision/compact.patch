@@ -1,0 +1,62 @@
+diff --git a/src/gallium/drivers/v3d/patches/binary32.hpp b/src/gallium/drivers/v3d/patches/binary32.hpp
+index 71faf07..475e8b8 100644
+--- a/src/gallium/drivers/v3d/patches/binary32.hpp
++++ b/src/gallium/drivers/v3d/patches/binary32.hpp
+@@ -19,19 +19,35 @@ template<class Ops> struct Normal {
+         const W ex=exponent(ax), ey=exponent(ay);
+         const W a=mantissa(ax), b=mantissa(ay);
+         const W less=choose(a<b, one, zero);
+-        // Compute (a/b)*2^(23+less), one bit per exact unsigned step.
+-        // At every step 0 <= r < b and 2*r is at most 25 bits.
+-        W r=(a << less)-b, q=one;
+-        for (int i=0; i<23; ++i) {
+-            const W t=r+r;
+-            q=(q+q) | choose(t<b, zero, one);
+-            r=choose(t<b, t, t-b);
+-        }
+-        // For biased exponent zero the subnormal grid is twice as wide.
+-        // The exact midpoint rounds to the even smallest normal, not zero.
+-        const W rounds_to_normal=q==c(0xffffff);
+-        const W twice=r+r;
+-        q=q+choose(b<twice, one, choose(twice==b, q&one, zero));
++        // Seed reciprocal at 16 fractional bits. Two fixed-point Newton
++        // refinements use only 32-bit products. The host proof checks
++        // every denominator and bounds the truncated remainder below.
++        const W d=b>>c(8);
++        W recip=((c(98304)-d)*c(61681))>>c(16);
++        for (unsigned i=0; i<2; ++i)
++            recip=(recip*(c(65536)-((d*recip)>>c(16))))>>c(15);
++        const W n=a<<less;
++        const W initial=((n>>c(9))*recip)>>c(16);
++        const W err=(n<<c(14))-initial*b;
++        auto magnitude=[&](W v){return choose(v<c(0x80000000),v,zero-v);};
++        auto signed_step=[&](W x,W error,W step){
++            return choose(error<c(0x80000000), x+step, x-step);
++        };
++        // Keep the sign outside of the product. Only the low word of
++        // a difference is needed when its magnitude fits signed 32 bits.
++        const W refine=(((magnitude(err)>>c(12))*recip)+c(1<<17))>>c(18);
++        W q=signed_step(initial<<c(9),err,refine);
++        const W residual=(n<<c(23))-q*b;
++        const W twice=magnitude(residual)<<one;
++        // Correct the last bit using the exact remainder. Normal inputs
++        // cannot have an exact halfway quotient, retain ties-to-even.
++        const W step=choose(b<twice,one,choose(twice==b,q&one,zero));
++        q=signed_step(q,residual,step);
++        // At exponent zero the normal boundary falls exactly at 0xffffff
++        // in this scale. Compare against it before rounding to subnormal.
++        const W gap=(n<<c(23))-c(0xffffff)*b;
++        const W rounds_to_normal=choose(q<c(0xffffff),zero,
++                                  choose(q==c(0xffffff),choose(gap<c(0x80000000),one,zero),one));
+         // q includes the leading one and any rounding carry. Compare
+         // exponents before packing so signed underflow cannot wrap to Inf.
+         const W biased=ex+c(127)-less;
+@@ -39,7 +55,7 @@ template<class Ops> struct Normal {
+         W result=((e-one)<<c(23))+q;
+         result=choose(e<c(255), result, inf);
+         result=choose(biased<ey, zero, result);
+-        result=choose(e==zero, choose(rounds_to_normal, c(0x800000), zero), result);
++        result=choose(e==zero, choose(rounds_to_normal==one, c(0x800000), zero), result);
+         // Flush denormal inputs and outputs to zero. Signed zero division
+         // produces signed infinity. Invalid operands produce a quiet NaN.
+         result=choose(ey==c(255), zero, result);

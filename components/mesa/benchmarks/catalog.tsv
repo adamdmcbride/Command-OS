@@ -1,0 +1,13 @@
+benchmark	feature	priority	execution	private_policy
+Khronos Vulkan CTS	targeted correctness	required	cts	exact case only
+Khronos Vulkan Samples	feature scenes	required	khronos-samples	local score adapter
+Sascha Willems Vulkan	feature scenes	required	willems	local score adapter
+vkpeak	compute	required	vkpeak	one scenario per process
+vkpeak bounded	Pi compute	diagnostic	vkpeak-bounded	custom fixed work only
+Quake II RTX	path tracing	required	q2rtx	verified local demo
+GravityMark	raster compute mesh RT	required target	manual	verify offline execution before launch
+GPUScore Breaking Limit	ray tracing	required target	held	free official runs auto-submit
+GPUScore Sacred Path	VRS raster	additional	held	no private execution proved
+3DMark Solar Bay	ray tracing	additional	held	reference only
+3DMark Steel Nomad	raster	additional	held	reference only
+Sascha Willems headless	compute and render correctness	required	willems-headless	probe only

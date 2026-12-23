@@ -1,0 +1,13 @@
+diff --git a/src/gallium/drivers/v3d/v3d_program.c b/src/gallium/drivers/v3d/v3d_program.c
+index 2ae6178..90ffa58 100644
+--- a/src/gallium/drivers/v3d/v3d_program.c
++++ b/src/gallium/drivers/v3d/v3d_program.c
+@@ -636,6 +636,8 @@ v3d_get_compiled_shader(struct v3d_context *v3d,
+                  * this point.
+                  */
+                 assert(qpu_insts);
++                fprintf(stderr, "QPU stage=%u bytes=%u\n", (unsigned)s->info.stage,
++                        (unsigned)shader->qpu_size);
+                 ralloc_steal(shader, shader->prog_data.base);
+ 
+                 if (shader->qpu_size) {

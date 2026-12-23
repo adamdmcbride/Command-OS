@@ -1,0 +1,66 @@
+--- a/src/intel/compiler/elk/elk_compiler.h
++++ b/src/intel/compiler/elk/elk_compiler.h
+@@ -1533,6 +1533,8 @@
+ 
+    const struct elk_cs_prog_key *key;
+    struct elk_cs_prog_data *prog_data;
++   /* HasVK has already split this dispatcher into short branches. */
++   bool hsw_rt_dispatch;
+ };
+ 
+ /**
+--- a/src/intel/compiler/elk/elk_fs.h
++++ b/src/intel/compiler/elk/elk_fs.h
+@@ -142,6 +142,8 @@
+ class elk_fs_visitor : public elk_backend_shader
+ {
+ public:
++   bool hsw_rt_dispatch = false;
++
+    elk_fs_visitor(const struct elk_compiler *compiler,
+               const struct elk_compile_params *params,
+               const elk_base_prog_key *key,
+--- a/src/intel/compiler/elk/elk_fs.cpp
++++ b/src/intel/compiler/elk/elk_fs.cpp
+@@ -7012,6 +7012,7 @@
+                                              params->base.stats != NULL,
+                                              debug_enabled);
+ 
++      v[simd]->hsw_rt_dispatch = params->hsw_rt_dispatch;
+       const int first = elk_simd_first_compiled(simd_state);
+       if (first >= 0)
+          v[simd]->import_uniforms(v[first].get());
+--- a/src/intel/compiler/elk/elk_fs_nir.cpp
++++ b/src/intel/compiler/elk/elk_fs_nir.cpp
+@@ -395,7 +395,8 @@
+ {
+    exec_list_validate(list);
+    const bool hsw_compute = ntb.devinfo->platform == INTEL_PLATFORM_HSW &&
+-                            ntb.s.stage == MESA_SHADER_COMPUTE;
++                            ntb.s.stage == MESA_SHADER_COMPUTE &&
++                            !ntb.s.hsw_rt_dispatch;
+    const fs_builder bld = ntb.bld;
+    foreach_list_typed(nir_cf_node, node, node, list) {
+       if (hsw_compute && node->type == nir_cf_node_if && hsw_large_if(node)) {
+--- a/src/intel/compiler/elk/elk_fs_reg_allocate.cpp
++++ b/src/intel/compiler/elk/elk_fs_reg_allocate.cpp
+@@ -1127,7 +1127,8 @@
+        * loop back into here to try again.
+        */
+       unsigned nr_spills = 1;
+-      if (compiler->spilling_rate)
++      /* Keep stock spill selection for HasVK ray dispatchers. */
++      if (compiler->spilling_rate && !fs->hsw_rt_dispatch)
+          nr_spills = MAX2(1, spilled / compiler->spilling_rate);
+ 
+       for (unsigned j = 0; j < nr_spills; j++) {
+--- a/src/intel/vulkan_hasvk/anv_pipeline.c
++++ b/src/intel/vulkan_hasvk/anv_pipeline.c
+@@ -2203,6 +2203,7 @@
+          },
+          .key = &stage.key.cs,
+          .prog_data = &stage.prog_data.cs,
++         .hsw_rt_dispatch = rt != NULL,
+       };
+ 
+       stage.code = elk_compile_cs(compiler, &params);

@@ -1,0 +1,72 @@
+--- upstream.cpp	2026-12-16 10:13:07
++++ test.cpp	2026-12-16 10:13:31
+@@ -44,6 +44,15 @@
+ constexpr unsigned long Stock = 0xff, Client = 0xfe;
+ constexpr int Pages = 28672, PageSize = 4096;
+ 
++long pool = 0;
++bool clean() {
++  char data[16384]{};
++  int fd = open("/proc/vmstat", 0);
++  if (fd < 0) return false;
++  long n = read(fd, data, sizeof(data) - 1);
++  close(fd);
++  return n > 0 && strstr(data, "\ncma_alloc_fail 0\n");
++}
+ long free_kib() {
+   char data[4096]{};
+   int fd = open("/proc/meminfo", 0);
+@@ -53,7 +62,7 @@
+   close(fd);
+   auto p = strstr(data, "CmaFree:");
+   auto total = strstr(data, "CmaTotal:");
+-  if (n <= 0 || !p || !total || strtol(total + 9, nullptr, 10) != 65536)
++  if (n <= 0 || !p || !total || strtol(total + 9, nullptr, 10) != pool || !clean())
+     return -1;
+   return strtol(p + 8, nullptr, 10);
+ }
+@@ -115,21 +124,9 @@
+   }
+   int status = -1;
+   return pid > 0 && waitpid(pid, &status, 0) == pid &&
+-         status == (restricted ? 0 : 256);
++         status == ((restricted && pool == 65536) ? 0 : 256);
+ }
+-bool launch_client(bool restricted) {
+-  const int pid = fork();
+-  if (!pid) {
+-    const char *args[] = {"/client", restricted ? "client" : "stock", nullptr};
+-    const char *env[] = {nullptr};
+-    if (setgid(1000) || setuid(1000))
+-      _exit(4);
+-    execve(args[0], args, env);
+-    _exit(127);
+-  }
+-  int status = -1;
+-  return pid > 0 && waitpid(pid, &status, 0) == pid && status == 0;
+-}
++
+ using Sample = bool (*)(bool);
+ bool trial(bool restricted, Sample sample) {
+   int child = fork();
+@@ -161,12 +158,18 @@
+ }
+ } // namespace
+ int main(int argc, char **argv, char **) {
+-  if (getpid() != 1 || argc != 2)
++  if (getpid() != 1 || argc != 3)
+     return 2;
++  if (!strcmp(argv[2], "64")) pool = 65536;
++  else if (!strcmp(argv[2], "96")) pool = 98304;
++  else if (!strcmp(argv[2], "128")) pool = 131072;
++  else return 2;
+   const bool client = !strcmp(argv[1], "--qemu-r26-client");
+   if (!client && strcmp(argv[1], "--qemu-r26-placement"))
+     return 2;
+-  printf("PLACEMENT_%s\n", run(client ? launch_client : measure) ? "PASS" : "FAIL");
++  bool ok = !client && run(measure);
++  long end = free_kib();
++  printf("POOL_%s total_KiB=%ld final_KiB=%ld\n", ok && end > 0 ? "PASS" : "FAIL", pool, end);
+   fflush(nullptr);
+   reboot(0x4321fedc);
+   return 1;

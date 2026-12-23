@@ -1,0 +1,43 @@
+--- a/src/gallium/drivers/v3d/patches/dispatch.cpp
++++ b/src/gallium/drivers/v3d/patches/dispatch.cpp
+@@ -1,3 +1,4 @@
+ // SPDX-License-Identifier: MIT
++#include <cstdio>
+ #include "route.hpp"
+ #include "indexed.hpp"
+@@ -399,4 +400,35 @@
+         else cursor.start(ctx,saved);
+         st.forward(ctx,&info,0,&indirect,&range,1);
++        // Diagnostic only. For the private single-context 15 -> 17 client,
++        // inspect patch zero once, after submitting draw four. Never map
++        // padding, discarded patches, or words from other shader shapes.
++        static thread_local unsigned seen = 0;
++        if (g.in == 15 && g.out == 17 && seen < 4 && ++seen == 4) {
++            const auto &view = v[1];
++            constexpr unsigned offset = (6 + 4 + 14 * 16) * 4;
++            constexpr unsigned length = 3 * 16 * 4;
++            if (rows != 2 || g.instances != 1 || !g.restart || g.commands ||
++                g.patch_slots != 1 || g.vertex_stride() != 64 ||
++                !view.buffer || view.buffer_offset || view.buffer_size < offset + length ||
++                view.buffer->width0 < offset + length || !ctx->buffer_map || !ctx->buffer_unmap) {
++                fprintf(stderr, "CONTROL_REJECT shape\n");
++                return false;
++            }
++            pipe_transfer *transfer = nullptr;
++            const auto words = static_cast<const uint32_t *>(pipe_buffer_map_range(
++                ctx, view.buffer, offset, length, PIPE_MAP_READ, &transfer));
++            if (!words) {
++                fprintf(stderr, "CONTROL_REJECT map\n");
++                return false;
++            }
++            uint32_t copy[length / 4];
++            std::copy_n(words, length / 4, copy);
++            pipe_buffer_unmap(ctx, transfer);
++            for (unsigned i = 0; i < 12; ++i) {
++                const auto r = copy + 4 * i;
++                fprintf(stderr, "CONTROL draw=4 row=0 lane=%u rank=%u words=%08x,%08x,%08x,%08x\n",
++                        14 + i / 4, i % 4, r[0], r[1], r[2], r[3]);
++            }
++        }
+         if(sparse){
+             const unsigned initial=*saved.targets[0].offset;

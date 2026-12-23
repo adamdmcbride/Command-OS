@@ -1,0 +1,33 @@
+--- a/src/gallium/drivers/v3d/patches/interleave.hpp
++++ b/src/gallium/drivers/v3d/patches/interleave.hpp
+@@ -23,6 +23,7 @@
+     capture_plan build(const pipe_stream_output_info &src){
+         if(!src.num_outputs||src.num_outputs>PIPE_MAX_SO_OUTPUTS)return CAPTURE_BAD;
+         unsigned used[PIPE_MAX_SO_BUFFERS]={},words=0;
++        bool inactive_stride=false;
+         for(unsigned j=0;j<src.num_outputs;++j){
+             const auto &v=src.output[j];
+             const unsigned i=v.output_buffer;
+@@ -35,7 +36,12 @@
+         }
+         if(words>64)return CAPTURE_BAD;
+         for(unsigned i=0;i<PIPE_MAX_SO_BUFFERS;++i){
+-            if(!used[i])continue;
++            if(!used[i]){
++                // A skip-only slot contributes no captured vertices. Keep
++                // its stride out of the active counter and capacity checks.
++                inactive_stride|=src.stride[i]!=0;
++                continue;
++            }
+             slot[count]=i;
+             layout.stride[count]=src.stride[i];
+             for(unsigned j=0;j<src.num_outputs;++j){
+@@ -49,7 +55,7 @@
+         dense=layout;
+         // Bound every target to the shortest whole primitive, even
+         // when multiple interleaved buffers have no internal gaps.
+-        return compact(dense)||count!=1||slot[0]?CAPTURE_PACK:CAPTURE_DIRECT;
++        return compact(dense)||inactive_stride||count!=1||slot[0]?CAPTURE_PACK:CAPTURE_DIRECT;
+     }
+ };
+ 

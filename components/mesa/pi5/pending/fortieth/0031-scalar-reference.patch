@@ -1,0 +1,61 @@
+diff --git a/src/gallium/auxiliary/nir/nir_to_tgsi.c b/src/gallium/auxiliary/nir/nir_to_tgsi.c
+index c5663d4..98eac6b 100644
+--- a/src/gallium/auxiliary/nir/nir_to_tgsi.c
++++ b/src/gallium/auxiliary/nir/nir_to_tgsi.c
+@@ -1621,6 +1621,12 @@ ntt_emit_alu(struct ntt_compile *c, nir_alu_instr *instr)
+ 
+       case nir_op_i2i32:
+       case nir_op_u2u32:
++         if (!src_64 && instr->op == nir_op_u2u32) {
++            unsigned size = nir_src_bit_size(instr->src[0].src);
++            assert(size == 8 || size == 16);
++            ntt_AND(c, dst, src[0], ureg_imm1u(c->ureg, size == 8 ? 255 : 65535));
++            break;
++         }
+          assert(src_64);
+          ntt_MOV(c, dst, ureg_swizzle(src[0],
+                                              NTT_LO64, NTT_LO64 + 2,
+@@ -2138,7 +2144,12 @@ ntt_emit_mem(struct ntt_compile *c, nir_intrinsic_instr *instr,
+    struct ntt_insn *insn = ntt_insn(c, opcode, dst, src[0], src[1], src[2], src[3]);
+    insn->tex_target = TGSI_TEXTURE_BUFFER;
+    insn->mem_qualifier = qualifier;
+-   insn->mem_format = 0; /* unused */
++   insn->mem_format = 0;
++   /* Reference fixture only. Carry the scalar width to the interpreter. */
++   if (instr->intrinsic == nir_intrinsic_load_ssbo && instr->def.bit_size < 32) {
++      assert(instr->num_components == 1);
++      insn->mem_format = instr->def.bit_size == 8 ? PIPE_FORMAT_R8_UINT : PIPE_FORMAT_R16_UINT;
++   }
+    insn->is_mem = true;
+ }
+ 
+diff --git a/src/gallium/auxiliary/tgsi/tgsi_exec.c b/src/gallium/auxiliary/tgsi/tgsi_exec.c
+index 6e4df17..8abf9c8 100644
+--- a/src/gallium/auxiliary/tgsi/tgsi_exec.c
++++ b/src/gallium/auxiliary/tgsi/tgsi_exec.c
+@@ -3557,13 +3557,23 @@ exec_load_membuf(struct tgsi_exec_machine *mach,
+ 
+    assert(inst->Dst[0].Register.WriteMask);
+    uint32_t load_size = util_last_bit(inst->Dst[0].Register.WriteMask) * 4;
++   /* Reference fixture only. A single unsigned scalar is zero extended. */
++   if (inst->Src[0].Register.File == TGSI_FILE_BUFFER && load_size == 4) {
++      if (inst->Memory.Format == PIPE_FORMAT_R8_UINT)
++         load_size = 1;
++      else if (inst->Memory.Format == PIPE_FORMAT_R16_UINT)
++         load_size = 2;
++   }
+ 
+    union tgsi_exec_channel rgba[TGSI_NUM_CHANNELS];
+    memset(&rgba, 0, sizeof(rgba));
+    for (int j = 0; j < TGSI_QUAD_SIZE; j++) {
+       if (size >= load_size && offset.u[j] <= (size - load_size)) {
+-         for (int chan = 0; chan < load_size / 4; chan++)
+-            rgba[chan].u[j] = *(uint32_t *)(ptr + offset.u[j] + chan * 4);
++         if (load_size < 4)
++            memcpy(&rgba[0].u[j], ptr + offset.u[j], load_size);
++         else
++            for (int chan = 0; chan < load_size / 4; chan++)
++               memcpy(&rgba[chan].u[j], ptr + offset.u[j] + chan * 4, 4);
+       }
+    }
+ 

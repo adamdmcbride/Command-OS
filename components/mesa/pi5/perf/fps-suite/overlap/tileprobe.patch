@@ -1,0 +1,20 @@
+--- a/probe.cpp
++++ b/probe.cpp
+@@ -26,7 +26,7 @@
+     EGLConfig cfg;int n=0;
+     EGLint a[]={EGL_SURFACE_TYPE,EGL_PBUFFER_BIT,EGL_RENDERABLE_TYPE,EGL_OPENGL_ES2_BIT,EGL_RED_SIZE,8,EGL_GREEN_SIZE,8,EGL_BLUE_SIZE,8,EGL_ALPHA_SIZE,8,EGL_NONE};
+     assert(eglChooseConfig(d,a,&cfg,1,&n)&&n==1);
+-    EGLint ca[]={EGL_CONTEXT_CLIENT_VERSION,2,EGL_NONE},sa[]={EGL_WIDTH,64,EGL_HEIGHT,64,EGL_NONE};
++    EGLint ca[]={EGL_CONTEXT_CLIENT_VERSION,2,EGL_NONE},sa[]={EGL_WIDTH,1920,EGL_HEIGHT,1080,EGL_NONE};
+     auto c=eglCreateContext(d,cfg,nullptr,ca);
+     auto surf=eglCreatePbufferSurface(d,cfg,sa);
+     assert(c && surf && eglMakeCurrent(d,surf,surf,c));
+@@ -76,7 +76,7 @@
+     auto p=glCreateProgram();
+     attach(p,GL_VERTEX_SHADER,vs);attach(p,GL_FRAGMENT_SHADER,fs);
+     glLinkProgram(p);int ok;glGetProgramiv(p,GL_LINK_STATUS,&ok);assert(ok);
+-    glUseProgram(p);glDrawArrays(GL_TRIANGLES,0,3);
++    glUseProgram(p);glClear(GL_COLOR_BUFFER_BIT);glDrawArrays(GL_TRIANGLES,0,3);glFlush();
+     assert(glGetError()==GL_NO_ERROR);
+     std::printf("COMPILED %s %s %s\n",renderer,argv[1],argv[2]);
+ }

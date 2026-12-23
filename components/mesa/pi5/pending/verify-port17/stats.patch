@@ -1,0 +1,13 @@
+--- a/src/broadcom/compiler/vir.c
++++ b/src/broadcom/compiler/vir.c
+@@ -1041,6 +1041,10 @@
+         prog_data->threads = c->threads;
+         prog_data->single_seg = !c->last_thrsw;
+         prog_data->spill_size = c->spill_size;
++        fprintf(stderr, "ROOT stage=%u words=%u threads=%u scratch=%u spills=%u fills=%u tmu=%u\n",
++                (unsigned)c->s->info.stage, (unsigned)c->qpu_inst_count, (unsigned)c->threads,
++                (unsigned)c->spill_size, (unsigned)c->spills, (unsigned)c->fills,
++                (unsigned)c->tmu.total_count);
+         prog_data->tmu_spills = c->spills;
+         prog_data->tmu_fills = c->fills;
+         prog_data->tmu_count = c->tmu.total_count;

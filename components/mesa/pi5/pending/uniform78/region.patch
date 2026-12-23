@@ -1,0 +1,179 @@
+--- a/src/gallium/drivers/v3d/patches/dispatch.cpp
++++ b/src/gallium/drivers/v3d/patches/dispatch.cpp
+@@ -1,4 +1,5 @@
+ // SPDX-License-Identifier: MIT
++#include "inspect.hpp"
+ #include "route.hpp"
+ #include "indexed.hpp"
+ #include "fused_nir.hpp"
+@@ -432,6 +433,48 @@
+         if(sparse)before=sparse->start(saved,capture);
+         else cursor.start(ctx,saved);
+         st.forward(ctx,&info,0,&indirect,&range,1);
++        // Lab-only 78, prefix-device, one process. Never replace a draw,
++        // alter a shader, repair an output or touch unowned buffer ranges.
++        static thread_local unsigned ordinal=0;
++        if (ordinal<4 && ++ordinal==4) {
++            using Result=origin78::Result;
++            origin78::Snapshot snapshot;
++            auto inspect=[&]() {
++                if (!points || domain!=Domain::Isoline || carry || !g.restart || g.stored_ids() || g.id_slot || rows!=2 ||
++                    g.patches!=2 || g.instances!=1 || g.in!=15 || g.out!=17 ||
++                    g.patch_slots!=1 || g.vertex_stride()!=64 || g.stride()!=1136 ||
++                    g.input_stride()!=16 || input_count<3 || input_count>PATCH_BUFFERS ||
++                    !ctx->flush || !ctx->buffer_map || !ctx->buffer_unmap) return Result::layout;
++                const pipe_shader_buffer views[]={v[0],v[1],input[input_count-1],v[4]};
++                constexpr unsigned sizes[]={480,2272,12,40};
++                for (unsigned i=0;i<4;i++) {
++                    const auto &view=views[i];
++                    if(!view.buffer || view.buffer_offset || view.buffer_size!=sizes[i] ||
++                       view.buffer->width0<sizes[i]) return Result::layout;
++                    for (unsigned j=0;j<i;j++)
++                        if(views[j].buffer==view.buffer) return Result::layout;
++                }
++                ctx->flush(ctx,nullptr,0);
++                auto read=[&](unsigned role,unsigned off,origin78::Word *dst,unsigned size) {
++                    if (role>=4 || off>=sizes[role] || !size || size>sizes[role]-off)
++                        return false;
++                    pipe_transfer *tr=nullptr;
++                    auto *p=pipe_buffer_map_range(ctx,views[role].buffer,off,size,PIPE_MAP_READ,&tr);
++                    if(!p)return false;
++                    std::memcpy(dst,p,size);
++                    pipe_buffer_unmap(ctx,tr);
++                    return true;
++                };
++                return origin78::sample(read,snapshot);
++            };
++            const auto state=inspect();
++            if(state==Result::ok){
++                const auto &r=snapshot.report;
++                std::fprintf(stderr,"REGION78 sampled input=%x position=%x seed=%x relay=%x result=%x zero=%u first=%u levels=%x commands=%x xyz=%s rcl=%u\n",
++                    r.input,r.position,r.seed,r.relay,r.result,r.zero_mismatch,r.first,
++                    snapshot.factors,snapshot.commands,snapshot.xyz,unsigned(snapshot.rcl));
++            }else std::fprintf(stderr,"REGION78 incomplete=%s\n",origin78::status(state));
++        }
+         if(sparse){
+             const unsigned initial=*saved.targets[0].offset;
+             if(!sparse->finish(saved,capture,before,output))return false;
+--- /dev/null
++++ b/src/gallium/drivers/v3d/patches/inspect.hpp
+@@ -0,0 +1,119 @@
++// SPDX-License-Identifier: MIT
++// Offline proposal for the four-draw run only. Only categorical results leave
++// the comparison. No CPU writes, maps of padding words or raw buffer log.
++#pragma once
++#include <cstdint>
++#include <cstdio>
++#include <cstring>
++#include <array>
++namespace origin78 {
++using Word=std::uint32_t;
++using Input=std::array<Word,60>;
++using Payload=std::array<Word,17*16>;
++inline Word bits(unsigned n) {
++    float f=float(n);Word w;
++    static_assert(sizeof(f)==sizeof(w));
++    std::memcpy(&w,&f,sizeof(w));
++    return w;
++}
++inline unsigned vertex(unsigned lane){return 269-(lane+1)%15;}
++inline unsigned tag(unsigned id){return 17*id+29;}
++inline Input inputs() {
++    Input result{};
++    for(unsigned i=0;i<15;i++) {
++        result[4*i]=bits(269-i);
++        result[4*i+1]=bits(tag(269-i));
++        result[4*i+3]=bits(1);
++    }
++    return result;
++}
++inline Payload control() {
++    Payload out{};
++    for(unsigned i=0;i<17;i++){
++        Word *p=&out[16*i];
++        const unsigned a=(i+1)%17,b=(i+2)%17;
++        p[0]=bits(i);p[1]=bits(0);p[2]=bits(15);
++        p[3]=vertex(b)+(a<<10);p[4]=tag(vertex(b))+512+(i<<16);
++        p[5]=15;p[6]=(i<<16)+(a<<8)+b;
++        p[7]=vertex(i);p[8]=tag(vertex(i))+512;p[9]=15;p[10]=i;
++        p[11]=vertex(a)+(i<<10);p[12]=tag(vertex(a))+512;p[13]=15;p[14]=(i<<8)+a;
++    }
++    return out;
++}
++struct Report {
++    unsigned input=0,position=0,result=0,seed=0,relay=0;
++    unsigned zero_mismatch=0,first=~0u;
++    bool matches()const{return !(input|position|result|seed|relay);}
++};
++inline Report compare(const Input &a,const Payload &b) {
++    const auto x=inputs();const auto y=control();
++    Report r;
++    for(unsigned i=0;i<x.size();i++)
++        if(a[i]!=x[i])r.input|=1u<<(i/4);
++    for(unsigned i=0;i<y.size();i++) {
++        const unsigned index=i%16;
++        if(index==15||b[i]==y[i])continue;
++        unsigned &mask=index<3?r.position:index<7?r.result:index<11?r.seed:r.relay;
++        mask|=1u<<(i/16);
++        if(!b[i])r.zero_mismatch++;
++        if(r.first==~0u)r.first=48+4*i;
++    }
++    return r;
++}
++enum class Result { ok, layout, map, count, start };
++struct Snapshot {
++    Report report{};
++    unsigned factors=0,commands=0;
++    bool rcl=false;
++    char xyz[4]={};
++    bool matches()const{return report.matches() && !factors && !commands && !rcl;}
++};
++inline char classify(Word bits) {
++    if(!(bits&0x7fffffffu))return 'Z';
++    if((bits&0x7f800000u)==0x7f800000u)return 'X';
++    if(bits>>31)return 'N';
++    if(bits<0x3f800000u)return 'F';
++    return bits>=0x4f800000u?'X':'I';
++}
++// Read only defined fields after confirming the selected patch exists.
++// No unused vertices, unused index entries, lane padding or inactive payload.
++template<class Reader>
++inline Result sample(Reader read,Snapshot &s){
++    Word count=0,start=0;
++    if(!read(2,0,&count,4))return Result::map;
++    if(count!=1)return Result::count;
++    if(!read(2,4,&start,4))return Result::map;
++    if(start!=15)return Result::start;
++    Input in{};Payload payload{};
++    if(!read(0,0,in.data(),sizeof(in)))return Result::map;
++    for(unsigned i=0;i<17;i++)
++        if(!read(1,48+64*i,payload.data()+16*i,60))return Result::map;
++    Snapshot current{};
++    for(unsigned row=0;row<2;row++){
++        Word levels[6]={},command[5]={};
++        if(!read(1,1136*row,levels,sizeof(levels))||
++           !read(3,20*row,command,sizeof(command)))return Result::map;
++        for(unsigned k=0;k<6;k++)
++            if(levels[k]!=(row?0u:bits(k==1?16:1)))current.factors|=1u<<(row*6+k);
++        // mesh.hpp args() and index_stride. Keep even zero-count draws checked.
++        const Word expected[]={row?0u:17u,1u,row*24576u,0u,0u};
++        for(unsigned k=0;k<5;k++)
++            if(command[k]!=expected[k])current.commands|=1u<<(row*5+k);
++    }
++    current.report=compare(in,payload);
++    for(unsigned i=0;i<3;i++)current.xyz[i]=classify(payload[i]);
++    current.rcl=payload[3]==0x7c00 && payload[4]==0x081d1a00 && !payload[5] && !payload[6];
++    s=current;
++    return Result::ok;
++}
++inline const char* status(Result r){
++    switch(r){
++    case Result::ok:return "sampled";
++    case Result::layout:return "layout";
++    case Result::map:return "map";
++    case Result::count:return "count";
++    case Result::start:return "start";
++    }
++    return "unknown";
++}
++}

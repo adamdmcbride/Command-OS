@@ -1,0 +1,12 @@
+--- a/failure.cpp
++++ b/failure.cpp
+@@ -68,7 +68,8 @@
+    REQUIRE(!setvbuf(stdout,nullptr,_IOLBF,0));
+    struct stat st{};
+    REQUIRE(lstat("/dev/dri",&st)<0 && errno==ENOENT);
+-   REQUIRE(getenv("OCL_ICD_VENDORS") && !strcmp(getenv("OCL_ICD_VENDORS"),"/run/command-cl31"));
++   REQUIRE(!getenv("OCL_ICD_VENDORS") && !getenv("RUSTICL_ENABLE"));
++   REQUIRE(!getenv("RUSTICL_CL_VERSION") && !getenv("RUSTICL_DEVICE_TYPE"));
+    cl_platform_id platform{};cl_uint n=0;
+    REQUIRE(!clGetPlatformIDs(1,&platform,&n) && n==1);
+    char name[256]{};

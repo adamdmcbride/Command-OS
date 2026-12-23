@@ -1,0 +1,16 @@
+--- a/src/gallium/drivers/v3d/patches/binary32.hpp
++++ b/src/gallium/drivers/v3d/patches/binary32.hpp
+@@ -245,10 +245,10 @@
+         const W low=x << (c(23)+odd);
+         const W t=mant+offset;
+         const W s=estimate(t,true);
+-        // In fragment shaders both seeds are biased down to fit the low
+-        // 24-bit products. Verify the raw estimate window separately.
++        // A normalized product can amplify the inverse-root error.
++        // Bound the product directly so the signed residual still fits.
+         const W r=(!compact || vertex) ? upper_clamp(s-c(125u<<23),c(0xffffff)) : s-c((125u<<23)+32);
+-        const W h=(!compact || vertex) ? upper_clamp(times(t,s)-c(126u<<23),c(0xffffff)) : times(t,s)-c((126u<<23)+32);
++        const W h=upper_clamp(times(t,s)-c(126u<<23),c(0xffffff));
+         const W delta=low-product24(h,h);
+         W q=h+floor_shift(signed24(floor_shift(delta,15),r>>c(10)),23);
+         const W gap=low-product24(q,q);

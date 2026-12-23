@@ -1,0 +1,23 @@
+--- a/src/gallium/drivers/v3d/patches/binary32.hpp
++++ b/src/gallium/drivers/v3d/patches/binary32.hpp
+@@ -236,9 +236,17 @@
+         // Finite normals use the same shared correction as bounded x.
+         const W z=choose((ay-unit)<(inf-unit+one),zero,nan);
+         const W hi=choose(ay<inf,inf,nan);
+-        const W cap=choose((ay-unit)<(inf-unit),inf,zero);
+-        const W fix=choose(ay<unit,inf,choose(inf<ay,nan,zero));
+-        result=upper_clamp(result,cap)|fix;
++        // For zero, finite normal, infinity and NaN divisors,
++        // z is NaN, 0, 0, NaN. OR forces the exceptional magnitudes
++        // above their unsigned caps. Keep numerator tests below.
++        if (packed_inputs) {
++            const W cap=choose(ay==inf,zero,hi);
++            result=upper_clamp(result | z,cap);
++        } else {
++            const W cap=choose((ay-unit)<(inf-unit),inf,zero);
++            const W fix=choose(ay<unit,inf,choose(inf<ay,nan,zero));
++            result=upper_clamp(result,cap)|fix;
++        }
+         result=choose(ax<unit,z,choose(ax<inf,result,choose(ax==inf,hi,nan)));
+         return result | sign;
+     }

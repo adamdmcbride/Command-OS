@@ -1,0 +1,49 @@
+--- a/src/gallium/drivers/v3d/patches/binary32.hpp
++++ b/src/gallium/drivers/v3d/patches/binary32.hpp
+@@ -9,6 +9,7 @@
+ inline uint32_t floor_shift(uint32_t x,unsigned n) {
+     return ((x ^ 0x80000000u) >> n) - (0x80000000u >> n);
+ }
++inline uint32_t upper_clamp(uint32_t x,uint32_t cap) { return x<cap ? x : cap; }
+ template<class Ops> struct Normal {
+     using W = typename Ops::Word;
+     Ops op;
+@@ -50,7 +51,7 @@
+         const W code=ax-ay+c(0x3f800000);
+         const W unit=c(0x800000);
+         W result=(code & c(0xff800000))+(q-unit);
+-        result=choose(code<inf,result,inf);
++        if (!positive_normal) result=choose(code<inf,result,inf);
+         result=choose(code<c(0xc0000000),result,zero);
+         // At exponent 0 only a=0xffffff and b=0x800000 can
+         // round up to min-normal. A borrowed exponent has a smaller
+@@ -58,9 +59,15 @@
+         const W edge=choose(difference==c(0x7fffff),unit,zero);
+         result=choose(code<unit,edge,result);
+         // Signed FTZ, infinities and invalid operations.
++        if (positive_normal) {
++            // With a positive normal numerator, exceptional denominators
++            // determine the complete result. Share the clamp and signed
++            // replacement across all lanes that use the same denominator.
++            const W cap=choose((ay-unit)<(inf-unit),inf,zero);
++            const W fix=choose(ay<unit,inf,choose(inf<ay,nan,zero)) | sign;
++            return upper_clamp(result,cap) | fix;
++        }
+         result=choose(ay<unit,inf,choose(ay<inf,result,zero));
+-        if (positive_normal)
+-            return choose(inf<ay,nan,result) | sign;
+         result=choose(ax<unit,zero,choose(ax<inf,result,inf));
+         result=choose((ax|ay)<unit,nan,result);
+         result=choose((ax&ay)<inf,result,nan);
+--- a/src/gallium/drivers/v3d/patches/binary32_nir.hpp
++++ b/src/gallium/drivers/v3d/patches/binary32_nir.hpp
+@@ -4,6 +4,9 @@
+ #include "fused_nir.hpp"
+ 
+ namespace shader5 {
++inline WordIR upper_clamp(WordIR x,WordIR limit) {
++    return {x.b,nir_umin(x.b,x.v,limit.v)};
++}
+ // Found by argument-dependent lookup for shader words only.
+ inline WordIR floor_shift(WordIR x,unsigned n) {
+     return {x.b,nir_ishr_imm(x.b,x.v,n)};

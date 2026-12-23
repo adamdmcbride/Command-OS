@@ -1,0 +1,14 @@
+--- a/src/gallium/drivers/v3d/patches/binary32.hpp
++++ b/src/gallium/drivers/v3d/patches/binary32.hpp
+@@ -274,7 +274,10 @@
+         // A normalized product can amplify the inverse-root error.
+         // Bound the product directly so the signed residual still fits.
+         const W r=(!compact || vertex) ? upper_clamp(s-c(125u<<23),c(0xffffff)) : s-c((125u<<23)+32);
+-        const W h=upper_clamp(times(t,s)-c(126u<<23),c(0xffffff));
++        // Normalized t is in [1,4). Its product with the inverse root
++        // seed lies above 0.5. Clamp before removing the exponent.
++        const W capped=upper_clamp(times(t,s),c(0x3fffffff));
++        const W h=capped-c(126u<<23);
+         const W delta=low-product24(h,h);
+         W q=h+floor_shift(signed24(floor_shift(delta,15),r>>c(10)),23);
+         const W gap=low-product24(q,q);

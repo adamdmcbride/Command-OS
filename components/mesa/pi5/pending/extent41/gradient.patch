@@ -1,0 +1,50 @@
+--- a/src/gallium/drivers/v3d/v3d_point.cpp
++++ b/src/gallium/drivers/v3d/v3d_point.cpp
+@@ -111,6 +111,23 @@
+             return POINT_DENY;
+         if (t->op == nir_texop_query_levels && !t->num_srcs)
+             continue;
++        if (chain && t->op == nir_texop_txd) {
++            // Only the normalized, non-array two-dimensional path above.
++            if (t->sampler_index || t->coord_components != 2 || t->num_srcs != 3 ||
++                t->dest_type != nir_type_float32 || t->def.bit_size != 32 ||
++                t->def.num_components != 4)
++                return POINT_DENY;
++            auto vec2 = [t](nir_tex_src_type type) {
++                int i = nir_tex_instr_src_index(t, type);
++                return i >= 0 && t->src[i].src.ssa->bit_size == 32 &&
++                       t->src[i].src.ssa->num_components == 2;
++            };
++            if (!vec2(nir_tex_src_coord) || !vec2(nir_tex_src_ddx) ||
++                !vec2(nir_tex_src_ddy))
++                return POINT_DENY;
++            found = linear = true;
++            continue;
++        }
+         int level = nir_tex_instr_src_index(t, nir_tex_src_lod);
+         if (level < 0 || (!(tail && t->op==nir_texop_txl) &&
+             (!nir_src_is_const(t->src[level].src) || nir_src_as_uint(t->src[level].src) != 0)))
+@@ -316,6 +333,14 @@
+ v3d_point_lower(nir_shader *s, v3d_point_mode mode)
+ {
+     assert(mode != POINT_DENY && mode != POINT_NORMAL);
++    if ((mode & POINT_CHAIN) == POINT_CHAIN) {
++        // Let Mesa compute LOD using the logical size before rebasing the tail.
++        // The accepted sampler excludes anisotropy, bias and custom clamps.
++        nir_lower_tex_options options{};
++        options.lower_txd = true;
++        nir_lower_tex(s, &options);
++        nir_validate_shader(s, "V3D logical gradient to LOD");
++    }
+     nir_shader_tex_pass(s,lower,nir_metadata_control_flow,&mode);
+     nir_validate_shader(s,"V3D single-column point fetch");
+ }
+@@ -325,7 +350,7 @@
+ {
+     blake3_hasher h;
+     _mesa_blake3_init(&h);
+-    constexpr char version[] = "v3d-71-point-chain-v4";
++    constexpr char version[] = "v3d-71-point-chain-gradient-v5";
+     _mesa_blake3_update(&h,version,sizeof version);
+     _mesa_blake3_update(&h,key,BLAKE3_KEY_LEN);
+     _mesa_blake3_update(&h,&mode,sizeof mode);

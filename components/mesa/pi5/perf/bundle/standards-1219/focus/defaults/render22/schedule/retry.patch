@@ -1,0 +1,86 @@
+--- a/src/broadcom/compiler/vir.c
++++ b/src/broadcom/compiler/vir.c
+@@ -1968,7 +1968,7 @@
+ }
+ 
+ static void
+-v3d_attempt_compile(struct v3d_compile *c)
++v3d_attempt_compile(struct v3d_compile *c, unsigned pressure_4t)
+ {
+         switch (c->s->info.stage) {
+         case MESA_SHADER_VERTEX:
+@@ -2178,7 +2178,7 @@
+                 /* Schedule for about half our register space, to enable more
+                  * shaders to hit 4 threads.
+                  */
+-                .threshold = c->threads == 4 ? 24 : 48,
++                .threshold = c->threads == 4 ? pressure_4t : 48,
+ 
+                 /* Vertex shaders share the same memory for inputs and outputs,
+                  * fragment and geometry shaders do not.
+@@ -2409,7 +2409,7 @@
+                                  strategy, &strategies[strategy],
+                                  strategy == ARRAY_SIZE(strategies) - 1);
+         p->probe_only = true;
+-        v3d_attempt_compile(p);
++        v3d_attempt_compile(p, 24);
+         return p;
+ }
+ 
+@@ -2503,7 +2503,7 @@
+                                  * no-op until then.
+                                  */
+                                 c->max_tmu_spills = best_spill_fill_count;
+-                                v3d_attempt_compile(c);
++                                v3d_attempt_compile(c, 24);
+                         }
+                         candidates[num_candidates++] = c;
+                         log_strategy_fallback(c);
+@@ -2720,7 +2720,7 @@
+                 if (strat > 0)
+                         log_strategy_fallback(c);
+ 
+-                v3d_attempt_compile(c);
++                v3d_attempt_compile(c, 24);
+ 
+                 /* Broken shader or driver bug */
+                 if (c->compilation_result == V3D_COMPILATION_FAILED) {
+@@ -2728,6 +2728,38 @@
+                         continue;
+                 }
+                 if (c->compilation_result == V3D_COMPILATION_SUCCEEDED) {
++                        /* Long arithmetic fragments can spend more instructions
++                         * rematerializing constants than they save by keeping
++                         * ranges short. Try one wider schedule on 7.1. Start
++                         * from fresh NIR and keep the successful program alive
++                         * through register allocation and final QPU scheduling.
++                         */
++                        if (s->info.stage == MESA_SHADER_FRAGMENT &&
++                            c->devinfo->ver == 71 && c->threads == 4 &&
++                            c->qpu_inst_count >= 128 && c->qpu_inst_count <= 512 &&
++                            c->num_uniforms >= 32 && !c->loops &&
++                            !c->has_general_tmu_load &&
++                            !s->info.num_textures && !s->info.num_images &&
++                            !s->info.num_ssbos && !s->info.num_ubos &&
++                            !s->info.writes_memory) {
++                                struct v3d_compile *alt =
++                                        vir_compile_init(compiler, key, s,
++                                                         debug_output, debug_output_data,
++                                                         program_id, variant_id, strat,
++                                                         &strategies[strat], false);
++                                v3d_attempt_compile(alt, 38);
++                                if (alt->compilation_result == V3D_COMPILATION_SUCCEEDED &&
++                                    alt->threads == c->threads &&
++                                    !alt->spills && !alt->fills &&
++                                    alt->num_uniforms <= c->num_uniforms &&
++                                    alt->qpu_inst_stalled_count <= c->qpu_inst_stalled_count &&
++                                    alt->qpu_inst_count < c->qpu_inst_count) {
++                                        vir_compile_destroy(c);
++                                        c = alt;
++                                } else {
++                                        vir_compile_destroy(alt);
++                                }
++                        }
+                         set_best_compile(&best_c, c);
+                         break;
+                 }

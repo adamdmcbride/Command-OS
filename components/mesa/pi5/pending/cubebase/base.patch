@@ -1,0 +1,120 @@
+--- a/src/gallium/drivers/v3d/v3d_point.h
++++ b/src/gallium/drivers/v3d/v3d_point.h
+@@ -12,6 +12,7 @@
+                       POINT_LINEAR = 4, POINT_REPEAT_S = 8, POINT_REPEAT_T = 16,
+                       POINT_SQUARE = 32, POINT_CUBE = 64, POINT_TAIL = 128,
+                       POINT_CHAIN = POINT_SQUARE | POINT_TAIL,
++                      POINT_CUBE_BASE = POINT_CUBE | POINT_SQUARE,
+                       POINT_MIN_NEAREST = 256, POINT_MAG_NEAREST = 512,
+                       POINT_MIP_NEAREST = 1024, POINT_RECT = 2048,
+                       POINT_MIRROR_S = 4096, POINT_MIRROR_T = 8192,
+--- a/src/gallium/drivers/v3d/v3d_point.cpp
++++ b/src/gallium/drivers/v3d/v3d_point.cpp
+@@ -41,6 +41,13 @@
+     return 8 * n;
+ }
+ 
++// Complete 15-level 16K R8 cube. Use the last 2 GiB of its storage
++// as one array of 1 MiB layers. Every base texel lies in that window.
++static constexpr unsigned face_pitch = 357916672;
++static constexpr unsigned base_start = face_pitch - 16384u * 16384u;
++static constexpr unsigned skip_bytes = 6u * face_pitch - (1u << 31);
++static_assert(skip_bytes == 16384 && base_start % 4096 == 0);
++
+ // The original view remains logical for TXS and query_levels.
+ // The TMU sees tightly stacked UIF layers or the native mip tail. No BO alias or copy.
+ extern "C" v3d_point_mode
+@@ -76,7 +83,7 @@
+                 // begins at logical mip 1, but face-to-face pitch still
+                 // includes the intervening 16K image.
+                 const unsigned pitch = r->cube_map_stride;
+-                if (t.last_level > 14 || !u.first_level || u.first_level > u.last_level ||
++                if (t.last_level > 14 || u.first_level > u.last_level ||
+                     u.last_level > t.last_level || pitch >= (1u<<30) ||
+                     pitch%4096 || r->slices[1].offset%4096)
+                     return POINT_DENY;
+@@ -95,6 +102,13 @@
+                 }
+                 if (end>=4096)
+                     return POINT_DENY;
++                if (!u.first_level) {
++                    if (u.last_level || t.last_level != 14 ||
++                        pitch != face_pitch || s.offset != base_start)
++                        return POINT_DENY;
++                    *shape = {8192, 2048, 16384};
++                    return POINT_CUBE_BASE;
++                }
+                 return static_cast<v3d_point_mode>(POINT_CUBE | POINT_TAIL);
+             }
+             if (u.first_level || u.last_level || s.offset || r->cube_map_stride != s.size)
+@@ -184,7 +198,7 @@
+ {
+     const bool chain=shape==POINT_CHAIN;
+     const bool cube_tail = shape==(POINT_CUBE | POINT_TAIL);
+-    const bool cube=shape==POINT_CUBE || cube_tail, tail=shape==POINT_TAIL || chain || cube_tail;
++    const bool cube=shape==POINT_CUBE || shape==POINT_CUBE_BASE || cube_tail, tail=shape==POINT_TAIL || chain || cube_tail;
+     if (cube_tail && s->info.stage!=MESA_SHADER_FRAGMENT)
+         return POINT_DENY;
+     const bool rect = shape == POINT_RECT;
+@@ -367,12 +381,24 @@
+ // Shared by integer and filtered requests. Fold the logical coordinate
+ // first, then select the physical column, half-column and XOR row.
+ static nir_def *
+-physical(nir_builder *b, nir_def *x, nir_def *y, bool tall, nir_def *face=nullptr, unsigned extent=0)
++physical(nir_builder *b, nir_def *x, nir_def *y, bool tall, nir_def *face=nullptr, unsigned extent=0, unsigned mode=0)
+ {
+     if (face) {
+         // One R8 UIF column (64 x 16384) becomes a pair of half columns.
+         // Compensate for both the source and destination odd-column XOR.
+         auto *column=nir_ushr_imm(b,x,6);
++        if ((mode & POINT_CUBE_BASE) == POINT_CUBE_BASE) {
++            // Index in 64-byte rows. Undo the logical column XOR before
++            // adding the face pitch, then apply the new column's XOR.
++            auto *origin = nir_iadd_imm(b, nir_imul_imm(b,face,face_pitch/64),
++                                       (base_start-skip_bytes)/64);
++            auto *raw_y = nir_ixor(b,y,nir_ishl_imm(b,nir_iand_imm(b,column,1),8));
++            auto *row = nir_iadd(b,origin,nir_ior(b,nir_ishl_imm(b,column,14),raw_y));
++            auto *side = nir_iand_imm(b,nir_ushr_imm(b,row,13),1);
++            auto *u = nir_ior(b,nir_iand_imm(b,x,63),nir_ishl_imm(b,side,6));
++            auto *v = nir_ixor(b,nir_iand_imm(b,row,8191),nir_ishl_imm(b,side,8));
++            return nir_vec3(b,u,v,nir_ushr_imm(b,row,14));
++        }
+         auto *half=nir_ushr_imm(b,y,13);
+         auto *flip=nir_ishl_imm(b,nir_iand_imm(b,nir_ixor(b,column,half),1),8);
+         auto *u=nir_ior(b,nir_iand_imm(b,x,63),nir_ishl_imm(b,half,6));
+@@ -476,7 +502,7 @@
+     q->coord_components = 3;
+     q->dest_type = nir_type_float32;
+     q->src[0].src_type = nir_tex_src_coord;
+-    q->src[0].src = nir_src_for_ssa(physical(b,u,v,tall,face,extent));
++    q->src[0].src = nir_src_for_ssa(physical(b,u,v,tall,face,extent,mode));
+     q->src[1].src_type = nir_tex_src_lod;
+     q->src[1].src = nir_src_for_ssa(nir_imm_int(b,0));
+     nir_def_init(&q->instr,&q->def,4,32);
+@@ -825,7 +851,7 @@
+ {
+     blake3_hasher h;
+     _mesa_blake3_init(&h);
+-    constexpr char version[] = "v3d-71-point-fragment-fetch-v21";
++    constexpr char version[] = "v3d-71-point-fragment-fetch-v22";
+     _mesa_blake3_update(&h,version,sizeof version);
+     _mesa_blake3_update(&h,key,BLAKE3_KEY_LEN);
+     _mesa_blake3_update(&h,&mode,sizeof mode);
+--- a/src/gallium/drivers/v3d/v3dx_state.c
++++ b/src/gallium/drivers/v3d/v3dx_state.c
+@@ -1137,7 +1137,14 @@
+                                          0 : cso->u.tex.first_level - 1;
+                         tex.max_level = cso->u.tex.last_level - 1;
+                 } else if (so->point_mode != POINT_NORMAL && so->point_mode != POINT_DENY) {
+-                        tex.image_width = so->point_mode == POINT_CUBE ? 128 : 32;
++                        if (so->point_mode == POINT_CUBE_BASE) {
++                                /* Anchor the validated array at the end of the resource. */
++                                uint32_t start = rsc->bo->offset + (rsc->size - (1u << 31));
++                                tex.texture_base_pointer = cl_address(NULL, start);
++                                tex.texture_base_pointer_cb = start >> 6;
++                                tex.texture_base_pointer_cr = start >> 6;
++                        }
++                        tex.image_width = (so->point_mode & POINT_CUBE) ? 128 : 32;
+                         tex.image_height = shape.height;
+                         tex.image_depth = shape.layers;
+                         tex.array_stride_64_byte_aligned = shape.stride64;

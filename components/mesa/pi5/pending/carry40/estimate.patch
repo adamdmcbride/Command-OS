@@ -1,0 +1,115 @@
+--- a/src/gallium/drivers/v3d/patches/binary32.hpp
++++ b/src/gallium/drivers/v3d/patches/binary32.hpp
+@@ -65,6 +65,17 @@
+         result=choose(ax<unit,inf,result);
+         return sign | choose(inf<ax,c(0x7fc00000),result);
+     }
++    // Private V3D 7.1 trial. x is an exactly converted integer in [1,4096].
++    // The hardware estimate must be within 96 encoding steps of RN(1/x).
++    // b is divisible by 4096. Exponent bits drop out of both low products.
++    W refine_integer(W x, W estimate) const {
++        const W b=mantissa(x);
++        const W q=estimate+(x & c(0x7f800000))-c(252u<<23);
++        const W residual=c(0)-estimate*b;
++        const W adjustment=floor_shift(floor_shift(residual,12)*(q>>c(12)),23);
++        const W y=estimate+adjustment;
++        return y+(((b>>c(1))+y*b)>>c(31));
++    }
+     W short_div(W x, ShortDivisor d) const {
+         const uint32_t ay=d.bits & 0x7fffffffu;
+         const W ax=x & c(0x7fffffff), a=mantissa(x);
+--- a/src/gallium/drivers/v3d/patches/binary32_nir.hpp
++++ b/src/gallium/drivers/v3d/patches/binary32_nir.hpp
+@@ -115,13 +115,48 @@
+             return RootDomain::positive;
+     }
+     return RootDomain::nonnegative;
++}
++
++// Restrict hardware refinement to the complete, enumerable input domain
++// of the private readback client. Recognize an optional exact +1 or +2.
++inline bool integer_denominator(const nir_alu_src &arg, unsigned lane, unsigned stage)
++{
++    if (stage!=MESA_SHADER_VERTEX && stage!=MESA_SHADER_FRAGMENT) return false;
++    auto converted=[](const nir_alu_src &a, unsigned i, unsigned offset) {
++        auto *ins=nir_def_instr(a.src.ssa);
++        if (ins->type!=nir_instr_type_alu) return false;
++        const auto *cv=nir_instr_as_alu(ins);
++        if (cv->op!=nir_op_u2f32) return false;
++        auto range=uint_bounds(cv->src[0],a.swizzle[i]);
++        return range.hi<=4096-offset && (offset || range.lo);
++    };
++    if (converted(arg,lane,0)) return true;
++    auto *ins=nir_def_instr(arg.src.ssa);
++    if (ins->type!=nir_instr_type_alu) return false;
++    const auto *a=nir_instr_as_alu(ins);
++    if (a->op!=nir_op_fadd) return false;
++    unsigned i=arg.swizzle[lane];
++    for (unsigned j=0;j<2;++j) {
++        const auto &src=a->src[j];
++        if (!nir_src_is_const(src.src)) continue;
++        uint32_t k=nir_src_as_const_value(src.src)[src.swizzle[i]].u32;
++        if ((k==0x3f800000u || k==0x40000000u) &&
++            converted(a->src[1-j],i,k==0x3f800000u?1:2)) return true;
++    }
++    return false;
+ }
+ 
++inline nir_def *refined(nir_builder *b, nir_def *x)
++{
++    const Normal<shader5::Emit> math{{b},b->shader->info.stage==MESA_SHADER_VERTEX};
++    return math.refine_integer({b,x},{b,nir_frcp(b,x)}).v;
++}
++
+ // A bounded unsigned integer and its square are both exact binary32
+ // through 4096^2 = 2^24. Check the component at every source edge.
+ // Avoid touching signed, floating, potentially wrapping or unrelated products.
+ inline nir_def *integer_root(nir_builder *b, const nir_alu_src &arg,
+-                             unsigned lane, bool inverse, int scale=0)
++                             unsigned lane, bool inverse, int scale=0, bool paired=false)
+ {
+     const auto stage=b->shader->info.stage;
+     if (stage!=MESA_SHADER_VERTEX && stage!=MESA_SHADER_FRAGMENT) return nullptr;
+@@ -146,7 +181,10 @@
+     auto *value=nir_u2f32(b,nir_channel(b,left.src.ssa,left.swizzle[k]));
+     if (!inverse) return value;
+     const Normal<shader5::Emit> math{{b},stage==MESA_SHADER_VERTEX};
+-    auto *rec=math.reciprocal({b,value},bounds.lo!=0).v;
++    // The pair pass runs before rewrite. Emit a normal reciprocal there
++    // so rewrite corrects its hardware estimate exactly once.
++    auto *rec=bounds.lo ? (paired ? nir_frcp(b,value) : refined(b,value))
++                        : math.reciprocal({b,value},false).v;
+     // Scaling [2^-12,1] by 2^[-62,62] keeps every result normal.
+     return scale ? nir_iadd_imm(b,rec,int32_t(uint32_t(scale)<<23)) : rec;
+ }
+@@ -187,7 +225,7 @@
+     const auto &arg = root->src[0];
+     for (unsigned i=0; i<n; ++i) {
+         unsigned lane = arg.swizzle[den.swizzle[i]];
+-        out[i]=integer_root(b,arg,den.swizzle[i],true,scale[i]);
++        out[i]=integer_root(b,arg,den.swizzle[i],true,scale[i],true);
+         if (out[i]) continue;
+         out[i] = math.root({b, nir_channel(b, arg.src.ssa, lane)},true,scale[i],
+                            root_domain(arg,den.swizzle[i],b->shader->info.stage)).v;
+@@ -243,6 +281,10 @@
+             if (nir_src_is_const(alu->src[0].src)) {
+                 const auto *k=nir_src_as_const_value(alu->src[0].src);
+                 if (k[alu->src[0].swizzle[i]].u32==0x3f800000u) {
++                    if (integer_denominator(alu->src[1],i,b->shader->info.stage)) {
++                        out[i]=refined(b,nir_channel(b,den,i));
++                        break;
++                    }
+                     const Range d=dividend_range(alu->src[1],i);
+                     out[i]=math.reciprocal({b,nir_channel(b,den,i)},d.valid() && d.positive).v;
+                     break;
+@@ -262,6 +304,10 @@
+             break;
+         }
+         case nir_op_frcp: {
++            if (integer_denominator(alu->src[0],i,b->shader->info.stage)) {
++                out[i]=refined(b,x.v);
++                break;
++            }
+             const Range d=dividend_range(alu->src[0],i);
+             out[i]=math.reciprocal(x,d.valid() && d.positive).v;
+             break;

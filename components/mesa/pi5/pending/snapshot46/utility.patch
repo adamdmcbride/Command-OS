@@ -1,0 +1,42 @@
+--- a/src/gallium/auxiliary/util/u_vbuf.h
++++ b/src/gallium/auxiliary/util/u_vbuf.h
+@@ -77,6 +77,7 @@
+ void u_vbuf_destroy(struct u_vbuf *mgr);
+ 
+ /* State and draw functions. */
++bool u_vbuf_exchange_preserve_indices(struct u_vbuf *mgr, bool preserve);
+ void u_vbuf_set_flatshade_first(struct u_vbuf *mgr, bool flatshade_first);
+ void u_vbuf_set_vertex_elements(struct u_vbuf *mgr,
+                                 const struct cso_velems_state *velems);
+--- a/src/gallium/auxiliary/util/u_vbuf.c
++++ b/src/gallium/auxiliary/util/u_vbuf.c
+@@ -160,6 +160,7 @@
+ struct u_vbuf {
+    struct u_vbuf_caps caps;
+    bool has_signed_vb_offset;
++   bool preserve_indices;
+ 
+    struct pipe_context *pipe;
+    struct translate_cache *translate_cache;
+@@ -433,6 +434,13 @@
+    mgr->ve = u_vbuf_set_vertex_elements_internal(mgr, velems);
+ }
+ 
++bool u_vbuf_exchange_preserve_indices(struct u_vbuf *mgr, bool preserve)
++{
++   bool previous = mgr->preserve_indices;
++   mgr->preserve_indices = preserve;
++   return previous;
++}
++
+ void u_vbuf_set_flatshade_first(struct u_vbuf *mgr, bool flatshade_first)
+ {
+    mgr->flatshade_first = flatshade_first;
+@@ -1679,6 +1687,7 @@
+             /* Use some heuristic to see if unrolling indices improves
+              * performance. */
+             if (!indirect &&
++                !mgr->preserve_indices &&
+                 !new_info.primitive_restart &&
+                 util_is_vbo_upload_ratio_too_large(new_draw.count, num_vertices) &&
+                 !u_vbuf_mapping_vertex_buffer_blocks(mgr, misaligned)) {

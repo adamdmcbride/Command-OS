@@ -1,0 +1,41 @@
+--- a/src/gallium/drivers/v3d/patches/binary32.hpp
++++ b/src/gallium/drivers/v3d/patches/binary32.hpp
+@@ -140,18 +140,27 @@
+         const W a=mantissa(ax), b=mantissa(ay);
+         const W difference=a-b;
+         const W less=difference>>c(31);
+-        // Complete the square in a quadratic estimate of 2^31 / d.
+-        // One integer Newton step, then a 2-unit bias. The exhaustive
+-        // denominator proof covers truncation and both signs of error.
+-        const W recip=seed(b);
+         const W n=a<<less;
+-        const W initial=product24(n>>c(9),recip)>>c(16);
+-        const W err=(n<<c(14))-product24(initial,b);
+-        // Floor the signed residual directly. The discarded fraction is
+-        // strictly below one in magnitude even for a negative residual.
+-        // The signed product stays within +/- 2,028 million.
+-        const W delta=floor_shift(signed24(floor_shift(err,11),recip),19);
+-        W q=(initial<<c(9))+delta;
++        W q;
++        if (compact && !vertex) {
++            const W s=estimate(b|c(0x3f000000),false);
++            const W m=a+c(126u<<23);
++            const W correction=less<<c(23);
++            const W initial=times(m,s)+correction-c((126u<<23)+40);
++            q=quotient_estimate(initial,(n<<c(23))-product24(initial,b),s-c(125u<<23));
++        } else {
++            // Complete the square in a quadratic estimate of 2^31 / d.
++            // One integer Newton step, then a 2-unit bias. The exhaustive
++            // denominator proof covers truncation and both signs of error.
++            const W recip=seed(b);
++            const W initial=product24(n>>c(9),recip)>>c(16);
++            const W err=(n<<c(14))-product24(initial,b);
++            // Floor the signed residual directly. The discarded fraction is
++            // strictly below one in magnitude even for a negative residual.
++            // The signed product stays within +/- 2,028 million.
++            const W delta=floor_shift(signed24(floor_shift(err,11),recip),19);
++            q=(initial<<c(9))+delta;
++        }
+         const W residual=(n<<c(23))-product24(q,b);
+         // Before flooring, the correction error is strictly below 1/2.
+         // Its floor can only be nearest or one below. A tie is impossible

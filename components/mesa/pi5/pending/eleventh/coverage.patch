@@ -1,0 +1,27 @@
+--- a/src/gallium/drivers/softpipe/sp_setup.c
++++ b/src/gallium/drivers/softpipe/sp_setup.c
+@@ -618,8 +618,11 @@
+ static void
+ setup_tri_edges(struct setup_context *setup)
+ {
+-   float vmin_x = setup->vmin[0][0] + setup->pixel_offset;
+-   float vmid_x = setup->vmid[0][0] + setup->pixel_offset;
++   /* The scanline includes the left edge and excludes the right one.
++    * Convert to pixel-center space before taking the ceiling on both sides.
++    */
++   float vmin_x = setup->vmin[0][0] - setup->pixel_offset;
++   float vmid_x = setup->vmid[0][0] - setup->pixel_offset;
+ 
+    float vmin_y = setup->vmin[0][1] - setup->pixel_offset;
+    float vmid_y = setup->vmid[0][1] - setup->pixel_offset;
+@@ -694,8 +697,8 @@
+        *
+        * this is all drowned out by the attribute interpolation anyway.
+        */
+-      int left = (int)(eleft->sx + (y + left_offset) * eleft->dxdy);
+-      int right = (int)(eright->sx + (y + right_offset) * eright->dxdy);
++      int left = (int)ceilf(eleft->sx + (y + left_offset) * eleft->dxdy);
++      int right = (int)ceilf(eright->sx + (y + right_offset) * eright->dxdy);
+ 
+       /* clip left/right */
+       if (left < minx)

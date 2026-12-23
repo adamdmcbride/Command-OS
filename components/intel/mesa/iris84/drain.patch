@@ -1,0 +1,80 @@
+--- a/layer.cpp
++++ b/layer.cpp
+@@ -109,14 +109,30 @@
+   Size size = 0;
+   void *ptr = MAP_FAILED;
+   size_t len = 0;
++  off_t start = 0;
++  bool drain = false;
++  bool io_error = false;
+   ~Memory() {
+     unmap();
+     if (fd >= 0)
+       close(fd);
+   }
+   void unmap() {
+-    if (ptr != MAP_FAILED)
+-      munmap(ptr, len);
++    if (ptr != MAP_FAILED) {
++      // The compressed filesystem owns the backing. Complete dirty writes
++      // before asking Linux to evict this unmapped view from its page cache.
++      if (drain) {
++        int rc;
++        do { rc = msync(ptr, len, MS_SYNC); } while (rc && errno == EINTR);
++        io_error |= rc != 0;
++      }
++      if (munmap(ptr, len)) {
++        io_error = true;
++        return;
++      }
++      if (drain && !io_error)
++        (void)posix_fadvise(fd, start, off_t(len), POSIX_FADV_DONTNEED);
++    }
+     ptr = MAP_FAILED;
+     len = 0;
+   }
+@@ -125,13 +141,15 @@
+     size = n;
+     if (n >= (512ull << 20) && std::getenv("IRIS83_VOLUME")) {
+       fd = pool::take(8);
++      const char *mode = std::getenv("IRIS84_DRAIN_VIEWS");
++      drain = fd >= 0 && mode && !strcmp(mode, "1");
+       return fd >= 0;
+     }
+     fd = memfd_create("iris83", MFD_CLOEXEC);
+     return fd >= 0 && !ftruncate(fd, off_t(n));
+   }
+   VkResult map(Size offset, Size n, void **out) {
+-    if (offset >= size || ptr != MAP_FAILED)
++    if (io_error || offset >= size || ptr != MAP_FAILED)
+       return noMap;
+     if (n == VK_WHOLE_SIZE)
+       n = size - offset;
+@@ -139,14 +157,16 @@
+     if (!n || n > size - offset || n > SIZE_MAX - delta)
+       return noMap;
+     len = size_t(n + delta);
+-    ptr = mmap(nullptr, len, PROT_READ | PROT_WRITE, MAP_SHARED, fd,
+-               off_t(offset - delta));
++    start = off_t(offset - delta);
++    ptr = mmap(nullptr, len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, start);
+     if (ptr == MAP_FAILED)
+       return noMap;
+     *out = static_cast<char *>(ptr) + delta;
+     return VK_SUCCESS;
+   }
+   int transfer(Size off, void *p, size_t n, bool write) {
++    if (io_error)
++      return EIO;
+     if (off >= size || n > size - off)
+       return EINVAL;
+     for (size_t done = 0; done < n;) {
+@@ -699,6 +719,8 @@
+     auto m = s.memory.find(b->second.memory);
+     if (m == s.memory.end())
+       return invalid;
++    if (m->second->io_error)
++      return deviceOOM;
+     memory[k] = m->second.get();
+     Size avail = b->second.bytes - slot.offset,
+          range = slot.range == VK_WHOLE_SIZE ? avail : slot.range;

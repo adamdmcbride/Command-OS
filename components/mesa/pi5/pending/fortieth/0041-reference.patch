@@ -1,0 +1,119 @@
+--- a/src/gallium/drivers/softpipe/sp_context.c
++++ b/src/gallium/drivers/softpipe/sp_context.c
+@@ -180,6 +180,8 @@
+ }
+ 
+ 
++static const struct pipe_stream_output_info *
++trial_capture(struct pipe_context *, struct patch_bindings *);
+ bool install_reference(struct pipe_context *);
+ struct pipe_context *
+ softpipe_create_context(struct pipe_screen *screen,
+@@ -330,6 +332,7 @@
+    sp_init_surface_functions(softpipe);
+ 
+    if (!install_reference(&softpipe->pipe)) goto fail;
++   softpipe->trial.capture = trial_capture;
+    return &softpipe->pipe;
+ 
+  fail:
+@@ -368,7 +371,7 @@
+          b->capture_count = trial_written;
+          for (unsigned i = 0; i < b->target_count; i++) {
+             struct draw_so_target *t = v->so_targets[i];
+-            if (!t) { b->unsupported = true; return &v->trial; }
++            if (!t) { b->unsupported = true; continue; }
+             b->stream[i] = &t->target;
+             b->targets[i].offset = &t->trial_offset;
+             b->targets[i].recorded = &t->trial_recorded;
+@@ -379,7 +382,8 @@
+          b->geometry = v->gs->patch_source;
+          b->original_gs = b->geometry;
+          b->bound_gs = v->gs;
+-         b->geometry_output = &v->gs->shader.stream_output;
++         b->geometry_output = v->gs->linked_capture.num_outputs ?
++            &v->gs->linked_capture : &v->gs->shader.stream_output;
+       }
+       b->unsupported = (v->gs && !b->geometry) || v->render_cond_query || !v->fs;
+       b->elements = v->velems ? v->velems->count : 0;
+@@ -397,4 +401,16 @@
+       }
+    }
+    return &v->trial;
++}
++
++static const struct pipe_stream_output_info *
++trial_capture(struct pipe_context *ctx, struct patch_bindings *b)
++{
++   struct softpipe_context *v = softpipe_context(ctx);
++   if (!v->num_so_targets || (!v->gs && !v->vs)) return NULL;
++   const struct pipe_stream_output_info *out = v->gs ?
++      &v->gs->linked_capture : &v->vs->linked_capture;
++   if (!out->num_outputs) return NULL;
++   if (b) reference_patch_access(ctx,b);
++   return out;
+ }
+--- a/src/gallium/drivers/softpipe/sp_state_so.c
++++ b/src/gallium/drivers/softpipe/sp_state_so.c
+@@ -87,6 +87,7 @@
+       pipe_so_target_reference((struct pipe_stream_output_target **)&softpipe->so_targets[i], NULL);
+    }
+ 
++   softpipe->trial.capture_mode = output_prim;
+    softpipe->num_so_targets = num_targets;
+ 
+    draw_set_mapped_so_targets(softpipe->draw, softpipe->num_so_targets,
+--- a/src/gallium/drivers/softpipe/sp_state_shader.c
++++ b/src/gallium/drivers/softpipe/sp_state_shader.c
+@@ -26,6 +26,7 @@
+  **************************************************************************/
+ 
+ #include "sp_context.h"
++#include "../v3d/patches/dispatch.h"
+ #include "sp_screen.h"
+ #include "sp_state.h"
+ #include "sp_fs.h"
+@@ -241,6 +242,12 @@
+ 
+    if (templ->type == PIPE_SHADER_IR_NIR)
+       state->patch_source = nir_shader_clone(NULL, templ->ir.nir);
++   struct pipe_shader_state packed = *templ;
++   if (templ->stream_output.num_outputs &&
++       v3d_pack_stream_output(&templ->stream_output, &packed.stream_output) == CAPTURE_PACK) {
++      state->linked_capture = templ->stream_output;
++      templ = &packed;
++   }
+    softpipe_create_shader_state(pipe, &state->shader, templ,
+                                 sp_debug & SP_DBG_VS);
+    if (!state->shader.tokens)
+@@ -306,6 +313,12 @@
+ 
+    if (templ->type == PIPE_SHADER_IR_NIR)
+       state->patch_source = nir_shader_clone(NULL, templ->ir.nir);
++   struct pipe_shader_state packed = *templ;
++   if (templ->stream_output.num_outputs &&
++       v3d_pack_stream_output(&templ->stream_output, &packed.stream_output) == CAPTURE_PACK) {
++      state->linked_capture = templ->stream_output;
++      templ = &packed;
++   }
+    softpipe_create_shader_state(pipe, &state->shader, templ,
+                                 sp_debug & SP_DBG_GS);
+ 
+--- a/src/gallium/drivers/softpipe/sp_state.h
++++ b/src/gallium/drivers/softpipe/sp_state.h
+@@ -110,6 +110,7 @@
+ /** Subclass of pipe_shader_state */
+ struct sp_vertex_shader {
+    struct nir_shader *patch_source;
++   struct pipe_stream_output_info linked_capture;
+    struct pipe_shader_state shader;
+    struct draw_vertex_shader *draw_data;
+    int max_sampler;             /* -1 if no samplers */
+@@ -118,6 +119,7 @@
+ /** Subclass of pipe_shader_state */
+ struct sp_geometry_shader {
+    struct nir_shader *patch_source;
++   struct pipe_stream_output_info linked_capture;
+    struct pipe_shader_state shader;
+    struct draw_geometry_shader *draw_data;
+    int max_sampler;

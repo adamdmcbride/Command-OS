@@ -1,0 +1,52 @@
+--- a/src/gallium/drivers/v3d/patches/binary32.hpp
++++ b/src/gallium/drivers/v3d/patches/binary32.hpp
+@@ -142,7 +142,7 @@
+         const W less=difference>>c(31);
+         const W n=a<<less;
+         W q;
+-        if (compact && !vertex) {
++        if (compact || vertex) {
+             const W s=estimate(b|c(0x3f000000),false);
+             const W m=a+c(126u<<23);
+             const W correction=less<<c(23);
+--- a/src/gallium/drivers/v3d/patches/binary32_nir.hpp
++++ b/src/gallium/drivers/v3d/patches/binary32_nir.hpp
+@@ -255,6 +255,7 @@
+ 
+ struct Stats {
+     unsigned div, rcp, root, rsq;
++    unsigned vertex_cost;
+     unsigned count;
+     bool allow_bytes;
+     unsigned *slot;
+@@ -558,6 +559,15 @@
+ {
+     const auto stage=b->shader->info.stage;
+     auto &context=*static_cast<Stats*>(data);
++    // Reuse this traversal to choose an exponent layout for repeated
++    // normalization. Saturate after two roots or a variable division. This is a cost
++    // heuristic only. Both paths must handle arbitrary operands.
++    if (stage==MESA_SHADER_VERTEX && context.vertex_cost<2 &&
++        alu->def.bit_size==32 && (alu->op==nir_op_fsqrt || alu->op==nir_op_frsq))
++        ++context.vertex_cost;
++    if (stage==MESA_SHADER_VERTEX && alu->def.bit_size==32 &&
++        alu->op==nir_op_fdiv && !nir_src_is_const(alu->src[1].src))
++        context.vertex_cost=2;
+     if(context.allow_bytes && context.nlight && alu->op==nir_op_imul){
+         Component source{},intensity{};
+         if(!color_inputs(alu,source,intensity))return false;
+@@ -719,7 +729,13 @@
+         case nir_op_fsqrt: case nir_op_frsq:
+             out[i]=integer_root(b,alu->src[0],i,alu->op==nir_op_frsq);
+             if (out[i]) break;
+-            out[i]=math.root(x,alu->op==nir_op_frsq,0,root_domain(alu->src[0],i,b->shader->info.stage)).v;
++            {
++                // Repeated roots can amortize the fragment layout's
++                // rebasing constants. Keep separate division packing.
++                const bool shared=count.vertex_cost>=2;
++                const Normal<shader5::Emit> roots{{b},math.vertex && !shared,math.compact || shared};
++                out[i]=roots.root(x,alu->op==nir_op_frsq,0,root_domain(alu->src[0],i,b->shader->info.stage)).v;
++            }
+             break;
+         default: return false;
+         }

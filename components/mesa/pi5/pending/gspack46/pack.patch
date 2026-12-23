@@ -1,0 +1,51 @@
+--- a/src/gallium/drivers/v3d/v3d_program.c
++++ b/src/gallium/drivers/v3d/v3d_program.c
+@@ -77,6 +77,16 @@
+         if (!stream_output->num_outputs)
+                 return true;
+ 
++        nir_print_shader(so->base.ir.nir, stderr);
++        fprintf(stderr, "PACK_INFO outputs=%u stride=%u stage=%u\n",
++                (unsigned)stream_output->num_outputs, (unsigned)stream_output->stride[0],
++                (unsigned)so->base.ir.nir->info.stage);
++        nir_foreach_shader_out_variable(var, so->base.ir.nir) {
++                if (var->data.location >= VARYING_SLOT_VAR0)
++                        fprintf(stderr, "PACK_NIR reg=%u loc=%d frac=%u slots=%u\n",
++                                (unsigned)var->data.driver_location, (int)var->data.location-(int)VARYING_SLOT_VAR0,
++                                (unsigned)var->data.location_frac, glsl_count_attribute_slots(var->type, false));
++        }
+         struct v3d_varying_slot slots[PIPE_MAX_SO_OUTPUTS * 4];
+         int slot_count = 0;
+ 
+@@ -110,6 +120,10 @@
+                         gl_varying_slot slot =
+                                 v3d_get_slot_for_driver_location(so->base.ir.nir,
+                                                                  output->register_index);
++                        fprintf(stderr, "PACK_REG reg=%u loc=%d frac=%u words=%u dst=%u buf=%u\n",
++                                (unsigned)output->register_index, (int)slot-(int)VARYING_SLOT_VAR0,
++                                (unsigned)output->start_component, (unsigned)output->num_components,
++                                (unsigned)output->dst_offset, (unsigned)output->output_buffer);
+                         /* An unresolved register must never become slot 63
+                          * through narrowing in the packed key.
+                          */
+@@ -181,6 +195,10 @@
+         if (!so->tf_outputs)
+                 return false;
+         memcpy(so->tf_outputs, slots, sizeof(*slots) * slot_count);
++        fprintf(stderr, "PACK_KEY specs=%u words=%u lanes=", (unsigned)so->num_tf_specs, (unsigned)so->num_tf_outputs);
++        for (int n = 0; n < slot_count; ++n)
++                fprintf(stderr, "%02x", (unsigned)so->tf_outputs[n].slot_and_component);
++        fprintf(stderr, "\n");
+         return true;
+ }
+ 
+--- a/src/gallium/drivers/v3d/v3dx_emit.c
++++ b/src/gallium/drivers/v3d/v3dx_emit.c
+@@ -672,6 +672,7 @@
+                                 tfe.enable = tf_enabled;
+                         };
+                         for (int i = 0; i < tf_shader->num_tf_specs; i++) {
++                                fprintf(stderr, "PACK_EMIT i=%d active=%u psiz=%u spec=%04x\n", i, (unsigned)tf_enabled, (unsigned)psiz_per_vertex, (unsigned)tf_specs[i]);
+                                 cl_emit_prepacked(&job->bcl, &tf_specs[i]);
+                         }
+                 } else {

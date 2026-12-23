@@ -1,0 +1,14 @@
+diff --git a/src/gallium/auxiliary/draw/draw_vs_exec.c b/src/gallium/auxiliary/draw/draw_vs_exec.c
+index 961c2477834..3d22c467fc0 100644
+--- a/src/gallium/auxiliary/draw/draw_vs_exec.c
++++ b/src/gallium/auxiliary/draw/draw_vs_exec.c
+@@ -210,6 +210,9 @@ vs_exec_run_linear(struct draw_context *draw,
+ static void
+ vs_exec_delete(UNUSED struct draw_context *draw, struct draw_vertex_shader *dvs)
+ {
++   struct tgsi_exec_machine *machine = exec_vertex_shader(dvs)->machine;
++   if (machine->Tokens == dvs->state.tokens)
++      tgsi_exec_machine_bind_shader(machine, NULL, NULL, NULL, NULL);
+    FREE((void*) dvs->state.tokens);
+    FREE(dvs);
+ }

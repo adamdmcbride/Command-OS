@@ -1,0 +1,30 @@
+--- a/src/egl/drivers/dri2/wl_color.cpp
++++ b/src/egl/drivers/dri2/wl_color.cpp
+@@ -108,7 +108,6 @@
+    wp_color_management_surface_v1 *surface = nullptr;
+    _egl_color_target applied{};
+    bool sent = false;
+-   bool metadata_refused = false;
+ };
+ 
+ namespace {
+@@ -293,8 +292,9 @@
+       *state = s;
+    }
+ 
+-   bool with_metadata = (t.has_primaries || t.has_luminance || t.has_cll || t.has_fall) &&
+-                        !s->metadata_refused;
++   /* The applied target already suppresses unchanged swaps after fallback.
++    * A refusal of one description must not suppress a later target. */
++   bool with_metadata = t.has_primaries || t.has_luminance || t.has_cll || t.has_fall;
+    if (with_metadata && !metadata_legal(t)) {
+       mesa_log_once(MESA_LOG_WARN, "EGL HDR metadata out of order; not sent to the compositor");
+       with_metadata = false;
+@@ -321,7 +321,6 @@
+          break;
+       /* The metadata is a hint (EGL_EXT_surface_SMPTE2086_metadata): if the
+        * compositor refuses it, describe the colorspace without it. */
+-      s->metadata_refused = true;
+       with_metadata = false;
+    }
+    wl_proxy_wrapper_destroy(mgr);

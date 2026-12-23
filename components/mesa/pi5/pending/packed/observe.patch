@@ -1,0 +1,31 @@
+diff --git a/src/gallium/drivers/v3d/v3d_program.c b/src/gallium/drivers/v3d/v3d_program.c
+index 8ef3731..b0edc73 100644
+--- a/src/gallium/drivers/v3d/v3d_program.c
++++ b/src/gallium/drivers/v3d/v3d_program.c
+@@ -660,6 +660,11 @@ v3d_get_compiled_shader(struct v3d_context *v3d,
+                  * this point.
+                  */
+                 assert(qpu_insts);
++                if (s->info.stage == MESA_SHADER_VERTEX) {
++                        const struct v3d_vs_key *v = (const struct v3d_vs_key *)key;
++                        fprintf(stdout,"BUILD %u %u %d %u\n", v->va_packed_mask,
++                                v->is_coord, variant_id, (unsigned)shader->qpu_size);
++                }
+                 ralloc_steal(shader, shader->prog_data.base);
+ 
+                 if (shader->qpu_size) {
+diff --git a/src/gallium/drivers/v3d/v3dx_draw.c b/src/gallium/drivers/v3d/v3dx_draw.c
+index 23b39b1..afe4edc 100644
+--- a/src/gallium/drivers/v3d/v3dx_draw.c
++++ b/src/gallium/drivers/v3d/v3dx_draw.c
+@@ -865,6 +865,10 @@ v3d_emit_gl_shader_state(struct v3d_context *v3d,
+                                 cs_loaded_any = true;
+                         }
+                         attr.maximum_index = 0xffffff;
++                        fprintf(stdout, "FETCH %d %02x %u %u %u %u %u\n", i,
++                                vtx->attrs[i*size+4], attr.stride, elem->src_offset,
++                                elem->instance_divisor, attr.number_of_values_read_by_coordinate_shader,
++                                attr.number_of_values_read_by_vertex_shader);
+                 }
+                 STATIC_ASSERT(sizeof(vtx->attrs) >= V3D_MAX_VS_INPUTS / 4 * size);
+         }

@@ -1,0 +1,10 @@
+--- a/src/gallium/drivers/v3d/v3d_context.c
++++ b/src/gallium/drivers/v3d/v3d_context.c
+@@ -170,6 +170,7 @@
+                 return false;
+ 
+         *count = v3d_stream_output_target_get_vertex_count(target);
++        fprintf(stderr,"TES_READ offset=%u count=%u\n",target->buffer_offset,*count);
+         return true;
+ }
+ 

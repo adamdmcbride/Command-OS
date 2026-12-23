@@ -1,0 +1,15 @@
+--- a/src/gallium/drivers/v3d/v3d_feedback_query.cpp
++++ b/src/gallium/drivers/v3d/v3d_feedback_query.cpp
+@@ -20,6 +20,12 @@
+ bool v3d_feedback_commit(v3d_feedback_totals *s, const v3d_feedback_batch *job,
+                          uint32_t *written, bool valid, uint32_t primitives, uint32_t overflow)
+ {
++    // Dedicated offline negative control, fail only the first report.
++    static thread_local bool first = true;
++    if (first) {
++        first = false;
++        valid = false;
++    }
+     const uint64_t vertices = uint64_t(primitives) * job->width;
+     valid = valid && job->count && job->count <= 4 &&
+             job->width >= 1 && job->width <= 3 && vertices <= UINT32_MAX;

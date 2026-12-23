@@ -1,0 +1,138 @@
+--- a/standard.cpp
++++ b/standard.cpp
+@@ -8,2 +8,3 @@
+ // Changes: fixed depth, raw float storage, bounded passes and a miss control.
++#include "windows.hpp"
+ #include <algorithm>
+@@ -290,3 +291,3 @@
+   U maxLevel{};
+-  void run(bool render);
++  void run(bool render, bool sparse);
+   ~Lab() {
+@@ -343,4 +344,3 @@
+
+-void Lab::run(bool render) {
+-  constexpr VkDeviceSize G=1ull<<30;
++void Lab::run(bool render, bool sparse) {
+   auto store=[&](VkDeviceSize bytes){
+@@ -356,3 +356,8 @@
+   };
+-  auto a=store(render?32*G:16*G), b=store(render?16*G:4*G);
++  static_assert(sizeof(Origin)==16 && sizeof(U)==4);
++  constexpr U n=1u<<30;
++  iris84::Size inBytes{},outBytes{};
++  require(iris84::extent(n,sizeof(Origin),inBytes) &&
++          iris84::extent(n,sizeof(U),outBytes),"byte count overflow");
++  auto a=store(inBytes), b=store(outBytes);
+   for(auto &buf:{a,b}) {
+@@ -375,14 +380,44 @@
+   if(!render)return;
+-  constexpr U n=(1u<<20)+37;
+-  constexpr VkDeviceSize src=16*G-65536,dst=4*G-65536;
+-  auto code=[](U i){return (i*2654435761u+0x3fffffffu)&0x3fffffffu;};
+-  void *view=nullptr;
+-  VK(vkMapMemory(device,a.memory,src,n*16,0,&view));
+-  auto *rays=static_cast<Origin*>(view);
+-  for(U j=0;j<n;j++)rays[j]=origin(code(j));
+-  vkUnmapMemory(device,a.memory);
+-  VK(vkMapMemory(device,b.memory,dst-65536,65536+4*n+4,0,&view));
+-  auto *result=(U*)view+16384;
+-  std::fill(result-1,result+n+1,0xdeadbeef);
+-  std::vector<uint8_t> states(n);
++  auto visit=[&](Buffer buf,VkDeviceSize stride,auto use){
++    unsigned calls=0;
++    const bool ok=iris84::windows(buf.size,0,n,stride,
++        [&](VkDeviceSize offset,size_t bytes,VkDeviceSize first,size_t items){
++          void *view=nullptr;
++          VK(vkMapMemory(device,buf.memory,offset,bytes,0,&view));
++          const bool good=use(view,first,items);
++          vkUnmapMemory(device,buf.memory);
++          calls++;
++          return good;
++        });
++    require(ok,"mapped transfer");
++    std::cout<<"windows="<<calls<<" bytes="<<buf.size<<std::endl;
++  };
++  if(sparse) {
++    // Tag both ends of every map before reading any back. The window ID
++    // includes the high address bits and the namespaces must remain disjoint.
++    for(bool write : {true,false}) {
++      for(unsigned resource=0;resource<2;resource++) {
++        visit(resource?b:a,resource?sizeof(U):sizeof(Origin),
++          [&](void *v,VkDeviceSize first,size_t count){
++            auto *words=static_cast<U*>(v);
++            const size_t width=resource?1:4;
++            const U tag=U((first*width*4)/iris84::span)+1+resource*0x10000u;
++            const size_t last=width*count-1;
++            if(write){words[0]=tag;words[last]=~tag;}
++            return words[0]==tag && words[last]==~tag;
++          });
++      }
++    }
++    std::cout<<"PASS sparse abi="<<sizeof(void*)*8<<" distinct_windows=1280 markers=2560"<<std::endl;
++    return;
++  }
++  visit(a,sizeof(Origin),[](void *v,VkDeviceSize first,size_t count){
++    auto *rays=static_cast<Origin*>(v);
++    for(size_t j=0;j<count;j++)rays[j]=origin(U(first+j));
++    return true;
++  });
++  visit(b,sizeof(U),[](void *v,VkDeviceSize,size_t count){
++    std::fill_n(static_cast<U*>(v),count,0xffffffffu);
++    return true;
++  });
+   constexpr U level=15,total=1u<<30;
+@@ -423,3 +458,2 @@
+   mapBytes(startOfData + 256, total / 4);
+-  for (U j=0;j<n;j++){U ix=code(j);states[j]=(startOfData[256+ix/4]>>(2*(ix%4)))&3u;}
+   vkUnmapMemory(device, input.memory);
+@@ -470,2 +504,4 @@
+   inst.mask = 255;
++  inst.flags = VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR |
++               VK_GEOMETRY_INSTANCE_DISABLE_OPACITY_MICROMAPS_BIT_EXT;
+   inst.accelerationStructureReference =
+@@ -480,3 +516,3 @@
+   auto top = build(ig, 1);
+-  auto module=shader("states.spv");
++  auto module=shader("15.spv");
+   VkDescriptorSetLayoutBinding slots[3]{};
+@@ -494,3 +530,3 @@
+   VkWriteDescriptorSetAccelerationStructureKHR acc{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR,nullptr,1,&top};
+-  VkDescriptorBufferInfo in{a.buffer,src,n*16},out{b.buffer,dst,n*4};
++  VkDescriptorBufferInfo in{a.buffer,0,VK_WHOLE_SIZE},out{b.buffer,0,VK_WHOLE_SIZE};
+   VkWriteDescriptorSet update[3]{};
+@@ -522,12 +558,17 @@
+   VK(vkWaitForFences(device,1,&done,true,15000000000ull));
+-  require(result[-1]==0xdeadbeef&&result[n]==0xdeadbeef,"guard");
+-  U hist[4]{};
+-  for(U k=0;k<n;k++){
+-    U state=states[k],expected=state<2?state*2:1;
+-    if(result[k]!=expected){std::cerr<<"mismatch index "<<k<<" state "<<state<<" actual "<<result[k]<<std::endl;throw std::runtime_error("decode");}
+-    hist[state]++;
+-  }
+-  for(auto count:hist)require(count>200000,"state coverage");
+-  std::cout<<"PASS standard abi="<<8*sizeof(void*)<<" checked="<<n<<" states="<<hist[0]<<","<<hist[1]<<","<<hist[2]<<","<<hist[3]<<" guards=2 tail=37"<<std::endl;
+-  vkUnmapMemory(device,b.memory);
++  VkDeviceSize checked=0;
++  visit(b,sizeof(U),[&](void *v,VkDeviceSize first,size_t count){
++    const auto *hits=static_cast<const U*>(v);
++    for(size_t i=0;i<count;i++){
++      if(hits[i]!=2u){
++        std::cerr<<"unexpected hit "<<hits[i]<<" at "<<(first+i)<<std::endl;
++        return false;
++      }
++    }
++    checked+=count;
++    return true;
++  });
++  require(checked==n,"incomplete results");
++  std::cout<<"PASS independent abi="<<sizeof(void*)*8<<" rays="<<checked
++           <<" forced_opaque=1 max_host_map=16777216"<<std::endl;
+   vkDestroyFence(device,done,nullptr);
+@@ -539,4 +580,4 @@
+ int main(int argc,char**argv) try {
+- require(argc==2&&(string(argv[1])=="mapping"||string(argv[1])=="states"),"mode");
+- Lab lab;lab.run(string(argv[1])=="states");return 0;
++ require(argc==2&&(string(argv[1])=="mapping"||string(argv[1])=="full"||string(argv[1])=="sparse"),"mode");
++ Lab lab;lab.run(string(argv[1])!="mapping",string(argv[1])=="sparse");return 0;
+ }catch(const std::exception&e){std::cerr<<e.what()<<std::endl;return 1;}

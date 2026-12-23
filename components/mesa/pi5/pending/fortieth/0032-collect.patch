@@ -1,0 +1,25 @@
+diff --git a/src/gallium/drivers/softpipe/sp_query.c b/src/gallium/drivers/softpipe/sp_query.c
+index 983cc0a..47132d2 100644
+--- a/src/gallium/drivers/softpipe/sp_query.c
++++ b/src/gallium/drivers/softpipe/sp_query.c
+@@ -92,6 +92,11 @@ softpipe_begin_query(struct pipe_context *pipe, struct pipe_query *q)
+    struct softpipe_context *softpipe = softpipe_context( pipe );
+    struct softpipe_query *sq = softpipe_query(q);
+ 
++   /* The single-stream fixture has one GL primitive-generation query.
++    * Request Gallium's own primitive assembly statistics while paused too. */
++   if (sq->type == PIPE_QUERY_PRIMITIVES_GENERATED)
++      draw_collect_primitives_generated(softpipe->draw, true);
++
+    switch (sq->type) {
+    case PIPE_QUERY_OCCLUSION_COUNTER:
+    case PIPE_QUERY_OCCLUSION_PREDICATE:
+@@ -151,6 +156,8 @@ softpipe_end_query(struct pipe_context *pipe, struct pipe_query *q)
+    struct softpipe_context *softpipe = softpipe_context( pipe );
+    struct softpipe_query *sq = softpipe_query(q);
+ 
++   if (sq->type == PIPE_QUERY_PRIMITIVES_GENERATED)
++      draw_collect_primitives_generated(softpipe->draw, false);
+    softpipe->active_query_count--;
+    switch (sq->type) {
+    case PIPE_QUERY_OCCLUSION_COUNTER:

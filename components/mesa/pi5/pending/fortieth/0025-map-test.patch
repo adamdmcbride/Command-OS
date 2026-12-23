@@ -1,0 +1,66 @@
+diff --git a/src/gallium/drivers/v3d/patches/dispatch.cpp b/src/gallium/drivers/v3d/patches/dispatch.cpp
+index 4db9028..20b6229 100644
+--- a/src/gallium/drivers/v3d/patches/dispatch.cpp
++++ b/src/gallium/drivers/v3d/patches/dispatch.cpp
+@@ -11,8 +11,31 @@
+ #include <cstdint>
+ #include <limits>
+ 
++#include <cstdio>
++static void *observe_map(pipe_context *c,pipe_resource *r,unsigned level,unsigned usage,
++                         const pipe_box *region,pipe_transfer **transfer){
++    auto st=v3d_patch_access(c,nullptr);
++    if(usage&PIPE_MAP_READ){
++        ++st->reads;
++        fprintf(stderr,"READ offset=%d size=%d storage=%u command=%u index=%u\n",
++            region->x,region->width,r->width0,unsigned(!!(r->bind&PIPE_BIND_COMMAND_ARGS_BUFFER)),
++            unsigned(!!(r->bind&PIPE_BIND_INDEX_BUFFER)));
++    }
++    return st->original_map(c,r,level,usage,region,transfer);
++}
++static void observe_grid(pipe_context *c,const pipe_grid_info *g){
++    auto st=v3d_patch_access(c,nullptr);
++    ++st->grids;
++    st->indirect_grids+=g->indirect!=nullptr;
++    st->original_grid(c,g);
++}
+ extern "C" bool v3d_patch_install(pipe_context *c) {
+-    return mesh::Route<v3d_patch_access>::install(c);
++    if(!c->buffer_map||!c->launch_grid||!mesh::Route<v3d_patch_access>::install(c))return false;
++    auto st=v3d_patch_access(c,nullptr);
++    st->original_map=c->buffer_map;st->original_grid=c->launch_grid;
++    c->buffer_map=observe_map;c->launch_grid=observe_grid;
++    fprintf(stderr,"MAP_OBSERVER installed\n");
++    return true;
+ }
+ extern "C" const nir_shader_compiler_options *
+ v3d_patch_control_options(const nir_shader_compiler_options *base) {
+@@ -411,6 +434,13 @@ patch_result execute(pipe_context *ctx,patch_state &state,patch_bindings &b,
+         restart.launch(idx,state,cmd,split);
+     }
+     for(unsigned i=0;i<count;i++) batches[i].launch(state,b,used,restore);
++    if(cmd){
++        uint64_t bytes=restart.table.buffer_size;
++        for(unsigned i=0;i<count;++i)
++            for(const auto &v:batches[i].private_data)bytes+=v.buffer_size;
++        fprintf(stderr,"TRAFFIC reads=%u grids=%u indirect_grids=%u batches=%u scratch=%llu\n",
++                state.reads,state.grids,state.indirect_grids,count,(unsigned long long)bytes);
++    }
+     return PATCH_OK;
+ }
+ }
+diff --git a/src/gallium/drivers/v3d/patches/dispatch.h b/src/gallium/drivers/v3d/patches/dispatch.h
+index 25a2d23..2509426 100644
+--- a/src/gallium/drivers/v3d/patches/dispatch.h
++++ b/src/gallium/drivers/v3d/patches/dispatch.h
+@@ -29,6 +29,10 @@ enum patch_result {
+ };
+ struct patch_state {
+     pipe_draw_func forward;
++    void *(*original_map)(struct pipe_context *,struct pipe_resource *,unsigned,unsigned,
++                          const struct pipe_box *,struct pipe_transfer **);
++    void (*original_grid)(struct pipe_context *,const struct pipe_grid_info *);
++    unsigned reads,grids,indirect_grids;
+     struct nir_shader *control, *evaluation;
+     float outer[4], inner[2];
+     unsigned width;

@@ -1,0 +1,175 @@
+--- a/src/gallium/drivers/v3d/v3d_point.cpp
++++ b/src/gallium/drivers/v3d/v3d_point.cpp
+@@ -60,6 +60,11 @@
+         if (t.last_level==14 && u.first_level==1 && u.last_level==14 &&
+             r->slices[1].offset%4096==0)
+             return POINT_TAIL;
++        if (t.last_level==14 && u.first_level==0 && u.last_level==14 &&
++            r->slices[1].offset%4096==0) {
++            *shape={8192,1024,16384};
++            return POINT_CHAIN;
++        }
+         if (u.first_level || u.last_level)
+             return POINT_DENY;
+         *shape={8192,1024,16384};
+@@ -91,7 +96,8 @@
+ extern "C" v3d_point_mode
+ v3d_point_variant(nir_shader *s, v3d_point_mode shape, const pipe_sampler_state *sampler)
+ {
+-    const bool cube=shape==POINT_CUBE, tail=shape==POINT_TAIL;
++    const bool chain=shape==POINT_CHAIN;
++    const bool cube=shape==POINT_CUBE, tail=shape==POINT_TAIL || chain;
+     if ((!cube && !tail && shape!=POINT_SQUARE && shape!=POINT_WIDE && shape!=POINT_TALL) ||
+         s->info.stage!=MESA_SHADER_COMPUTE)
+         return POINT_DENY;
+@@ -112,6 +118,9 @@
+         // Finalization may append an explicit zero LOD to query_levels.
+         if ((t->op == nir_texop_txs || t->op == nir_texop_query_levels) && t->num_srcs == 1)
+             continue;
++        if (chain && (t->src[level].src.ssa->bit_size != 32 ||
++                      t->src[level].src.ssa->num_components != 1))
++            return POINT_DENY;
+         int c = nir_tex_instr_src_index(t, nir_tex_src_coord);
+         if ((cube || tail) && t->op != nir_texop_txl)
+             return POINT_DENY;
+@@ -139,7 +148,7 @@
+         sampler->min_mip_filter != (tail?PIPE_TEX_MIPFILTER_LINEAR:PIPE_TEX_MIPFILTER_NONE) || sampler->max_anisotropy > 1 ||
+         sampler->reduction_mode != PIPE_TEX_REDUCTION_WEIGHTED_AVERAGE ||
+         sampler->compare_mode || sampler->unnormalized_coords ||
+-        sampler->lod_bias != 0 || sampler->min_lod != 0 || sampler->max_lod != (tail?13:0) ||
++        sampler->lod_bias != 0 || sampler->min_lod != 0 || sampler->max_lod != (chain?14:tail?13:0) ||
+         (cube && (sampler->seamless_cube_map || sampler->wrap_s != PIPE_TEX_WRAP_CLAMP_TO_EDGE ||
+                   sampler->wrap_t != PIPE_TEX_WRAP_CLAMP_TO_EDGE)))
+         return POINT_DENY;
+@@ -227,6 +236,8 @@
+     auto tap = [&](nir_def *u,nir_def *v) {
+         auto *q = nir_tex_instr_create(b->shader,2);
+         q->op = nir_texop_txf;
++        if ((mode & POINT_CHAIN) == POINT_CHAIN)
++            q->texture_index = 1;
+         q->sampler_dim = GLSL_SAMPLER_DIM_2D;
+         q->is_array = true;
+         q->coord_components = 3;
+@@ -248,7 +259,23 @@
+     auto *p11 = tap(x.high,y.high);
+     auto *row0 = mix(p00,p10,x.weight);
+     auto *row1 = mix(p01,p11,x.weight);
+-    nir_def_rewrite_uses(&t->def,mix(row0,row1,y.weight));
++    auto *base = mix(row0,row1,y.weight);
++    if ((mode & POINT_CHAIN) == POINT_CHAIN) {
++        // Keep the original normalized TXL on the native 8192 mip tail.
++        // For lod <= 1 the tail returns level 1, then the original LOD
++        // selects the blend. At lod >= 1 use the native result exactly.
++        auto &source = t->src[nir_tex_instr_src_index(t,nir_tex_src_lod)].src;
++        auto *lod = source.ssa;
++        auto *shift = nir_fmax(b,nir_fadd_imm(b,lod,-1.f),nir_imm_float(b,0));
++        nir_src_rewrite(&source,shift);
++        BITSET_SET(b->shader->info.textures_used,1);
++        b->cursor = nir_after_instr(&t->instr);
++        auto *filtered = mix(base,&t->def,nir_fsat(b,lod));
++        auto *answer = nir_bcsel(b,nir_fge(b,lod,nir_imm_float(b,1)),&t->def,filtered);
++        nir_def_rewrite_uses_after(&t->def,answer);
++        return;
++    }
++    nir_def_rewrite_uses(&t->def,base);
+     nir_instr_remove(&t->instr);
+ }
+ 
+@@ -258,7 +285,7 @@
+     if (t->op != nir_texop_txf && t->op != nir_texop_txl)
+         return false;
+     const auto mode = *static_cast<v3d_point_mode *>(state);
+-    if (mode & POINT_TAIL) return false;
++    if ((mode & POINT_CHAIN) == POINT_TAIL) return false;
+     const bool tall = (mode & 3u) == POINT_TALL || (mode & POINT_SQUARE);
+     b->cursor = nir_before_instr(&t->instr);
+     auto &coord = t->src[nir_tex_instr_src_index(t, nir_tex_src_coord)].src;
+@@ -298,7 +325,7 @@
+ {
+     blake3_hasher h;
+     _mesa_blake3_init(&h);
+-    constexpr char version[] = "v3d-71-point-linear-square-cube-v3";
++    constexpr char version[] = "v3d-71-point-chain-v4";
+     _mesa_blake3_update(&h,version,sizeof version);
+     _mesa_blake3_update(&h,key,BLAKE3_KEY_LEN);
+     _mesa_blake3_update(&h,&mode,sizeof mode);
+--- a/src/gallium/drivers/v3d/v3d_point.h
++++ b/src/gallium/drivers/v3d/v3d_point.h
+@@ -10,7 +10,8 @@
+ struct v3d_resource;
+ enum v3d_point_mode { POINT_NORMAL, POINT_WIDE, POINT_TALL, POINT_DENY,
+                       POINT_LINEAR = 4, POINT_REPEAT_S = 8, POINT_REPEAT_T = 16,
+-                      POINT_SQUARE = 32, POINT_CUBE = 64, POINT_TAIL = 128 };
++                      POINT_SQUARE = 32, POINT_CUBE = 64, POINT_TAIL = 128,
++                      POINT_CHAIN = POINT_SQUARE | POINT_TAIL };
+ struct v3d_point_shape {
+     unsigned height, layers, stride64;
+ };
+--- a/src/gallium/drivers/v3d/v3d_uniforms.c
++++ b/src/gallium/drivers/v3d/v3d_uniforms.c
+@@ -26,6 +26,7 @@
+ 
+ #include "v3d_context.h"
+ #include "cube_variant.hpp"
++#include "v3d_point.h"
+ #include "compiler/v3d_compiler.h"
+ 
+ /* We don't expect that the packets we use in this file change across across
+@@ -131,6 +132,16 @@
+              uint32_t data)
+ {
+         int unit = v3d_unit_data_get_unit(data);
++        /* Only a verified one-view compute variant can request the extra
++         * base descriptor. Real multi-unit bindings are never redirected. */
++        const bool chain_base = unit == 1 &&
++                texstate == &job->v3d->tex[MESA_SHADER_COMPUTE] &&
++                texstate->num_textures == 1 && texstate->textures[0] &&
++                v3d_sampler_view(texstate->textures[0])->point_mode == POINT_CHAIN &&
++                job->v3d->prog.compute &&
++                (job->v3d->prog.compute->point_mode & POINT_CHAIN) == POINT_CHAIN;
++        if (chain_base)
++                unit = 0;
+         struct pipe_sampler_view *psview = texstate->textures[unit];
+         struct v3d_sampler_view *sview = v3d_sampler_view(psview);
+         /* GL_OES_texture_buffer spec:
+@@ -150,7 +161,7 @@
+ 
+         struct v3d_resource *rsc = v3d_resource(sview->texture);
+ 
+-        uint32_t offset = sview->tex_state_offset;
++        uint32_t offset = sview->tex_state_offset + (chain_base ? 32 : 0);
+         if (job->v3d->screen->devinfo.ver == 71 &&
+             psview->target == PIPE_TEXTURE_CUBE_ARRAY &&
+             unit < texstate->num_samplers &&
+--- a/src/gallium/drivers/v3d/v3dx_state.c
++++ b/src/gallium/drivers/v3d/v3dx_state.c
+@@ -1058,7 +1058,7 @@
+                                cso->target == PIPE_TEXTURE_CUBE_ARRAY;
+         u_upload_alloc_ref(v3d->state_uploader, 0,
+                            cl_packet_length(TEXTURE_SHADER_STATE) +
+-                           (face_view ? 32 : 0), 32,
++                           ((face_view || so->point_mode == POINT_CHAIN) ? 32 : 0), 32,
+                            &so->tex_state_offset, &so->tex_state, &map);
+ 
+         v3dx_pack(map, TEXTURE_SHADER_STATE, tex) {
+@@ -1093,7 +1093,19 @@
+                 tex.texture_type = v3d_get_tex_format(&screen->devinfo,
+                                                       cso->format);
+ #if V3D_VERSION == 71
+-                if (so->point_mode == POINT_TAIL) {
++                if (so->point_mode == POINT_CHAIN) {
++                        /* The two descriptors point into the same validated
++                         * storage. The second is used only by lowered TXFs. */
++                        struct V3D71_TEXTURE_SHADER_STATE base = tex;
++                        base.image_width = 32;
++                        base.image_height = shape.height;
++                        base.image_depth = shape.layers;
++                        base.array_stride_64_byte_aligned = shape.stride64;
++                        base.base_level = base.max_level = 0;
++                        V3D71_TEXTURE_SHADER_STATE_pack(NULL,
++                                                       (uint8_t *)map + 32, &base);
++                }
++                if (so->point_mode == POINT_TAIL || so->point_mode == POINT_CHAIN) {
+                         /* The power-of-two levels 1..14 are a complete native
+                          * 8192 tree at their own page-aligned origin. */
+                         uint32_t start = rsc->bo->offset + rsc->slices[1].offset;

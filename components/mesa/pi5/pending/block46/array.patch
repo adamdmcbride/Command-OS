@@ -1,0 +1,29 @@
+--- a/src/compiler/glsl/gl_nir_link_varyings.c
++++ b/src/compiler/glsl/gl_nir_link_varyings.c
+@@ -2000,6 +2000,7 @@
+ 
+       while (num_components > 0) {
+          unsigned output_size = 0;
++         unsigned next_component = 0;
+ 
+          /*  From GL_ARB_enhanced_layouts:
+           *
+@@ -2033,6 +2034,9 @@
+             current_type_components_left -= output_size;
+             if (current_type_components_left == 0) {
+                current_type_components_left = type_num_components;
++               /* Apply the component to every element. Wide columns still
++                * continue at component zero within the same element. */
++               next_component = xfb_decl->location_frac;
+             }
+          } else {
+             output_size = MIN2(num_components, 4 - location_frac);
+@@ -2063,7 +2067,7 @@
+ 
+          num_components -= output_size;
+          location++;
+-         location_frac = 0;
++         location_frac = next_component;
+       }
+    }
+ 

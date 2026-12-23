@@ -1,0 +1,371 @@
+diff --git a/src/gallium/frontends/rusticl/api/semaphore.rs b/src/gallium/frontends/rusticl/api/semaphore.rs
+index a8620f334f687e181be0dbbbf55c8379224b3cb1..1fd0b8379e443b5b9453f70bb7d27ec789a5f193 100644
+--- a/src/gallium/frontends/rusticl/api/semaphore.rs
++++ b/src/gallium/frontends/rusticl/api/semaphore.rs
+@@ -248,7 +248,7 @@ fn enqueue_signal_semaphores(
+         }
+     }
+ 
+-    let work = Some(Semaphore::gpu_signal(semas, &q));
++    let work = Some(Semaphore::gpu_action(semas, &q, true));
+     create_and_queue(q, CL_COMMAND_SEMAPHORE_SIGNAL_KHR, evs, event, false, work)
+ 
+     // CL_INVALID_VALUE if any of the semaphore objects specified by sema_objects requires a semaphore payload and sema_payload_list is NULL.
+@@ -292,19 +292,8 @@ fn enqueue_wait_semaphores(
+         }
+     }
+ 
+-    create_and_queue(
+-        q,
+-        CL_COMMAND_SEMAPHORE_WAIT_KHR,
+-        evs,
+-        event,
+-        false,
+-        Some(Box::new(|_, ctx| {
+-            for sema in semas {
+-                sema.gpu_wait(ctx)?;
+-            }
+-            Ok(())
+-        })),
+-    )
++    let work = Some(Semaphore::gpu_action(semas, &q, false));
++    create_and_queue(q, CL_COMMAND_SEMAPHORE_WAIT_KHR, evs, event, false, work)
+ 
+     // CL_INVALID_VALUE if any of the semaphore objects specified by sema_objects requires a semaphore payload and sema_payload_list is NULL.
+ }
+diff --git a/src/gallium/frontends/rusticl/core/device.rs b/src/gallium/frontends/rusticl/core/device.rs
+index 6a4e213212655a0bb51a7f0a18167299b5c7cb24..3c64197c9a90fa45bfb1da01ab93836528731668 100644
+--- a/src/gallium/frontends/rusticl/core/device.rs
++++ b/src/gallium/frontends/rusticl/core/device.rs
+@@ -1391,7 +1391,10 @@ impl DeviceBase {
+     }
+ 
+     pub fn recycle_context(&self, ctx: PipeContext) {
+-        if Platform::dbg().reuse_context && ctx.prio == PipeContextPrio::Med {
++        if Platform::dbg().reuse_context
++            && ctx.prio == PipeContextPrio::Med
++            && ctx.device_reset_status() == pipe_reset_status::PIPE_NO_RESET
++        {
+             self.reusable_ctx().push(ctx);
+         }
+     }
+diff --git a/src/gallium/frontends/rusticl/core/event.rs b/src/gallium/frontends/rusticl/core/event.rs
+index e5d3f908dc7eae4b745ee6e40c53db03b780e85e..6bc95b7f1253c91f6822f763e40352b2626a5628 100644
+--- a/src/gallium/frontends/rusticl/core/event.rs
++++ b/src/gallium/frontends/rusticl/core/event.rs
+@@ -377,6 +377,16 @@ impl Event {
+     }
+ 
+     fn set_status(&self, mut lock: MutexGuard<EventMutState>, new: cl_int) {
++        if new < 0
++            && matches!(
++                self.cmd_type(),
++                CL_COMMAND_SEMAPHORE_WAIT_KHR | CL_COMMAND_SEMAPHORE_SIGNAL_KHR
++            )
++        {
++            // An earlier failure can skip the work closure. Release its
++            // semaphore waiters before publishing this event's error.
++            drop(lock.work.take());
++        }
+         lock.status = new;
+ 
+         // signal on completion or an error
+diff --git a/src/gallium/frontends/rusticl/core/queue.rs b/src/gallium/frontends/rusticl/core/queue.rs
+index 50e3ae9209a937d130d47729787082c4c28d5b5a..a94101ecb29f5b7011d64ca33195b43a4c8fe541 100644
+--- a/src/gallium/frontends/rusticl/core/queue.rs
++++ b/src/gallium/frontends/rusticl/core/queue.rs
+@@ -267,7 +267,7 @@ pub struct Queue {
+     pub props: cl_command_queue_properties,
+     pub props_v2: Properties<cl_queue_properties>,
+     state: Mutex<QueueState>,
+-    fence_failed: AtomicBool,
++    pub(super) fence_failed: Arc<AtomicBool>,
+     _thread_worker: JoinHandle<()>,
+     _thrd_signal: JoinHandle<()>,
+ }
+@@ -406,7 +406,7 @@ impl Queue {
+             device: device,
+             props: props,
+             props_v2: props_v2,
+-            fence_failed: AtomicBool::new(false),
++            fence_failed: Arc::new(AtomicBool::new(false)),
+             state: Mutex::new(QueueState {
+                 pending: Vec::new(),
+                 last: Weak::new(),
+diff --git a/src/gallium/frontends/rusticl/core/semaphore.rs b/src/gallium/frontends/rusticl/core/semaphore.rs
+index b04cc6146f0f40bb3c9f8994e18e3852dd89a5fe..8ff05d618fad2c32526966b324b41e1f37e9ebe2 100644
+--- a/src/gallium/frontends/rusticl/core/semaphore.rs
++++ b/src/gallium/frontends/rusticl/core/semaphore.rs
+@@ -17,7 +17,7 @@ use {
+         fence::{FenceFd, PipeFence},
+         syncobj::DrmSyncobj,
+     },
+-    mesa_rust_gen::pipe_fd_type,
++    mesa_rust_gen::{pipe_fd_type, pipe_reset_status},
+     mesa_rust_util::properties::MultiValProperties,
+     rusticl_opencl_gen::*,
+     std::{
+@@ -56,6 +56,8 @@ struct SemaphoreState {
+     /// The payload is an opaque fd (DRM syncobj) shared with another API, which may signal or wait
+     /// on it, so our signalled state cannot order operations.
+     shared: bool,
++    // A failed callback cannot publish either a fresh or a previous payload.
++    failed: bool,
+ }
+ 
+ enum SemaphoreWaitAction {
+@@ -65,27 +67,10 @@ enum SemaphoreWaitAction {
+ }
+ 
+ impl SemaphoreState {
+-    fn gpu_signal(&mut self, ctx: &PipeContext) {
+-        match &mut self.fence {
+-            Fence::AlwaysSignalled => {}
+-            Fence::Fence(fence) => {
+-                fence.fence.gpu_signal(ctx);
+-                fence.is_signalled = true;
+-            }
+-        }
+-    }
+-
+-    fn gpu_wait(&mut self, ctx: &PipeContext) {
+-        match &mut self.fence {
+-            Fence::AlwaysSignalled => {}
+-            Fence::Fence(fence) => {
+-                fence.fence.gpu_wait(ctx);
+-                fence.is_signalled = false
+-            }
+-        }
+-    }
+-
+     fn is_signalled(&self) -> bool {
++        if self.failed {
++            return false;
++        }
+         match &self.fence {
+             Fence::AlwaysSignalled => true,
+             Fence::Fence(fence) => fence.is_signalled,
+@@ -109,17 +94,31 @@ impl SemaphoreState {
+             // We need to wait until is_signalled gets set to the proper state.
+             let is_signalled_expected = !matches!(action, SemaphoreWaitAction::Signal);
+             this = cv
+-                .wait_while(this, |state| state.is_signalled() != is_signalled_expected)
++                .wait_while(this, |state| {
++                    !state.failed && state.is_signalled() != is_signalled_expected
++                })
+                 .or(Err(CL_OUT_OF_HOST_MEMORY))?;
+         }
+ 
+-        match action {
+-            // If this semaphore was already signalled, we need to wait until something
+-            // successfully waited on it before we can re-signal.
+-            SemaphoreWaitAction::Signal => this.gpu_signal(ctx),
+-
+-            // We need to wait until something signals this semaphore before we can wait on it.
+-            SemaphoreWaitAction::Wait | SemaphoreWaitAction::WaitImported => this.gpu_wait(ctx),
++        if this.failed {
++            return Err(CL_OUT_OF_RESOURCES);
++        }
++        let signal = matches!(action, SemaphoreWaitAction::Signal);
++        if let Fence::Fence(fence) = &mut this.fence {
++            if signal {
++                fence.fence.gpu_signal(ctx);
++            } else {
++                fence.fence.gpu_wait(ctx);
++            }
++            // Gallium's server callbacks return void. Check for a failed operation
++            // before publishing the state change to other queues or exporters.
++            if ctx.device_reset_status() != pipe_reset_status::PIPE_NO_RESET {
++                this.failed = true;
++                drop(this);
++                cv.notify_all();
++                return Err(CL_OUT_OF_RESOURCES);
++            }
++            fence.is_signalled = signal;
+         }
+ 
+         drop(this);
+@@ -128,6 +127,24 @@ impl SemaphoreState {
+     }
+ }
+ 
++// An earlier command or one member of the batch can fail before the remaining
++// operations execute. Release their waiters even when the event is retained.
++struct PendingSemaphores(std::vec::IntoIter<Arc<Semaphore>>);
++
++impl Drop for PendingSemaphores {
++    fn drop(&mut self) {
++        for sema in self.0.by_ref() {
++            let mut state = sema.state();
++            if matches!(state.fence, Fence::AlwaysSignalled) {
++                continue;
++            }
++            state.failed = true;
++            drop(state);
++            sema.signal_cv.notify_all();
++        }
++    }
++}
++
+ /// Object representing a GPU semaphore that can be signalled and waited on. A semaphore is either
+ /// in a signalled or reset state and can only be waited on by a single consumer after which it
+ /// needs to be reset by a new call to gpu_signal.
+@@ -242,99 +259,101 @@ impl Semaphore {
+                 fence: fence,
+                 last_queue: None,
+                 shared: shared,
++                failed: false,
+             }),
+             signal_cv: Condvar::new(),
+         }))
+     }
+ 
+     pub fn fd(&self) -> CLResult<c_int> {
+-        if let Some(syncobj) = &self.syncobj {
+-            // An opaque fd references the payload itself; flush so a signal we recorded is
+-            // submitted before the other API waits on it.
+-            let last_queue = self.state().last_queue.take();
+-            if let Some(queue) = last_queue.and_then(|q| q.upgrade()) {
+-                queue.flush(false).ok().ok_or(CL_OUT_OF_RESOURCES)?;
++        let last_queue = {
++            let mut state = self.state();
++            if state.failed {
++                return Err(CL_OUT_OF_RESOURCES);
++            }
++            if self.syncobj.is_some() || !state.is_signalled() {
++                state.last_queue.take()
++            } else {
++                None
+             }
++        };
++        if let Some(queue) = last_queue.and_then(|q| q.upgrade()) {
++            queue.flush(false).map_err(|_| CL_OUT_OF_RESOURCES)?;
++        }
++        let mut state = self.state();
++        if state.failed {
++            return Err(CL_OUT_OF_RESOURCES);
++        }
++        if let Some(syncobj) = &self.syncobj {
++            // Opaque handles may be shared before the first signal.
+             let fd = syncobj.export_fd();
+             return if fd < 0 { Err(CL_OUT_OF_RESOURCES) } else { Ok(fd) };
+         }
+ 
+-        let mut state = self.state();
+-        if !state.is_signalled() {
+-            // Some drivers might block until the semaphore was signalled, so we need to flush
+-            // the last queue the semaphore was used on.
+-            if let Some(queue) = state.last_queue.take() {
+-                if let Some(queue) = queue.upgrade() {
+-                    queue.flush(false).ok().ok_or(CL_OUT_OF_RESOURCES)?;
+-                }
+-            }
+-
+-            // Now we need to wait until the semaphore gets signalled.
+-            state = self
+-                .signal_cv
+-                .wait_while(state, |state| !state.is_signalled())
+-                .or(Err(CL_OUT_OF_HOST_MEMORY))?;
++        state = self
++            .signal_cv
++            .wait_while(state, |state| !state.failed && !state.is_signalled())
++            .or(Err(CL_OUT_OF_HOST_MEMORY))?;
++        if state.failed {
++            return Err(CL_OUT_OF_RESOURCES);
+         }
+ 
+         Ok(match &mut state.fence {
+             Fence::Fence(fence) => {
+-                // Do the spinny
+-                loop {
+-                    let fd = fence.fence.export_fd();
+-                    if fd != -1 {
+-                        // After exporting a semaphore it's safe to re-signal it.
+-                        fence.is_signalled = false;
+-                        break fd;
+-                    }
++                let fd = fence.fence.export_fd();
++                if fd < 0 {
++                    return Err(CL_OUT_OF_RESOURCES);
+                 }
++                fence.is_signalled = false;
++                self.signal_cv.notify_all();
++                fd
+             }
+             Fence::AlwaysSignalled => -1,
+         })
+     }
+ 
+-    /// Makes the GPU signal the semaphore.
+-    pub fn gpu_signal(semas: Vec<Arc<Self>>, q: &Arc<Queue>) -> EventSig {
+-        for sema in &semas {
+-            let mut state = sema.state();
+-            if !matches!(state.fence, Fence::AlwaysSignalled) {
+-                state.last_queue = Some(Arc::downgrade(q));
++    pub fn gpu_action(semas: Vec<Arc<Self>>, q: &Arc<Queue>, signal: bool) -> EventSig {
++        if signal {
++            for sema in &semas {
++                let mut state = sema.state();
++                if !matches!(state.fence, Fence::AlwaysSignalled) {
++                    state.last_queue = Some(Arc::downgrade(q));
++                }
+             }
+         }
+ 
++        let fence_failed = Arc::clone(&q.fence_failed);
++        let mut pending = PendingSemaphores(semas.into_iter());
+         Box::new(move |_, ctx| {
+-            for sema in semas {
+-                SemaphoreState::do_action(
+-                    sema.state(),
+-                    &sema.signal_cv,
+-                    SemaphoreWaitAction::Signal,
+-                    ctx,
+-                )?;
++            for sema in pending.0.by_ref() {
++                let action = if signal {
++                    SemaphoreWaitAction::Signal
++                } else if sema.imported {
++                    SemaphoreWaitAction::WaitImported
++                } else {
++                    SemaphoreWaitAction::Wait
++                };
++                if let Err(err) =
++                    SemaphoreState::do_action(sema.state(), &sema.signal_cv, action, ctx)
++                {
++                    fence_failed.store(true, std::sync::atomic::Ordering::Release);
++                    return Err(err);
++                }
+             }
+             Ok(())
+         })
+     }
+ 
+-    /// Makes the GPU wait on the semaphore to be signalled.
+-    pub fn gpu_wait(&self, ctx: &PipeContext) -> CLResult<()> {
+-        SemaphoreState::do_action(
+-            self.state(),
+-            &self.signal_cv,
+-            if self.imported {
+-                SemaphoreWaitAction::WaitImported
+-            } else {
+-                SemaphoreWaitAction::Wait
+-            },
+-            ctx,
+-        )
+-    }
+-
+     pub fn is_signalled(&self) -> bool {
+         self.state().is_signalled()
+     }
+ 
+     pub fn reimport(&self, fd: c_int) -> CLResult<()> {
+         let new_fence = Self::create_semaphore(self.dev, Some(SemaphoreHandle::SyncFD(fd)))?;
+-        self.state().fence = new_fence;
++        let mut state = self.state();
++        state.fence = new_fence;
++        state.failed = false;
++        self.signal_cv.notify_all();
+         Ok(())
+     }
+ 

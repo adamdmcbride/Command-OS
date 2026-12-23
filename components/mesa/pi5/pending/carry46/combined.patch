@@ -1,0 +1,35 @@
+--- a/src/broadcom/vulkan/v3dv_cmd_buffer.c
++++ b/src/broadcom/vulkan/v3dv_cmd_buffer.c
+@@ -1975,7 +1975,7 @@
+                                 uint32_t cmd_buffer_count,
+                                 const VkCommandBuffer *cmd_buffers)
+ {
+-   struct v3dv_barrier_state pending_barrier = { 0 };
++   struct v3dv_barrier_state pending_barrier = primary->state.barrier;
+    for (uint32_t i = 0; i < cmd_buffer_count; i++) {
+       V3DV_FROM_HANDLE(v3dv_cmd_buffer, secondary, cmd_buffers[i]);
+ 
+@@ -2011,7 +2011,7 @@
+                 !(pending_barrier.dst_mask & V3DV_BARRIER_GRAPHICS_BIT) &&
+                 (pending_barrier.bcl_buffer_access ||
+                  pending_barrier.bcl_image_access)) {
+-               job->needs_bcl_sync = true;
++               job->needs_bcl_sync = job->serialize != 0;
+                pending_barrier.bcl_buffer_access = 0;
+                pending_barrier.bcl_image_access = 0;
+             }
+@@ -2025,12 +2025,10 @@
+       assert(secondary->state.barrier.dst_mask ||
+              (!secondary->state.barrier.bcl_buffer_access &&
+               !secondary->state.barrier.bcl_image_access));
+-      pending_barrier = secondary->state.barrier;
++      v3dv_merge_barrier_state(&pending_barrier, &secondary->state.barrier);
+    }
+ 
+-   if (pending_barrier.dst_mask)
+-      v3dv_merge_barrier_state(&primary->state.barrier, &pending_barrier);
+-
++   primary->state.barrier = pending_barrier;
+ }
+ 
+ VKAPI_ATTR void VKAPI_CALL

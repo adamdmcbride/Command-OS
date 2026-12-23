@@ -1,0 +1,10 @@
+--- a/feedback.cpp
++++ b/feedback.cpp
+@@ -63,6 +63,7 @@
+ static constexpr unsigned sentinel = 0x77777777;
+ using Data = std::array<GLuint,32>;
+ static void verify(GLuint buffer, unsigned count, unsigned instances) {
++    std::fprintf(stderr,"inspect block=%u count=%u instances=%u\n",verified/32,count,instances);
+     glBindBuffer(GL_COPY_READ_BUFFER, buffer);
+     const auto *words = static_cast<const GLuint *>(
+         glMapBufferRange(GL_COPY_READ_BUFFER, 0, sizeof(Data), GL_MAP_READ_BIT));

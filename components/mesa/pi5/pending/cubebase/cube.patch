@@ -1,0 +1,102 @@
+--- a/src/gallium/drivers/v3d/v3d_point.cpp
++++ b/src/gallium/drivers/v3d/v3d_point.cpp
+@@ -68,10 +68,37 @@
+             return POINT_DENY;
+         if (cube) {
+             if (r->cpp != 1 || t.format != PIPE_FORMAT_R8_UNORM || t.array_size != 6 ||
+-                t.last_level || u.first_level || u.last_level || u.last_layer != 5 ||
+-                r->tmu_layer_zero_only || s.offset || r->cube_map_stride != s.size ||
+-                r->size != 6*s.size)
++                u.last_layer != 5 || r->tmu_layer_zero_only ||
++                uint64_t(r->cube_map_stride)*6 != r->size)
+                 return POINT_DENY;
++            if (t.last_level) {
++                // Each R8 face stores its own complete tree. Native mip 0
++                // begins at logical mip 1, but face-to-face pitch still
++                // includes the intervening 16K image.
++                const unsigned pitch = r->cube_map_stride;
++                if (t.last_level > 14 || !u.first_level || u.first_level > u.last_level ||
++                    u.last_level > t.last_level || pitch >= (1u<<30) ||
++                    pitch%4096 || r->slices[1].offset%4096)
++                    return POINT_DENY;
++                unsigned end = pitch;
++                for (unsigned i=0; i<=t.last_level; ++i) {
++                    const auto &m = r->slices[i];
++                    const unsigned n = i>=11 ? 8 : 16384u>>i;
++                    const auto tiling = i>=11 ? V3D_TILING_LINEARTILE :
++                                        i==10 ? V3D_TILING_UBLINEAR_1_COLUMN :
++                                        i==9 ? V3D_TILING_UBLINEAR_2_COLUMN :
++                                        i>=6 ? V3D_TILING_UIF_NO_XOR : V3D_TILING_UIF_XOR;
++                    if (m.tiling!=tiling || m.ub_pad || m.stride!=n || m.padded_height!=n ||
++                        m.size!=n*n || uint64_t(m.offset)+m.size!=end)
++                        return POINT_DENY;
++                    end=m.offset;
++                }
++                if (end>=4096)
++                    return POINT_DENY;
++                return static_cast<v3d_point_mode>(POINT_CUBE | POINT_TAIL);
++            }
++            if (u.first_level || u.last_level || s.offset || r->cube_map_stride != s.size)
++                return POINT_DENY;
+             *shape = {8192,1536,16384};
+             return POINT_CUBE;
+         }
+@@ -156,7 +183,10 @@
+ v3d_point_variant(nir_shader *s, v3d_point_mode shape, const pipe_sampler_state *sampler)
+ {
+     const bool chain=shape==POINT_CHAIN;
+-    const bool cube=shape==POINT_CUBE, tail=shape==POINT_TAIL || chain;
++    const bool cube_tail = shape==(POINT_CUBE | POINT_TAIL);
++    const bool cube=shape==POINT_CUBE || cube_tail, tail=shape==POINT_TAIL || chain || cube_tail;
++    if (cube_tail && s->info.stage!=MESA_SHADER_FRAGMENT)
++        return POINT_DENY;
+     const bool rect = shape == POINT_RECT;
+     if ((!rect && !cube && !tail && shape!=POINT_SQUARE && shape!=POINT_WIDE && shape!=POINT_TALL) ||
+         (s->info.stage!=MESA_SHADER_COMPUTE && s->info.stage!=MESA_SHADER_FRAGMENT))
+@@ -169,6 +199,9 @@
+         if (t->texture_index != 0 || t->is_array || t->is_shadow || t->is_sparse ||
+             t->sampler_dim != (cube ? GLSL_SAMPLER_DIM_CUBE : GLSL_SAMPLER_DIM_2D))
+             return POINT_DENY;
++        if (cube_tail && t->op!=nir_texop_txs && t->op!=nir_texop_query_levels &&
++            t->op!=nir_texop_txl)
++            return POINT_DENY;
+         // A shader may inspect the logical image without sampling it.
+         // The uniform writer uses the view, not the split TMU descriptor.
+         if (t->op == nir_texop_txs || t->op == nir_texop_query_levels) {
+@@ -282,10 +315,14 @@
+     if (!sampler)
+         return POINT_DENY;
+     const bool seamless = cube && sampler->seamless_cube_map;
++    // Native projection only. Non-seamless cubes use a different
++    // lowering that requires a face-array descriptor.
++    if (cube_tail && (!seamless || sampler->min_mip_filter==PIPE_TEX_MIPFILTER_NONE))
++        return POINT_DENY;
+     if (!seamless && (!supported(sampler->wrap_s) || !supported(sampler->wrap_t)))
+         return POINT_DENY;
+     unsigned extra = 0;
+-    if (chain && s->info.stage == MESA_SHADER_FRAGMENT) {
++    if ((chain || cube_tail) && s->info.stage == MESA_SHADER_FRAGMENT) {
+         auto image_filter = [](unsigned f) {
+             return f == PIPE_TEX_FILTER_LINEAR || f == PIPE_TEX_FILTER_NEAREST;
+         };
+@@ -788,7 +825,7 @@
+ {
+     blake3_hasher h;
+     _mesa_blake3_init(&h);
+-    constexpr char version[] = "v3d-71-point-fragment-fetch-v20";
++    constexpr char version[] = "v3d-71-point-fragment-fetch-v21";
+     _mesa_blake3_update(&h,version,sizeof version);
+     _mesa_blake3_update(&h,key,BLAKE3_KEY_LEN);
+     _mesa_blake3_update(&h,&mode,sizeof mode);
+--- a/src/gallium/drivers/v3d/v3dx_state.c
++++ b/src/gallium/drivers/v3d/v3dx_state.c
+@@ -1122,7 +1122,8 @@
+                         V3D71_TEXTURE_SHADER_STATE_pack(NULL,
+                                                        (uint8_t *)map + 32, &base);
+                 }
+-                if (so->point_mode == POINT_TAIL || so->point_mode == POINT_CHAIN) {
++                if (so->point_mode == POINT_TAIL || so->point_mode == POINT_CHAIN ||
++                    so->point_mode == (POINT_CUBE | POINT_TAIL)) {
+                         /* The power-of-two levels 1..14 are a complete native
+                          * 8192 tree at their own page-aligned origin. */
+                         uint32_t start = rsc->bo->offset + rsc->slices[1].offset;

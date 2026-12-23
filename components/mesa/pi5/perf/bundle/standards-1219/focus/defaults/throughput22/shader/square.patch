@@ -1,0 +1,95 @@
+--- a/src/gallium/drivers/v3d/patches/binary32.hpp
++++ b/src/gallium/drivers/v3d/patches/binary32.hpp
+@@ -22,7 +22,7 @@
+ }
+ inline uint32_t upper_clamp(uint32_t x,uint32_t cap) { return x<cap ? x : cap; }
+ // Proven per lane by the NIR pass. Nonnegative includes +0 only.
+-enum class RootDomain { general, nonnegative, positive };
++enum class RootDomain { general, nonnegative, positive, squares };
+ // A finite |divisor| > 1 whose 24-bit significand has odd part
+ // at most 181 after removing all trailing zeroes.
+ struct ShortDivisor {
+@@ -229,7 +229,8 @@
+     W root(W x, bool reciprocal=false, int scale=0,
+            RootDomain domain=RootDomain::general) const {
+         const W zero=c(0), one=c(1), inf=c(0x7f800000), nan=c(0x7fc00000);
+-        const bool finite=domain!=RootDomain::general;
++        const bool squares=domain==RootDomain::squares;
++        const bool finite=domain!=RootDomain::general && !squares;
+         const W e=finite ? x>>c(23) : exponent(x);
+         const W biased=vertex ? e+c(125) : e+one;
+         // All but the low bits of x vanish when aligning the residual.
+@@ -273,11 +274,13 @@
+             if (finite)
+                 return domain==RootDomain::positive ? packed : choose(x==zero,inf,packed);
+             const W normal=choose(x==inf,zero,choose(inf<x,nan,packed));
++            if (squares) return choose(x<c(0x800000),inf,normal);
+             return choose(e==zero,inf|(x & c(0x80000000)),normal);
+         }
+         if (finite)
+             return domain==RootDomain::positive ? result : choose(x==zero,zero,result);
+         result=choose(x==inf, inf, choose(inf<x, nan, result));
++        if (squares) return choose(x<c(0x800000),zero,result);
+         return choose(e==zero, x & c(0x80000000), result);
+     }
+     W rsqrt(W x) const { return root(x,true); }
+--- a/src/gallium/drivers/v3d/patches/binary32_nir.hpp
++++ b/src/gallium/drivers/v3d/patches/binary32_nir.hpp
+@@ -113,15 +113,54 @@
+     return {l.lo*r.lo,l.hi*r.hi};
+ }
+ 
+-// The same proof used by division bounds nonzero inputs to
++// The product of the same floating-point component with itself is
++// nonnegative, including +0. Overflow and NaNs are still possible.
++// Match the actual components, not just their vector definitions.
++inline bool square_sum(const nir_alu_src &src, unsigned lane, unsigned budget=5)
++{
++    const auto *v=src.src.ssa;
++    if (!budget || !v || v->bit_size!=32 || lane>=NIR_MAX_VEC_COMPONENTS)
++        return false;
++    const unsigned i=src.swizzle[lane];
++    if (i>=v->num_components) return false;
++    const auto *ins=nir_def_instr(src.src.ssa);
++    if (ins->type!=nir_instr_type_alu) return false;
++    const auto *a=nir_instr_as_alu(ins);
++    auto square=[&](unsigned k) {
++        const auto &l=a->src[0], &r=a->src[1];
++        return l.src.ssa && l.src.ssa==r.src.ssa && l.src.ssa->bit_size==32 &&
++               nir_def_instr(l.src.ssa)->type!=nir_instr_type_undef &&
++               l.swizzle[k]==r.swizzle[k] && l.swizzle[k]<l.src.ssa->num_components;
++    };
++    switch (a->op) {
++    case nir_op_mov: return square_sum(a->src[0],i,budget-1);
++    case nir_op_fmul: return square(i);
++    case nir_op_fadd: return square_sum(a->src[0],i,budget-1) &&
++                             square_sum(a->src[1],i,budget-1);
++    case nir_op_ffma: case nir_op_ffma_weak:
++        return square(i) && square_sum(a->src[2],i,budget-1);
++    case nir_op_fdot2: case nir_op_fdot3: case nir_op_fdot4: {
++        unsigned count=a->op==nir_op_fdot2 ? 2 : a->op==nir_op_fdot3 ? 3 : 4;
++        for (unsigned j=0;j<count;++j)
++            if (!square(j)) return false;
++        return true;
++    }
++    default: return false;
++    }
++}
++
++// The finite proof used by division bounds nonzero inputs to
+ // [2^-32,2^64]. Its only zero leaf is an unsigned conversion.
+-// The allowed operations preserve +0 and cannot overflow or underflow.
++// The separate square proof permits overflow, NaN and subnormals.
+ inline RootDomain root_domain(const nir_alu_src &src, unsigned lane, unsigned stage)
+ {
+     if (stage!=MESA_SHADER_VERTEX && stage!=MESA_SHADER_FRAGMENT)
+         return RootDomain::general;
+     const Range r=dividend_range(src,lane);
+-    if (!r.valid()) return RootDomain::general;
++    if (!r.valid()) {
++        return stage==MESA_SHADER_FRAGMENT && square_sum(src,lane) ?
++               RootDomain::squares : RootDomain::general;
++    }
+     if (r.positive) return RootDomain::positive;
+     // Removing the final zero select increased the measured vertex program
+     // on V3D 7.1. Only try this extra proof in the fragment stage.

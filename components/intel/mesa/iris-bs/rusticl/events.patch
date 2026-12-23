@@ -1,0 +1,39 @@
+--- a/src/gallium/frontends/rusticl/api/icd.rs
++++ b/src/gallium/frontends/rusticl/api/icd.rs
+@@ -141,7 +141,7 @@
+     clEnqueueTask: Some(clEnqueueTask),
+     // clEnqueueNativeKernel: None,
+     clEnqueueMarker: Some(clEnqueueMarker),
+-    // clEnqueueWaitForEvents: None,
++    clEnqueueWaitForEvents: Some(clEnqueueWaitForEvents),
+     clEnqueueBarrier: Some(clEnqueueBarrier),
+     clGetExtensionFunctionAddress: Some(clGetExtensionFunctionAddress),
+     clCreateFromGLBuffer: Some(clCreateFromGLBuffer),
+--- a/src/gallium/frontends/rusticl/api/queue.rs
++++ b/src/gallium/frontends/rusticl/api/queue.rs
+@@ -181,6 +181,25 @@
+     create_and_queue(q, CL_COMMAND_MARKER, evs, event, false, None)
+ }
+ 
++// This legacy entry point requires a nonempty list. Queue a dependency
++// instead of blocking the caller or waiting for unrelated queues.
++#[cl_entrypoint(clEnqueueWaitForEvents)]
++fn enqueue_wait_for_events(
++    command_queue: cl_command_queue,
++    num_events: cl_uint,
++    event_list: *const cl_event,
++) -> CLResult<()> {
++    let q = Queue::arc_from_raw(command_queue)?;
++    if num_events == 0 || event_list.is_null() {
++        return Err(CL_INVALID_VALUE);
++    }
++    let events = Event::arcs_from_arr(event_list, num_events)?;
++    if events.iter().any(|event| event.context != q.context) {
++        return Err(CL_INVALID_CONTEXT);
++    }
++    create_and_queue(q, CL_COMMAND_BARRIER, events, ptr::null_mut(), false, None)
++}
++
+ #[cl_entrypoint(clEnqueueBarrier)]
+ fn enqueue_barrier(command_queue: cl_command_queue) -> CLResult<()> {
+     let q = Queue::arc_from_raw(command_queue)?;

@@ -1,0 +1,67 @@
+--- a/guarded.cpp
++++ b/guarded.cpp
+@@ -1,5 +1,5 @@
+ // SPDX-License-Identifier: MIT
+-// Software pixel reference and V3D no-device public extension gate.
++// Isolated V3D readback, no-device draw trace or independent software reference.
+ #if defined(COMMAND_EGL_TRACE_ONLY) + defined(REFERENCE) + defined(DEVICE) != 1
+ #error Select exactly one client
+ #endif
+@@ -146,9 +146,10 @@
+ #endif
+ }
+ #ifndef COMMAND_EGL_TRACE_ONLY
+-static void verify(const Case &test) {
++static void verify(const Case &test, unsigned stamp) {
+     std::array<Pixel, 16> row{};
+     glReadPixels(0, 0, 16, 1, GL_RGBA_INTEGER, GL_UNSIGNED_INT, row.data());
++    if (!test.packed) checkpoint(stamp,2);
+     CHECK(glGetError() == GL_NO_ERROR);
+     for (unsigned x = 0; x < row.size(); ++x) {
+         const unsigned i = x % test.left, j = x / 4;
+@@ -242,6 +243,10 @@
+             std::printf("DRAW %u tri=%u n=%u smooth=%u decl=%u read=%u\n",
+                         ++stamp, unsigned(tri), left, unsigned(smooth), unsigned(declRight), unsigned(readRight));
+             checkpoint(stamp,0);
++#ifdef DEVICE
++            // Leave time for the external observer to identify this idle client.
++            if (stamp==1) CHECK(sleep(2)==0);
++#endif
+         }
+         const GLuint p = program(test, packed && !enhanced);
+         CHECK(glGetError() == GL_NO_ERROR);
+@@ -253,17 +258,16 @@
+             glClearBufferuiv(GL_COLOR, 0, marker);
+             glDrawArrays(triangle ? GL_TRIANGLES : GL_POINTS, 0, triangle ? 3 : 16);
+             glFinish();
+-            CHECK(glGetError() == GL_NO_ERROR);
+             if(!packed)checkpoint(stamp,1);
++            CHECK(glGetError() == GL_NO_ERROR);
+ #ifndef COMMAND_EGL_TRACE_ONLY
+-            verify(test);
++            verify(test,stamp);
+             pixels += 16;
+ #endif
+             glUseProgram(0);
+             glDeleteProgram(p);
+             glFinish();
+             CHECK(glGetError()==GL_NO_ERROR);
+-            if(!packed)checkpoint(stamp,2);
+             ++draws;
+         }
+ 
+@@ -272,8 +276,8 @@
+     glDeleteRenderbuffers(1, &rb);
+     glDeleteVertexArrays(1, &vao);
+     glFinish();
+-    CHECK(stamp==32&&glGetError()==GL_NO_ERROR);
+     checkpoint(stamp,3);
++    CHECK(stamp==32&&glGetError()==GL_NO_ERROR);
+ #ifdef DEVICE
+     CHECK(sleep(2)==0);
+ #endif
+@@ -288,4 +292,3 @@
+ #endif
+     std::printf("GRID_END draws=%u refused=%u pixels=%u\n", draws, refused, pixels);
+ }
+-

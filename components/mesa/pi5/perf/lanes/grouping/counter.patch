@@ -1,0 +1,20 @@
+--- a/src/broadcom/compiler/vir.c
++++ b/src/broadcom/compiler/vir.c
+@@ -2974,6 +2974,17 @@
+ drop_coord_side_effect(nir_builder *b, nir_intrinsic_instr *in, void *data)
+ {
++        /* The driver counts VS and GS work in the binning variant alone.
++         * This write has no render twin. Keep the check on the intrinsic
++         * address producer so application atomics still have one owner.
++         */
++        if (in->intrinsic == nir_intrinsic_global_atomic &&
++            nir_intrinsic_atomic_op(in) == nir_atomic_op_iadd) {
++                nir_instr *addr = nir_def_instr(in->src[0].ssa);
++                if (addr->type == nir_instr_type_intrinsic &&
++                    nir_instr_as_intrinsic(addr)->intrinsic == nir_intrinsic_load_pipeline_stats_addr_v3d)
++                        return false;
++        }
+         switch (in->intrinsic) {
+         case nir_intrinsic_store_ssbo:
+         case nir_intrinsic_store_global:
+         case nir_intrinsic_image_store:

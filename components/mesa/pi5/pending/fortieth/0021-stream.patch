@@ -1,0 +1,52 @@
+diff --git a/src/gallium/drivers/v3d/patches/dispatch.cpp b/src/gallium/drivers/v3d/patches/dispatch.cpp
+index d8d47c3..7ec7fc2 100644
+--- a/src/gallium/drivers/v3d/patches/dispatch.cpp
++++ b/src/gallium/drivers/v3d/patches/dispatch.cpp
+@@ -279,6 +279,47 @@ struct Batch {
+         pipe_shader_buffer mesh[]={v[2],v[1],v[3],v[4]};
+         restore.compute.bind(MESA_SHADER_COMPUTE,{});
+         dispatch(2,64,mesh,4,13);
++// SPDX-License-Identifier: MIT
++// Only for the offline Softpipe observer. Keep the raw backing separate from
++// the client and only export initialized ranges referenced by each command.
++        if(strcmp(ctx->screen->get_name(ctx->screen),"softpipe")||!getenv("RECORD_PATCH_MESH"))abort();
++        static FILE *sink=fdopen(3,"wb");
++        if(!sink)abort();
++        auto record=[&](const void *ptr,unsigned bytes) {
++            if(bytes&&fwrite(ptr,1,bytes,sink)!=bytes)abort();
++        };
++        auto read_backend=[&](unsigned slot,unsigned offset,unsigned bytes,void *ptr) {
++            if(!bytes)return;
++            if(v[slot].buffer_offset || uint64_t(offset)+bytes>v[slot].buffer_size)abort();
++            pipe_transfer *tr=nullptr;
++            auto map=pipe_buffer_map_range(ctx,v[slot].buffer,offset,bytes,PIPE_MAP_READ,&tr);
++            if(!map||!tr)abort();
++            memcpy(ptr,map,bytes);
++            pipe_buffer_unmap(ctx,tr);
++        };
++        unsigned size=g.patches*g.instances;
++        if(!size||v[2].buffer_size%(size*8)||v[3].buffer_size%(size*4))abort();
++        unsigned xycap=v[2].buffer_size/(size*8),icap=v[3].buffer_size/(size*4);
++        for(unsigned j=0;j<size;j++){
++            uint32_t cmd[5],factors[6];
++            read_backend(4,20*j,20,cmd);
++            read_backend(1,g.stride()*j,24,factors);
++            if(cmd[0]>icap||cmd[1]!=1||cmd[2]!=icap*j||cmd[3]||cmd[4])abort();
++            std::vector<uint32_t> ids(cmd[0]);
++            read_backend(3,cmd[2]*4,cmd[0]*4,ids.data());
++            unsigned used=0;
++            for(auto &i:ids){
++                i-=j*8192;
++                if(i>=xycap)abort();
++                used=std::max(used,i+1);
++            }
++            std::vector<uint32_t> locations(2*used);
++            read_backend(2,xycap*j*8,used*8,locations.data());
++            const uint32_t hdr[]={0x32444d43u,size,j,xycap,icap,used,cmd[0],unsigned(domain),unsigned(points)};
++            record(hdr,sizeof hdr);record(factors,sizeof factors);
++            record(locations.data(),used*8);record(ids.data(),cmd[0]*4);
++        }
++        if(fflush(sink))abort();
+         Constants::bind(ctx,saved,MESA_SHADER_TESS_EVAL,MESA_SHADER_VERTEX,used.mask[MESA_SHADER_TESS_EVAL]);
+         ctx->bind_vs_state(ctx,vs);
+         ctx->bind_vertex_elements_state(ctx,ve);

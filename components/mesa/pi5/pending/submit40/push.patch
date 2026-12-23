@@ -1,0 +1,46 @@
+--- a/src/broadcom/vulkan/v3dv_cmd_buffer.c
++++ b/src/broadcom/vulkan/v3dv_cmd_buffer.c
+@@ -4345,13 +4345,37 @@
+    V3DV_FROM_HANDLE(v3dv_cmd_buffer, cmd_buffer, commandBuffer);
+ 
+    assert(cmd_buffer->state.push_constants_data != NULL);
+-   if (!memcmp((uint8_t *) cmd_buffer->state.push_constants_data + offset,
+-               pValues, size)) {
+-      return;
++   uint8_t *dst = (uint8_t *) cmd_buffer->state.push_constants_data + offset;
++   /* Small scalars, vectors and matrices dominate per-draw updates. Let
++    * the compiler reuse their loads without assuming pValues alignment.
++    * Other lengths keep the generic path. */
++   switch (size) {
++   case 4:
++      if (!memcmp(dst, pValues, 4))
++         return;
++      memcpy(dst, pValues, 4);
++      break;
++   case 16:
++      if (!memcmp(dst, pValues, 16))
++         return;
++      memcpy(dst, pValues, 16);
++      break;
++   case 64:
++      if (!memcmp(dst, pValues, 64))
++         return;
++      memcpy(dst, pValues, 64);
++      break;
++   case 128:
++      if (!memcmp(dst, pValues, 128))
++         return;
++      memcpy(dst, pValues, 128);
++      break;
++   default:
++      if (!memcmp(dst, pValues, size))
++         return;
++      memcpy(dst, pValues, size);
++      break;
+    }
+-
+-   memcpy((uint8_t *) cmd_buffer->state.push_constants_data + offset,
+-           pValues, size);
+    cmd_buffer->state.push_constants_size =
+       MAX2(offset + size, cmd_buffer->state.push_constants_size);
+ 

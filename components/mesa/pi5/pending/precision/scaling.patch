@@ -1,0 +1,61 @@
+diff --git a/src/gallium/drivers/v3d/patches/binary32_nir.hpp b/src/gallium/drivers/v3d/patches/binary32_nir.hpp
+index 8aeff3e..8f63453 100644
+--- a/src/gallium/drivers/v3d/patches/binary32_nir.hpp
++++ b/src/gallium/drivers/v3d/patches/binary32_nir.hpp
+@@ -29,7 +29,22 @@ inline bool rewrite(nir_builder *b, nir_alu_instr *alu, void *data)
+     for (unsigned i=0; i<n; ++i) {
+         const shader5::WordIR x{b, nir_channel(b, src, i)};
+         switch (alu->op) {
+-        case nir_op_fdiv: out[i] = math.div(x, {b, nir_channel(b, den, i)}).v; break;
++        case nir_op_fdiv: {
++            // A power-of-two constant in the normal reciprocal range
++            // scales the exponent exactly. Preserve this inexpensive case.
++            if (nir_src_is_const(alu->src[1].src)) {
++                const auto *k=nir_src_as_const_value(alu->src[1].src);
++                const uint32_t bits=k[alu->src[1].swizzle[i]].u32;
++                const uint32_t exp=(bits>>23)&255u;
++                if (!(bits & 0x7fffffu) && exp>0 && exp<254) {
++                    const uint32_t scale=(bits&0x80000000u)|((254-exp)<<23);
++                    out[i]=nir_fmul(b,x.v,nir_imm_int(b,int32_t(scale)));
++                    break;
++                }
++            }
++            out[i] = math.div(x, {b, nir_channel(b, den, i)}).v;
++            break;
++        }
+         case nir_op_frcp: out[i] = math.div(one, x).v; break;
+         case nir_op_fsqrt: out[i] = math.root(x).v; break;
+         case nir_op_frsq: out[i] = math.div(one, math.root(x)).v; break;
+diff --git a/src/gallium/drivers/v3d/patches/dispatch.cpp b/src/gallium/drivers/v3d/patches/dispatch.cpp
+index 138b68d..93c7623 100644
+--- a/src/gallium/drivers/v3d/patches/dispatch.cpp
++++ b/src/gallium/drivers/v3d/patches/dispatch.cpp
+@@ -3,6 +3,7 @@
+ #include "indexed.hpp"
+ #include "fused_nir.hpp"
+ #include "binary32_nir.hpp"
++#include "../screen_opts.h"
+ #include "vertex64.hpp"
+ #include "word_pairs.hpp"
+ #include "scatter.hpp"
+@@ -24,7 +25,19 @@ extern "C" bool v3d_prepare_shader5(nir_shader *s,unsigned limit) {
+     if (!vertex64::split(s)) return false;
+     binary32::lower(s);
+     shader5::lower_fma(s);
+-    return mesh::indexed::lower(s,limit);
++    if (!mesh::indexed::lower(s,limit)) return false;
++    // Front-end division must survive through the arithmetic pass.
++    // Restore backend lowering for operations introduced later by NIR.
++    if (s->options == &v3d_soft64_options) {
++        static const auto late=[]{
++            auto opts=v3d_soft64_options;
++            opts.lower_fdiv=true;
++            opts.lower_fsqrt=true;
++            return opts;
++        }();
++        s->options=&late;
++    }
++    return true;
+ }
+ 
+ extern "C" unsigned v3d_capture_cursor(unsigned cursor,unsigned rows,unsigned instances,

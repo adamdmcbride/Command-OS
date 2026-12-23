@@ -1,0 +1,101 @@
+--- a/src/gallium/drivers/v3d/v3d_program.c
++++ b/src/gallium/drivers/v3d/v3d_program.c
+@@ -1,3 +1,6 @@
++Warning: truncated output (original token count: 15355)
++Total output lines: 1480
++
+ /*
+  * Copyright © 2014-2017 Broadcom
+  *
+@@ -704,45 +707,7 @@
+         }
+ 
+         if (shader->prog_data.base->spill_size >
+-            v3d->prog.spill_size_per_thread) {
+-                /* The TIDX register we use for choosing the area to access
+-                 * for scratch space is: (core << 6) | (qpu << 2) | thread.
+-                 * Even at minimum threadcount in a particular shader, that
+-                 * means we still multiply by qpus by 4.
+-                 */
+-                int total_spill_size = (v3d->screen->devinfo.qpu_count * 4 *
+-                                        shader->prog_data.base->spill_size);
+-
+-                v3d_bo_unreference(&v3d->prog.spill_bo);
+-                v3d->prog.spill_bo = v3d_bo_alloc(v3d->screen,
+-                                                  total_spill_size, "spill");
+-                v3d->prog.spill_size_per_thread =
+-                        shader->prog_data.base->spill_size;
+-        }
+-
+-        return shader;
+-}
+-
+-static void
+-v3d_free_compiled_shader(struct v3d_compiled_shader *shader)
+-{
+-        pipe_resource_reference(&shader->resource, NULL);
+-        ralloc_free(shader);
+-}
+-
+-static void
+-v3d_setup_shared_key(struct v3d_context *v3d, struct v3d_key *key,
+-                     struct v3d_texture_stateobj *texstate)
+-{
+-        const struct v3d_device_info *devinfo = &v3d->screen->devinfo;
+-
+-        for (int i = 0; i < texstate->num_textures; i++) {
+-                struct pipe_sampler_view *sampler = texstate->textures[i];
+-
+-                if (!sampler)
+-                        continue;
+-
+-                if (devinfo->ver == 71 && i < texstate->num_samplers)
++            v3d->prog.spill_si…355 tokens truncated… (devinfo->ver == 71 && i < texstate->num_samplers)
+                         key->command_cube_mask |= command_cube_mask(sampler, texstate->samplers[i], i);
+ 
+                 uint8_t return_size =
+@@ -1194,9 +1159,44 @@
+                         v3d->dirty |= V3D_DIRTY_VIEWPORT | V3D_DIRTY_SCISSOR |
+                                       V3D_DIRTY_CONSTBUF;
+         }
++        fprintf(stderr, "TRANSITION bind=%u gs=%u bin=%u uncompiled=%u\n",
++                (unsigned)!!v3d->prog.bind_gs, (unsigned)!!v3d->prog.gs,
++                (unsigned)!!v3d->prog.gs_bin,
++                (unsigned)!!(v3d->dirty & V3D_DIRTY_UNCOMPILED_GS));
+         v3d_update_compiled_fs(v3d, prim_mode);
+         v3d_update_compiled_gs(v3d, prim_mode);
+         v3d_update_compiled_vs(v3d, prim_mode);
++        const bool geom = v3d->prog.bind_gs != NULL;
++        for (unsigned bin = 0; bin < 2; ++bin) {
++                const struct v3d_compiled_shader *bound = bin ? v3d->prog.cs : v3d->prog.vs;
++                const struct v3d_compiled_shader *next = bin ? v3d->prog.gs_bin : v3d->prog.gs;
++                const struct v3d_fs_prog_data *fs = v3d->prog.fs->prog_data.fs;
++                if (!bound || (geom && !next)) {
++                        fprintf(stderr, "GEOM_MISSING bin=%u missing=1\n", bin);
++                        continue;
++                }
++                unsigned found = 0;
++                hash_table_foreach(v3d->prog.cache[MESA_SHADER_VERTEX], entry) {
++                        if (entry->data != bound)
++                                continue;
++                        const struct v3d_cache_key *ck = entry->key;
++                        const struct v3d_vs_key *key = (const struct v3d_vs_key *)ck->key;
++                        unsigned n = geom ? next->prog_data.gs->num_inputs :
++                                (bin ? 0 : fs->num_inputs);
++                        const void *inputs = geom ? next->prog_data.gs->input_slots :
++                                fs->input_slots;
++                        bool match = (key->base.is_last_geometry_stage == !geom) &&
++                                key->is_coord == bin && key->num_used_outputs == n &&
++                                !memcmp(key->used_outputs, inputs, n * sizeof(key->used_outputs[0]));
++                        fprintf(stderr, "GEOM bind=%u bin=%u dirty=%u last=%u want=%u outputs=%u match=%u\n",
++                                (unsigned)geom, bin, (unsigned)!!(v3d->dirty & V3D_DIRTY_FS_INPUTS),
++                                (unsigned)key->base.is_last_geometry_stage, n,
++                                (unsigned)key->num_used_outputs, (unsigned)match);
++                        ++found;
++                }
++                if (found != 1)
++                        fprintf(stderr, "GEOM_MISSING bin=%u found=%u\n", bin, found);
++        }
+ }
+ 
+ void

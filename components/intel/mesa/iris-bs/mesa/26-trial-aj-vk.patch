@@ -1,0 +1,48 @@
+--- a/src/intel/vulkan_hasvk/anv_command_atomics.cpp
++++ b/src/intel/vulkan_hasvk/anv_command_atomics.cpp
+@@ -31,6 +31,7 @@
+ 
+ #include "anv_command_check.h"
+ #include "nir/nir_builder.h"
++#include "util/u_debug.h"
+ 
+ namespace {
+ 
+@@ -495,6 +496,7 @@
+ struct State {
+    int lock_slot;
+    bool scalar;
++   bool single_invocation;
+ };
+ 
+ bool
+@@ -517,8 +519,9 @@
+       }
+       if (st.lock_slot < 0)
+          return false;
+-      v = st.scalar ? lower_locked_scalar(b, a, op, st.lock_slot)
+-                    : lower_locked(b, a, op, st.lock_slot);
++      const bool direct = st.single_invocation && a.space != Space::shared;
++      v = st.scalar && !direct ? lower_locked_scalar(b, a, op, st.lock_slot)
++                               : lower_locked(b, a, op, st.lock_slot);
+    } else if (bits == 32 && is_float && op != nir_atomic_op_fcmpxchg) {
+       v = st.scalar ? lower_float32_scalar(b, a, op) : lower_float32(b, a, op);
+    } else if (bits == 32 && op == nir_atomic_op_fcmpxchg) {
+@@ -553,7 +556,16 @@
+ extern "C" bool
+ anv_command_lower_atomics(nir_shader *nir, int lock_slot, bool scalar)
+ {
+-   State st{lock_slot, scalar};
++   // A fixed singleton workgroup has no other invocation to elect or
++   // serialize. Keep the arena lock and the device fence shared by all
++   // workgroups. Dynamic sizes must still use the ordinary scalar path.
++   static const bool direct =
++      debug_get_bool_option("HASVK_HSW_SINGLE_INVOCATION", false);
++   const bool one = direct && nir->info.stage == MESA_SHADER_COMPUTE &&
++      !nir->info.workgroup_size_variable &&
++      nir->info.workgroup_size[0] == 1 && nir->info.workgroup_size[1] == 1 &&
++      nir->info.workgroup_size[2] == 1;
++   State st{lock_slot, scalar, one};
+    bool progress = nir_shader_intrinsics_pass(nir, lower_instr, nir_metadata_none, &st);
+    if (progress)
+       NIR_PASS(_, nir, nir_lower_vars_to_ssa);

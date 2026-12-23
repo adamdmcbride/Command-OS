@@ -1,0 +1,15 @@
+--- a/src/gallium/drivers/v3d/v3d_resource.c
++++ b/src/gallium/drivers/v3d/v3d_resource.c
+@@ -338,7 +338,11 @@
+                 ptrans->stride = ptrans->box.width * rsc->cpp;
+                 ptrans->layer_stride = ptrans->stride * ptrans->box.height;
+ 
+-                trans->map = malloc(ptrans->layer_stride * ptrans->box.depth);
++                trans->map = calloc(ptrans->box.depth, ptrans->layer_stride);
++                if (!trans->map) {
++                        *pptrans = NULL;
++                        goto fail;
++                }
+ 
+                 if (usage & PIPE_MAP_READ) {
+                         for (int z = 0; z < ptrans->box.depth; z++) {

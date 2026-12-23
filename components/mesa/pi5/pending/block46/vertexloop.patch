@@ -1,0 +1,26 @@
+--- a/src/compiler/nir/nir_lower_io_indirect_loads.c
++++ b/src/compiler/nir/nir_lower_io_indirect_loads.c
+@@ -168,7 +168,9 @@
+    nir_def *array_index = nir_get_io_offset_src(intr)->ssa;
+    bool indirect = !nir_scalar_is_const(nir_scalar_resolved(array_index, 0));
+ 
+-   if (intr->intrinsic == nir_intrinsic_load_input_vertex &&
++   if ((intr->intrinsic == nir_intrinsic_load_input_vertex ||
++        (b->shader->info.stage == MESA_SHADER_GEOMETRY &&
++         intr->intrinsic == nir_intrinsic_load_per_vertex_input)) &&
+        state->options & nir_io_indirect_loads_lower_vertex_index)
+       indirect |= !nir_scalar_is_const(nir_scalar_resolved(intr->src[0].ssa, 0));
+ 
+@@ -277,8 +279,10 @@
+                                             nir_intrinsic_interp_mode(baryc_intr));
+             }
+ 
+-            /* Load the vertex index at the beginning if it's constant. */
+-            if (array &&
++            /* Full lowering uses each loop vertex, even when the original
++             * read selects a constant vertex. Only cache the original
++             * selector for a single-vertex temporary. */
++            if (array && !vertex_index_src &&
+                 intr->intrinsic == nir_intrinsic_load_per_vertex_input) {
+                nir_scalar s = nir_scalar_resolved(intr->src[0].ssa, 0);
+                assert(nir_scalar_is_const(s));

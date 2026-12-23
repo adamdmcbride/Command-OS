@@ -1,0 +1,13 @@
+diff --git a/src/gallium/drivers/v3d/patches/dispatch.cpp b/src/gallium/drivers/v3d/patches/dispatch.cpp
+index 7bbc062..56a745b 100644
+--- a/src/gallium/drivers/v3d/patches/dispatch.cpp
++++ b/src/gallium/drivers/v3d/patches/dispatch.cpp
+@@ -436,7 +436,7 @@ patch_result execute(pipe_context *ctx,patch_state &state,patch_bindings &b,
+         restart.launch(idx,state,cmd,split);
+     }
+     for(unsigned i=0;i<count;++i){
+-        if(i)scratch.before_reuse(ctx,b);
++        if(!b.submit_readers)return PATCH_BAD_BINDING; // No-op control only, omit targeted submit.
+         batches[i].launch(state,b,used,restore);
+     }
+     if(cmd){

@@ -1,0 +1,35 @@
+--- a/src/gallium/drivers/v3d/v3d_job.c
++++ b/src/gallium/drivers/v3d/v3d_job.c
+@@ -536,6 +536,14 @@
+                         *written = map[V3D_PRIM_COUNTS_TF_WRITTEN];
+                         *overflow = map[V3D_PRIM_COUNTS_TF_OVERFLOW];
++                        /* Only built for isolated no-device command recording. */
++                        extern void rows_model(unsigned, unsigned, unsigned, unsigned,
++                                               uint32_t *, uint32_t *) __attribute__((weak));
++                        if (!rows_model || job->tf_draw_calls_queued != 1)
++                                abort();
++                        rows_model(job->capture.width, job->capture.count,
++                                   job->capture.targets[0].capacity,
++                                   job->capture.targets[1].capacity, written, overflow);
+                 }
+                 return true;
+         }
+         return false;
+--- a/src/gallium/drivers/v3d/patches/dispatch.cpp
++++ b/src/gallium/drivers/v3d/patches/dispatch.cpp
+@@ -426,6 +426,7 @@
+             if(stage==1 && g.restart) st.guarded_control=&info;
+             const auto accepted=st.accepted_grids;
+             ctx->launch_grid(ctx,&info);
++            fprintf(stderr,"TES_GRID stage=%u rows=%u instances=%u accepted=%u\n",stage,rows,g.instances,unsigned(st.accepted_grids==accepted+1));
+             st.guarded_control=previous;
+             if(saved.target_count && st.accepted_grids!=accepted+1)return false;
+             if(ctx->memory_barrier) ctx->memory_barrier(ctx,PIPE_BARRIER_SHADER_BUFFER|PIPE_BARRIER_TEXTURE|
+@@ -475,6 +476,7 @@
+         if(sparse)before=sparse->start(saved,capture);
+         else cursor.start(ctx,saved);
+         st.forward(ctx,&info,0,&indirect,&range,1);
++        fprintf(stderr,"TES_EMIT count=%u stride=%u\n",indirect.draw_count,indirect.stride);
+         if(sparse){
+             const unsigned initial=*saved.targets[0].offset;
+             if(!sparse->finish(saved,capture,before,output))return false;

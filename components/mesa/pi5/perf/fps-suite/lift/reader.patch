@@ -1,0 +1,35 @@
+--- a/report.rs
++++ b/report.rs
+@@ -88,17 +88,28 @@
+ fn main() {
+     let args: Vec<_> = env::args().collect();
+     assert!(
+-        matches!(args.len(), 4 | 5),
+-        "CONTROL_DIR CANDIDATE_DIR LABEL [stock|root]"
++        matches!(args.len(), 4..=6),
++        "CONTROL_DIR CANDIDATE_DIR LABEL [stock|tile|root|joint|lift|installed] [overlay]"
+     );
+     let baseline = args.get(4).map(String::as_str).unwrap_or("tile");
+-    assert!(matches!(baseline, "stock" | "tile" | "root"));
++    assert!(matches!(
++        baseline,
++        "stock" | "tile" | "root" | "installed" | "joint" | "lift"
++    ));
+     let base = Path::new(&args[1]);
+     let other = Path::new(&args[2]);
+     let label = &args[3];
+     println!("probe\tstage\tbefore\tafter\tthreads_before\tthreads_after\ttemps_before\ttemps_after\tspills_before\tspills_after\tuniforms_before\tuniforms_after\tdecision");
+     let mut worse = 0;
+-    for mode in MODES {
++    let modes: &[&str] = if args.len() == 6 {
++        assert_eq!(args[5], "overlay");
++        &[
++            "plain", "modulate", "matrix", "unpremul", "corner", "combined",
++        ]
++    } else {
++        &MODES
++    };
++    for &mode in modes {
+         let read = |p: &Path, l: &str| {
+             let r = load(p, l, mode, "mediump");
+             assert_eq!(

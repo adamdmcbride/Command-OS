@@ -1,0 +1,23 @@
+--- a/src/gallium/auxiliary/util/u_vbuf.c
++++ b/src/gallium/auxiliary/util/u_vbuf.c
+@@ -1478,6 +1478,20 @@
+       }
+ 
+       pipe->draw_vbo(pipe, info, drawid_offset, indirect, draws, num_draws);
++      return;
++   }
++
++   /* A zero-count direct record consumes a draw ID but no vertices.
++    * Re-enter the single-draw fallback so translation and uploads are
++    * finalized per record, including before any trailing empty draw.
++    */
++   if (!indirect && num_draws > 1) {
++      for (unsigned i = 0; i < num_draws; i++) {
++         if (draws[i].count && info->instance_count)
++            u_vbuf_draw_vbo(pipe, info, drawid_offset, NULL, &draws[i], 1);
++         if (info->increment_draw_id)
++            drawid_offset++;
++      }
+       return;
+    }
+ 

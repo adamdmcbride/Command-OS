@@ -1,0 +1,14 @@
+--- a/src/mesa/glapi/shared-glapi/core.c
++++ b/src/mesa/glapi/shared-glapi/core.c
+@@ -7,6 +7,11 @@
+ 
+ #include "glapi/glapi_priv.h"
+ 
++/* Private i686 trial. Equivalent to Meson -Dglx-read-only-text=true. */
++#if DETECT_ARCH_X86 && !defined(GLX_X86_READONLY_TEXT)
++#define GLX_X86_READONLY_TEXT 1
++#endif
++
+ struct mapi_stub {
+    size_t name_offset;
+    int slot;

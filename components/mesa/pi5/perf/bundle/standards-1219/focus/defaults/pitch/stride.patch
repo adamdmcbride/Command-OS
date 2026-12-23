@@ -1,0 +1,55 @@
+--- a/src/gallium/frontends/rusticl/api/memory.rs
++++ b/src/gallium/frontends/rusticl/api/memory.rs
+@@ -2098,7 +2098,7 @@
+     // If slice_pitch (or input_slice_pitch) is set to 0, the appropriate slice pitch is calculated
+     // based on the row_pitch × height.
+     if slice_pitch == 0 {
+-        slice_pitch = row_pitch * r[1];
++        slice_pitch = row_pitch * if i.mem_type == CL_MEM_OBJECT_IMAGE1D_ARRAY { 1 } else { r[1] };
+     }
+ 
+     // SAFETY: it's required that applications do not cause data races
+@@ -2188,7 +2188,7 @@
+     // If slice_pitch (or input_slice_pitch) is set to 0, the appropriate slice pitch is calculated
+     // based on the row_pitch × height.
+     if slice_pitch == 0 {
+-        slice_pitch = row_pitch * r[1];
++        slice_pitch = row_pitch * if i.mem_type == CL_MEM_OBJECT_IMAGE1D_ARRAY { 1 } else { r[1] };
+     }
+ 
+     // SAFETY: it's required that applications do not cause data races
+--- a/src/gallium/frontends/rusticl/core/memory.rs
++++ b/src/gallium/frontends/rusticl/core/memory.rs
+@@ -2154,6 +2154,12 @@
+ 
+         perf_warning!("clEnqueueReadImage and clEnqueueMapImage stall the GPU");
+ 
++        // sw_copy iterates 1D array layers on Y, while Gallium uses Z.
++        let dst_row_pitch = if self.mem_type == CL_MEM_OBJECT_IMAGE1D_ARRAY {
++            dst_slice_pitch
++        } else {
++            dst_row_pitch
++        };
+         sw_copy(
+             tx.ptr(),
+             dst,
+@@ -2276,7 +2282,7 @@
+         ctx: &QueueContext,
+         region: &CLVec<usize>,
+         src_row_pitch: usize,
+-        mut src_slice_pitch: usize,
++        src_slice_pitch: usize,
+         dst_origin: &CLVec<usize>,
+         level: u32,
+     ) -> CLResult<()> {
+@@ -2307,10 +2313,6 @@
+             let src = src.as_ptr();
+             let res = self.get_res_for_access(ctx, RWFlags::WR)?;
+             let bx = create_pipe_box(*dst_origin, *region, self.mem_type)?;
+-
+-            if self.mem_type == CL_MEM_OBJECT_IMAGE1D_ARRAY {
+-                src_slice_pitch = src_row_pitch;
+-            }
+ 
+             ctx.texture_subdata_level(
+                 res,
