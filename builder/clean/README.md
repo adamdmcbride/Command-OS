@@ -531,7 +531,7 @@ Omarchy capsules matched the pins. The layout test passed on ARM64.
 | Target | Checked offline | Still open |
 | --- | --- | --- |
 | Pi 5 | Full images assembled on ARM64 Omarchy and Debian. Booted SteamOS userspace, checked desktop and Gaming Mode units and recovered a test save in a VM. Verified controller modules and SteamOS loader dependencies. | Physical boot, HDMI, input and dedicated Gaming Mode on this generic kernel. |
-| Intel Mac | Cross-compiled the builder, ran its plan under QEMU and assembled the 42-file desktop runtime. The cooling daemon compiled from source matched the installed binary. The SteamOS initramfs and automatic fallback passed on minimal roots in QEMU. | Native image assembly including Mesa and initramfs, physical EFI boot, cooling, desktop switching and Gaming Mode on this generic kernel. |
+| Intel Mac | [Native x86-64 image assembly](BUILDS.md) passed including initramfs, 32-bit and 64-bit Mesa, ten kernel modules and the desktop runtime. The SteamOS initramfs and automatic fallback passed on minimal roots in QEMU. | Physical EFI boot, cooling, desktop switching and Gaming Mode on this generic kernel. |
 
 A read-only Git archive of the desktop sources at `f9a403897f0` passed
 all ten Linux ARM64 CTest groups without networking. This includes a

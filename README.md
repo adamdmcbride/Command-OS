@@ -2,7 +2,7 @@
 
 Command OS builds Linux disk images for Raspberry Pi 5 and the Intel MacBook Pro 11,1. It combines a SteamOS base with KDE Plasma, Omarchy and a Gamescope gaming session. Command Modes lets you choose a desktop or launch Steam.
 
-**Development status** · The ARM64 image has booted in a virtual machine. A complete native Intel image build and dedicated Gaming Mode on both physical systems still need verification. Use disposable media and keep a recovery copy of your existing system.
+**Development status** · [Full disk builds](builder/clean/BUILDS.md) passed on native ARM64 and x86-64 Linux runners from anonymous checkouts. A previous ARM64 image booted in a virtual machine. Physical boot and dedicated Gaming Mode on these generic images still need verification. Use disposable media and keep a recovery copy of your existing system.
 
 ## Build an image
 
