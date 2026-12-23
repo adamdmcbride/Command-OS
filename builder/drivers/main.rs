@@ -189,6 +189,8 @@ fn main() {
         (
             "f45be9fbf54982b338d59055a6c81a9e477f5d47",
             &[
+                ("pi5-base", "f45be9fbf54982b338d59055a6c81a9e477f5d47"),
+                ("pi5-dense", "29ff5715dda402b5e4d5d2d79b93fa8c3705ec31"),
                 ("pi5-gallium", "0f1b2cfe59d331d195dfe9578f6deac732884cd6"),
                 ("pi5-control", "713487346d4a0af42380f7df7c2a7e7ea0ccba15"),
                 ("pi5-v3dv", "3838fc80365ef3fbf11329848f3d5e0a8b0e2c62"),

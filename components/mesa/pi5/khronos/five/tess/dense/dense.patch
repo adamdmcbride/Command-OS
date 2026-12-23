@@ -1,0 +1,89 @@
+--- a/src/gallium/drivers/v3d/patches/dispatch.h
++++ b/src/gallium/drivers/v3d/patches/dispatch.h
+@@ -57,7 +57,7 @@
+                             unsigned words, unsigned bytes, enum mesa_prim mode);
+ enum capture_plan { CAPTURE_BAD, CAPTURE_DIRECT, CAPTURE_PACK };
+ enum capture_plan v3d_pack_stream_output(const struct pipe_stream_output_info *,
+-                                         struct pipe_stream_output_info *);
++                                         struct pipe_stream_output_info *, bool hardware_tes);
+ struct patch_state {
+     /* Owned by the pipe context. A successful CSD ioctl acknowledges
+      * submission only, not execution or completion. */
+--- a/src/gallium/drivers/v3d/patches/dispatch.cpp
++++ b/src/gallium/drivers/v3d/patches/dispatch.cpp
+@@ -64,9 +64,9 @@
+ }
+ 
+ extern "C" capture_plan v3d_pack_stream_output(const pipe_stream_output_info *src,
+-                                              pipe_stream_output_info *dst){
++                                              pipe_stream_output_info *dst,bool hardware_tes){
+     mesh::feedback::Packing plan;
+-    const auto result=plan.build(*src);
++    const auto result=plan.build(*src,hardware_tes);
+     if(result==CAPTURE_PACK)*dst=plan.dense;
+     return result;
+ }
+--- a/src/gallium/drivers/v3d/patches/interleave.hpp
++++ b/src/gallium/drivers/v3d/patches/interleave.hpp
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: MIT
+ #pragma once
+ #include "scatter.hpp"
++#include "common/v3d_limits.h"
+ 
+ namespace mesh::feedback {
+ // Direct (non-GS, no restart) writes one record per decomposed vertex,
+@@ -20,21 +21,25 @@
+ struct Packing {
+     pipe_stream_output_info layout{},dense{};
+     unsigned slot[PIPE_MAX_SO_BUFFERS]{},count{};
+-    capture_plan build(const pipe_stream_output_info &src){
++    capture_plan build(const pipe_stream_output_info &src,bool hardware_tes=false){
+         if(!src.num_outputs||src.num_outputs>PIPE_MAX_SO_OUTPUTS)return CAPTURE_BAD;
+         unsigned used[PIPE_MAX_SO_BUFFERS]={},words=0;
+         bool inactive_stride=false;
++        // The native TES can halve its SIMD width when the feedback
++        // payload plus the fixed-function header exceeds 16 VPM sectors.
++        // Keep the generated VS, ordinary VS, GS and scatter paths bounded.
++        const unsigned limit=hardware_tes ? V3D_MAX_TS_INPUTS : 64;
+         for(unsigned j=0;j<src.num_outputs;++j){
+             const auto &v=src.output[j];
+             const unsigned i=v.output_buffer;
+             if(i>=PIPE_MAX_SO_BUFFERS||v.stream||!v.num_components||
+-               v.num_components+v.start_component>4||src.stride[i]>64||
++               v.num_components+v.start_component>4||src.stride[i]>limit||
+                v.dst_offset<used[i]||v.dst_offset+v.num_components>src.stride[i])
+                 return CAPTURE_BAD;
+             used[i]=v.dst_offset+v.num_components;
+             words+=v.num_components;
+         }
+-        if(words>64)return CAPTURE_BAD;
++        if(words>limit)return CAPTURE_BAD;
+         for(unsigned i=0;i<PIPE_MAX_SO_BUFFERS;++i){
+             if(!used[i]){
+                 // A skip-only slot contributes no captured vertices. Keep
+@@ -55,7 +60,10 @@
+         dense=layout;
+         // Bound every target to the shortest whole primitive, even
+         // when multiple interleaved buffers have no internal gaps.
+-        return compact(dense)||inactive_stride||count!=1||slot[0]?CAPTURE_PACK:CAPTURE_DIRECT;
++        if(!compact(dense)&&!inactive_stride&&count==1&&slot[0]==0)return CAPTURE_DIRECT;
++        if(words>64)return CAPTURE_BAD;
++        for(unsigned i=0;i<count;++i)if(layout.stride[i]>64)return CAPTURE_BAD;
++        return CAPTURE_PACK;
+     }
+ };
+ 
+--- a/src/gallium/drivers/v3d/v3d_program.c
++++ b/src/gallium/drivers/v3d/v3d_program.c
+@@ -681,7 +681,9 @@
+         for (unsigned i = 0; i < output->num_outputs; i++)
+                 streams |= output->output[i].stream != 0;
+         if (output->num_outputs && !streams && v3d_context(pctx)->patches.capture) {
+-                enum capture_plan plan = v3d_pack_stream_output(output, &dense);
++                const bool hardware_tes = cso->type == PIPE_SHADER_IR_NIR &&
++                        cso->ir.nir->info.stage == MESA_SHADER_TESS_EVAL;
++                enum capture_plan plan = v3d_pack_stream_output(output, &dense, hardware_tes);
+                 if (plan == CAPTURE_BAD) {
+                         if (cso->type == PIPE_SHADER_IR_NIR)
+                                 ralloc_free(cso->ir.nir);

@@ -25,9 +25,11 @@ The program checks the SHA-256 of the upstream archive before unpacking, checks 
 
 | Directory | Source selection |
 | --- | --- |
-| pi5/pi5-control | Pi V3DV grouping control |
+| pi5/pi5-base | Pi base before provider-specific changes, corresponding to the de4ef023 export |
+| pi5/pi5-control | Pi V3DV grouping control with the draw counter fix |
+| pi5/pi5-dense | Isolated tessellation experiment with a known regression in its widening prerequisite |
 | pi5/pi5-v3dv | Experimental Vulkan series |
-| pi5/pi5-gallium | V3D OpenGL and EGL |
+| pi5/pi5-gallium | Experimental V3D OpenGL and EGL series including the widening change |
 | pi5/pi5-rusticl | Separate Pi OpenCL series |
 | intel/intel-joint-v | Joint V desktop graphics through patch 17 |
 | intel/intel-bs | Experimental graphics through patch 39 |

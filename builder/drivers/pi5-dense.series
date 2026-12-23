@@ -1,0 +1,3 @@
+pick 2f49c12838199181288822640011ba44d4cc4f34b060868308c38c1a16dd4ccf components/mesa/pi5/perf/bundle/standards-1219/focus/defaults/wide-interface/gl/wide.patch
+tree f87247f8348f5a309ed790cc208694555bafcf9a
+pick d2f868cc2beccbd6478b0c35a52d4ff6361bedb72591d89a58bee03db02ab881 components/mesa/pi5/khronos/five/tess/dense/dense.patch

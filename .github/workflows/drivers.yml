@@ -34,6 +34,15 @@ jobs:
           if "$RUNNER_TEMP/source" pi5 "$RUNNER_TEMP/intel.tgz" "$RUNNER_TEMP/wrong" 2>"$RUNNER_TEMP/rejection"; then exit 1; fi
           grep 'checksum for' "$RUNNER_TEMP/rejection"
           test ! -e "$RUNNER_TEMP/wrong/verified"
+      - name: Check Pi tessellation controls
+        run: |
+          cd components/mesa/pi5
+          controls=khronos/five/tess/controls
+          sha256sum -c "$controls/guards.sha"
+          (cd "$controls" && sha256sum -c SHA256SUMS)
+          (cd "$controls/../dense" && sha256sum -c SHA256SUMS)
+          rustc --edition 2021 --test -Dwarnings "$controls/verify.rs" -o "$RUNNER_TEMP/controls"
+          "$RUNNER_TEMP/controls"
       - name: Verify the Haswell sources and the separate Iris88 export
         run: |
           overlay="$PWD/components/intel/mesa/iris-bs"
