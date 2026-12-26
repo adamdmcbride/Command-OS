@@ -257,12 +257,29 @@ static string graphics_env(bool pi) {
     if(pi)env+="set +a\n";
     return env;
 }
+// New Arch headers select Expat 2.9 symbols absent from the pinned SteamOS
+// roots. Use Mesa's own widening wrappers on all three target ABIs. Limit
+// this to the exported build trees, after the unmodified source replay.
+static void steam_expat(Path src,bool pi) {
+    for(auto file:{"src/util/xmlconfig.c",pi?"src/broadcom/cle/v3d_decoder.c":"src/intel/decoder/intel_decoder.c"}) {
+        auto text=read_text(src/file);
+        const string check="XML_MAJOR_VERSION == 2 && XML_MINOR_VERSION < 9";
+        auto pos=text.find(check);
+        require(pos!=string::npos && text.find(check,pos+1)==string::npos &&
+                text.find("XML_GetCurrentLineNumber64(p) (uint64_t) XML_GetCurrentLineNumber(p)",pos)!=string::npos,
+                "review Mesa Expat compatibility in "+string(file));
+        text.replace(pos,check.size(),"XML_MAJOR_VERSION == 2");
+        write_text(src/file,text);
+    }
+}
 static void build_public_mesa(bool pi,Path dir,Path out,Path root) {
     auto src=out/"mesa",build=out/"mesa-build";
     if(board_build()) {
         run({"g++","-std=c++20","builder/drivers/main.cpp","-o",out/"driver-source"});
         run({out/"driver-source",pi?"pi5":"intel",dir/"mesa-27.tar.gz",src});
         src/=pi?"pi5-gallium":"intel-joint-v";
+        steam_expat(src,pi);
+        if(pi)steam_expat(out/"mesa/pi5-v3dv",true);
     } else {
         fs::create_directory(src);
         run({"tar","-xf",dir/"mesa.tar.xz","--strip-components=1","-C",src});

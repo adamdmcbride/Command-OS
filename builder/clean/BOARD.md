@@ -61,7 +61,10 @@ rejects prebuilt Command Mesa archives.
   with the matching module tree. The image builder checks installed modules,
   version strings and the contents of the boot partition.
 * [Mesa replay](../drivers/README.md) checks each source series and reverses
-  it to its starting tree. Only the selected trees supply runtime graphics.
+  it to its starting tree. After verification, the build selects Mesa's own
+  Expat compatibility wrappers in each exported tree. SteamOS lacks the
+  64-bit location symbols introduced in Expat 2.9. The wrappers call the
+  existing API and widen its result. Only the selected trees supply runtime graphics.
   The loader probe checks symbol ownership under the ordinary desktop UID.
   The board build compares graphics hashes on a read-only remount.
 * Look under `/usr/share/doc/command-os-pi5` or `/usr/share/doc/command-os-intel`

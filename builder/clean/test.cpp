@@ -37,6 +37,18 @@ static void menu_checks(Path root) {
     require(!fs::exists(target),"vendor icon already present");
 }
 static void kernel_checks(Path tmp) {
+    const string guard="XML_MAJOR_VERSION == 2 && XML_MINOR_VERSION < 9";
+    for(bool pi:{true,false}) {
+        auto src=tmp/(pi?"v3d":"crocus");
+        auto decoder=src/(pi?"src/broadcom/cle/v3d_decoder.c":"src/intel/decoder/intel_decoder.c");
+        auto config=src/"src/util/xmlconfig.c";
+        for(auto file:{config,decoder})
+            write_text(file,"#if "+guard+"\n# define XML_GetCurrentLineNumber64(p) (uint64_t) XML_GetCurrentLineNumber(p)\n#endif\n");
+        steam_expat(src,pi);
+        for(auto file:{config,decoder})
+            require(read_text(file).starts_with("#if XML_MAJOR_VERSION == 2\n"),"wrong Expat ABI");
+        refused([&]{steam_expat(src,pi);});
+    }
     auto package=tmp/"board";
     write_text(package/"release",board_release(true)+"\n");
     write_text(package/"source","wrong tree\n");
