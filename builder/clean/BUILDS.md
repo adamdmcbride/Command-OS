@@ -7,6 +7,26 @@ checkout nor the initial download cache contains a private graphics package.
 Linux runs the builder. SteamOS, KDE Plasma, Omarchy and Gamescope come
 from the image recipe.
 
+## Custom kernels and graphics
+
+Both [board images](BOARD.md) reached final disk verification from public
+commit [b0228ab](https://github.com/adamdmcbride/Command-OS/commit/b0228ab0db68a791ac7a6d4ed67da70b7c91da0e).
+The first attempts had linked to an Expat API missing from SteamOS. This
+build used Mesa's older API wrappers and checked the resulting libraries
+under the desktop UID with the image's loaders.
+
+| Native environment | Disk and kernel | Bytes | SHA-256 of this run's disk |
+| --- | --- | ---: | --- |
+| Omarchy ARM64 | [Pi r28 assembly](https://github.com/adamdmcbride/Command-OS/actions/runs/51903308643) | 21,747,466,240 | `1225699a231a86b6b4f597562643c4e70fbc356489f13176233f5dd922b81ebf` |
+| Arch Linux x86-64 multilib | [Intel HSW14 assembly and recovery](https://github.com/adamdmcbride/Command-OS/actions/runs/51903005570) | 21,748,514,816 | `b7c19c34830db1926801b670b01dd124d57350f26ddf70a84e43339fbb64550f` |
+
+The Pi loaded V3D and V3DV. The subsequent virtual boot selected the disk's
+own r28 kernel and reached the SteamOS root. That run failed because the
+service check did not report the expected Steam Gaming Mode unit marker.
+The Intel build loaded Crocus, HasVK and the Gamescope layer at both widths.
+Three UEFI VM boots verified that the previous root returned and both saves
+survived. Neither result qualifies the physical desktop or GPU.
+
 ## SteamOS 3.9.10 on Intel and Frame 0.5.11 on Pi
 
 Both native builds used [ec620ba](https://github.com/adamdmcbride/Command-OS/commit/ec620baa11b50ec482390c74ed6a87e52ef9f151).

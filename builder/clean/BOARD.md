@@ -76,3 +76,21 @@ rejects prebuilt Command Mesa archives.
 The exported Rusticl trees and optional OpenCL loader remain separate.
 Experimental Intel BS, BW and wait changes, the D0-only AXI device tree
 fragment and synthetic DRM test devices are excluded from the runtime selection.
+
+## Optional isolated graphics review
+
+Set `COMMAND_REVIEW_GRAPHICS=1` in the clean build environment to save
+`output/graphics-review` alongside the disk. It contains only selected Mesa
+libraries, relative library aliases, EGL and Vulkan manifests, notices and
+checksums. Run `sha256sum -c SHA256SUMS` there before testing. The DRI
+loader and Gallium library must stay together. Keep the host configuration
+unchanged. A temporary test environment needs the intended graphics prefix
+at `/opt/command-os/graphics` and its own loader selection.
+
+In Actions, leave `review_certificate` blank for normal builds. A reviewer
+can supply a base64-encoded **public** PEM certificate for a single run.
+After the VM checks pass the job records the commit, run, target and disk
+hash, then encrypts the review archive to that certificate using OpenSSL CMS.
+Only the encrypted archive is uploaded, with one-day retention. Use an
+anonymous, disposable certificate. Keep its private key off GitHub. Neither
+the certificate nor the key is needed for disk assembly.
