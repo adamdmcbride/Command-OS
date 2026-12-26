@@ -83,13 +83,18 @@ int main(int argc,char **argv) try {
     run({"bash","-n","builder/verify-boot.sh"});
     require(read_text("builder/verify-boot.sh").find("COMMAND-OS-BOOT-CHECK PASS")!=string::npos,
             "missing Pi boot verifier");
+    const auto intel=release(false);
+    const string prefix="https://holo-images.steamos.cloud/steamdeck/20261217.1/steamdeck-20261217.1-3.9.10";
+    require(intel.store==prefix+".castr" && intel.files.at(0).url==prefix+".raucb" &&
+            intel.files.at(1).url=="https://iso.omarchy.org/omarchy-4.6.3-x86.iso","mixed Intel inputs");
     auto vendor=tmp/"vendor",etc=vendor/"etc/os-release",usr=vendor/"usr/lib/os-release";
     string frame="ID=steamos\nBUILD_ID=20261201.6121205\n";
-    string deck="ID=\"steamos\"\nBUILD_ID=20261208.2";
+    string deck="ID=\"steamos\"\nBUILD_ID=20261217.1";
     write_text(usr,frame);
     write_text(etc,deck);
     require(vendor_release(vendor,true)==frame && vendor_release(vendor,false)==deck,"vendor selection");
-    for(auto invalid:{deck+"0",deck+"\nBUILD_ID=20261208.2",string("ID=arch\nBUILD_ID=20261208.2")}) {
+    for(auto invalid:{deck+"0",deck+"\nBUILD_ID=20261217.1",string("ID=arch\nBUILD_ID=20261217.1"),
+                      string("ID=steamos\nBUILD_ID=20261208.2")}) {
         write_text(etc,invalid);
         refused([&]{vendor_release(vendor,false);});
     }

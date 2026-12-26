@@ -45,6 +45,7 @@ inline std::vector<GamescopeSource> gamescope_sources() {
          "subprojects/FidelityFX-SDK","LICENSE.txt"}
     };
 }
+inline constexpr char intel_build[] = "20261217.1";
 struct Release {
     std::string arch, index, store, root, capsule;
     std::vector<Asset> files;
@@ -74,13 +75,14 @@ inline Release release(bool pi) {
         frame.files.push_back(valve_helpers());
         return frame;
     }
+    const std::string deck = std::string("https://holo-images.steamos.cloud/steamdeck/") +
+        intel_build + "/steamdeck-" + intel_build + "-3.9.10";
     return {
-        "x86_64","5503f8a7a2ef103634083fa91401268096828da02e97774bcdd41451d12094b0",
-        "https://holo-images.steamos.cloud/steamdeck/20261208.2/steamdeck-20261208.2-3.9.8.castr",
-        "4e203ee5180ae7776cf62dcf7b01914489cb67ef1f2d90f8339402270bb6005e",
-        "86f2aeaa04fd351f8ef108e0423de6fa8f10852a088a830ef4f5ddfad9b49ca3", {
-        {"base.raucb","e9c1574e23732bd2b7dc6e29fc45b37379167db6dfd794675b093e51305ae4cc",
-         "https://holo-images.steamos.cloud/steamdeck/20261208.2/steamdeck-20261208.2-3.9.8.raucb"},
-        {"omarchy.iso","9421056d1963885737e2748ccd8e4c64776a04c335588c8dd70c97b621d4a594",
-         "https://iso.omarchy.org/omarchy-4.6.1-x86.iso"},mesa}};
+        "x86_64","5112c885b0ae7963acb9c69ad35c30d0d588856ff9c91e6859d6e004f32f67ef",
+        deck+".castr",
+        "bef2ee825c04bcad71f6b50feb9c7e663baf66f9bfce20350d7314102f3db92f",
+        "45ca9ef8d71c62fc2cf16742900509b3c9361e753f62cfcc7dea9d14a0af0e9c", {
+        {"base.raucb","d11191c6e0ad55258c3842e1f182cda1f8ca5d26b0c489204ec84075700af848",deck+".raucb"},
+        {"omarchy.iso","c96912857727a267c074d984a5a6c86a3aa0665dd790a410ac64c2bc88472272",
+         "https://iso.omarchy.org/omarchy-4.6.3-x86.iso"},mesa}};
 }

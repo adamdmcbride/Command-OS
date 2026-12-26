@@ -12,6 +12,11 @@ private to the builder.
 
 These are generic builds. They use Valve's public binary OS, firmware and
 Steam client, publicly downloadable Omarchy, and [pinned sources](inputs.hpp).
+Intel pairs [SteamOS 3.9.10 build 20261217.1](https://holo-images.steamos.cloud/steamdeck/20261217.1/steamdeck-20261217.1-3.9.10.manifest.json)
+with [Omarchy 4.6.3 for x86-64](https://github.com/omacom/omarchy/releases/tag/v4.6.3).
+Use a fresh cache for a new release. The Intel builder checks the update bundle,
+chunk index, reconstructed root, ISO and embedded Omarchy filesystem separately.
+The root hash also matches the 5 GiB rootfs-A partition of Valve's full disk image.
 The Pi uses the Pi OS 6.18.65 4 KiB kernel and the Mac uses Valve Neptune 7.2.
 Both support an optional [graphics package](COMMAND-MESA.md). Without a
 package the public workflow builds Mesa 26.3.2 locally. Both paths configure

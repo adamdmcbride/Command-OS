@@ -116,7 +116,7 @@ static string vendor_release(const Path& root,bool pi) {
         return value;
     };
     auto id=field("ID"),build=field("BUILD_ID");
-    require(id=="steamos" && build==(pi?"20261201.6121205":"20261208.2"),
+    require(id=="steamos" && build==(pi?"20261201.6121205":intel_build),
             "unexpected vendor identity in "+file.string()+" ID="+id+" BUILD_ID="+build);
     return data;
 }

@@ -11,7 +11,7 @@ Start with the [clean checkout guide](builder/clean/README.md). It covers the na
 | Target | Architecture | Base and graphics |
 | --- | --- | --- |
 | `pi5` | ARM64 | SteamOS Frame 0.5.11, Raspberry Pi kernel, V3D, VC4 and V3DV |
-| `intel` | x86-64 | SteamOS 3.9.8, Valve Neptune kernel, Crocus and HasVK for both 64-bit and 32-bit applications |
+| `intel` | x86-64 | SteamOS 3.9.10, Omarchy 4.6.3, Valve Neptune kernel, Crocus and HasVK for both 64-bit and 32-bit applications |
 
 The default path compiles Mesa 26.3.2 from source. No personal disk image, SSH credentials or private driver package is required. Steam account setup is separate.
 

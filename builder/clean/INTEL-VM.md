@@ -44,7 +44,7 @@ vm=$2
 ovmf=$3
 [[ $SUDO_UID -gt 0 && $img = /* && -f $img && ! -L $img && $img != *,* ]]
 [[ $vm = /* && $vm != *,* && $ovmf = /* && $ovmf != *,* ]]
-[[ $(sha256sum <"$img" | cut -c1-64) = 4e203ee5180ae7776cf62dcf7b01914489cb67ef1f2d90f8339402270bb6005e ]]
+[[ $(sha256sum <"$img" | cut -c1-64) = bef2ee825c04bcad71f6b50feb9c7e663baf66f9bfce20350d7314102f3db92f ]]
 cd "$vm"
 mount -t tmpfs -o size=2100m,mode=755 tmpfs ram
 cd ram
