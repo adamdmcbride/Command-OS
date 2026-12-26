@@ -4,7 +4,10 @@
 #include <string>
 #include <vector>
 // Accept prior encodings only after checking extracted contents and modes.
-struct Asset { std::string name,sha,url; std::vector<std::string> alternatives{}; };
+struct Asset {
+    std::string name,sha,url;
+    std::vector<std::string> alternatives{}, mirrors{};
+};
 struct GamescopeSource { Asset archive; std::string destination,license; };
 inline std::vector<GamescopeSource> gamescope_sources() {
     return {
@@ -56,7 +59,9 @@ inline Asset valve_helpers() {
 }
 inline Release release(bool pi) {
     const Asset mesa{"mesa.tar.xz","a517285df253e605b5f5cb3ed600c2b2d44540e32ce46aa118d244bec89b103d",
-        "https://archive.mesa3d.org/mesa-26.3.2.tar.xz"};
+        "https://archive.mesa3d.org/mesa-26.3.2.tar.xz",{},
+        {"https://sources.buildroot.net/mesa3d/mesa-26.3.2.tar.xz",
+         "https://distfiles.alpinelinux.org/distfiles/v3.25/mesa-26.3.2.tar.xz"}};
     if (pi) {
         Release frame{
         "aarch64","17f6efc774bb56189d4228b42b9e711fed38be93550f68635cab2af07c937342",

@@ -70,19 +70,45 @@ static void verify(Path path,string digest,const vector<string>& alternatives={}
             "checksum mismatch "+path.string());
     cout<<"verified "<<string(hash,64)<<"  "<<path.filename()<<endl;
 }
-static void cached(Path dest,string pin,vector<string> command,bool fetch,bool redirect=false,const vector<string>& alternatives={}) {
+template<class Fetch>
+static void populate(Path dest,string pin,bool fetch,const vector<string>& alternatives,Fetch produce) {
     if(fetch && !fs::exists(fs::symlink_status(dest))) {
         Path part=dest.string()+".partial";
         require(!fs::exists(fs::symlink_status(part)),"inspect previous partial first: "+part.string());
-        if(!redirect) command.push_back(part);
-        run(command,redirect?part:Path{});
+        produce(part);
         verify(part,pin,alternatives);
         fs::rename(part,dest);
     } else verify(dest,pin,alternatives);
 }
+static void cached(Path dest,string pin,vector<string> command,bool fetch,bool redirect=false,const vector<string>& alternatives={}) {
+    populate(dest,pin,fetch,alternatives,[&](Path part) {
+        if(!redirect) command.push_back(part);
+        run(command,redirect?part:Path{});
+    });
+}
+template<class Download>
+static void asset_file(const Asset& a,Path dir,bool fetch,Download download) {
+    populate(dir/a.name,a.sha,fetch,a.alternatives,[&](Path part) {
+        // Only a transfer failure can select a mirror. A completed download
+        // with the wrong digest remains a hard stop, as does an old partial.
+        for(size_t i=0;;++i) {
+            const auto& url=i?a.mirrors.at(i-1):a.url;
+            try { download(url,part); return; }
+            catch(const runtime_error&) {
+                if(i==a.mirrors.size()) throw;
+                if(fs::is_regular_file(fs::symlink_status(part))) fs::remove(part);
+                require(!fs::exists(fs::symlink_status(part)),"unexpected partial "+part.string());
+                cerr<<"transfer failed for "<<url<<", trying "<<a.mirrors[i]<<'\n';
+            }
+        }
+    });
+}
 static void inputs(const Release& r,Path dir,bool fetch) {
     for(auto &a:r.files)
-        cached(dir/a.name,a.sha,{"curl","-q","--proto","=https","--fail","--location","--retry","3",a.url,"-o"},fetch,false,a.alternatives);
+        asset_file(a,dir,fetch,[&](const string& url,Path part) {
+            run({"curl","-q","--proto","=https","--fail","--location","--connect-timeout","20",
+                 "--retry",a.mirrors.empty()?"3":"1",url,"-o",part});
+        });
     auto index=dir/"rootfs.img.caibx";
     cached(index,r.index,{"unsquashfs","-cat",dir/"base.raucb","rootfs.img.caibx"},fetch,true);
     cached(dir/"root.img",r.root,{"desync","extract","-k","-n","8","--error-retry","7","--store",r.store,index},fetch);

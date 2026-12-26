@@ -64,6 +64,7 @@ jobs:
             docker export "$container" | sudo tar -xpf - -C "$stage"
             docker rm "$container"
           fi
+          sudo chown root:root "$stage"
           sudo cp --remove-destination -L /etc/resolv.conf "$stage/etc/resolv.conf"
           sudo mkdir -p "$stage/src"
           sudo ln -sfn /proc/self/mounts "$stage/etc/mtab"

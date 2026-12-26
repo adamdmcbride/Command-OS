@@ -246,6 +246,27 @@ int main(int argc,char **argv) try {
     auto example=tmp/"alternate";
     write_text(example,"abc");
     const string abc="ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    const Asset mirror{"sample",abc,"primary",{},{"secondary","last"}};
+    vector<string> attempts;
+    auto transfer=[&](const string& url,Path part) {
+        attempts.push_back(url);
+        require(!fs::exists(part),"previous transfer left bytes");
+        write_text(part,url=="last"?"abc":"ab");
+        if(url!="last") throw runtime_error("interrupted transfer");
+    };
+    asset_file(mirror,tmp,true,transfer);
+    asset_file(mirror,tmp,false,transfer);
+    asset_file(mirror,tmp,true,transfer);
+    require(attempts==vector<string>{"primary","secondary","last"} &&
+            read_text(tmp/mirror.name)=="abc","mirror order or cache reuse");
+    fs::remove(tmp/mirror.name);
+    attempts.clear();
+    refused([&]{asset_file(mirror,tmp,true,[&](string url,Path part) {
+        attempts.push_back(url);write_text(part,"bad");
+    });});
+    refused([&]{asset_file(mirror,tmp,true,transfer);});
+    require(attempts==vector<string>{"primary"} && !fs::exists(tmp/mirror.name) &&
+            read_text(tmp/"sample.partial")=="bad","reused unverified bytes");
     auto pin=release(true).root;
     verify(example,pin,{abc});
     verify(example,pin,{pin,abc});

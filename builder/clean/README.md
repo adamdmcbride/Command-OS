@@ -17,6 +17,9 @@ with [Omarchy 4.6.3 for x86-64](https://github.com/omacom/omarchy/releases/tag/v
 Use a fresh cache for a new release. The Intel builder checks the update bundle,
 chunk index, reconstructed root, ISO and embedded Omarchy filesystem separately.
 The root hash also matches the 5 GiB rootfs-A partition of Valve's full disk image.
+If Mesa's archive is unreachable, the builder tries Buildroot and Alpine
+in order. All three sources must match the same SHA-256. A checksum failure
+stops the build and leaves the partial download for inspection.
 The Pi uses the Pi OS 6.18.65 4 KiB kernel and the Mac uses Valve Neptune 7.2.
 Both support an optional [graphics package](COMMAND-MESA.md). Without a
 package the public workflow builds Mesa 26.3.2 locally. Both paths configure
