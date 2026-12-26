@@ -1,0 +1,169 @@
+diff --git a/src/egl/drivers/dri2/command_reusable.cpp b/src/egl/drivers/dri2/command_reusable.cpp
+index 471a86ff5d3f9fe5c6ae0478ffd94f2844fc8bc0..d94b5e39a65d3b2558cef5aa51d6ca74824b8e2a 100644
+--- a/src/egl/drivers/dri2/command_reusable.cpp
++++ b/src/egl/drivers/dri2/command_reusable.cpp
+@@ -117,8 +117,18 @@ int command_reusable_enqueue(pthread_mutex_t *mutex, pthread_cond_t *cond,
+     }
+     if (!enqueue(queue, command_ticket_execute, ticket)) {
+         delete ticket;
++        // A signal may have completed this wait while the queue was being
++        // consulted. Preserve even a signal followed immediately by reset.
++        int result = EGL_BAD_MATCH;
++        if (!pthread_mutex_lock(mutex)) {
++            if (*epoch != generation)
++                result = EGL_SUCCESS;
++            pthread_mutex_unlock(mutex);
++        } else {
++            result = EGL_BAD_ACCESS;
++        }
+         release(object);
+-        return EGL_BAD_MATCH;
++        return result;
+     }
+     return EGL_SUCCESS;
+ }
+diff --git a/src/gallium/drivers/crocus/crocus_order.cpp b/src/gallium/drivers/crocus/crocus_order.cpp
+index df0d5157a012e62032803610c88292e4c198a970..76292cd34e536ec4b939646e630f00d01eb6340a 100644
+--- a/src/gallium/drivers/crocus/crocus_order.cpp
++++ b/src/gallium/drivers/crocus/crocus_order.cpp
+@@ -127,12 +127,14 @@ crocus_order_direct(pipe_context *pipe, const pipe_draw_info *info,
+       single.has_user_indices = true;
+       single.index_bounds_valid = false;
+       single.index_bias_varies = false;
++      // Generated indices never contain a restart token. For an indexed
++      // source the walk below already removed the restart markers.
++      single.primitive_restart = false;
+       pipe_draw_start_count_bias piece{};
+       piece.count = vertices;
+       if (info->index_size) {
+          auto bytes = snapshot(pipe, info, draw);
+          if (!bytes && !client) return false;
+-         single.primitive_restart = false;
+          piece.index_bias = draw->index_bias;
+          hsw::walk(client ? client : bytes.get(), info->index_size, draw->count,
+                    info->primitive_restart, info->primitive_restart ? info->restart_index : 0, lines,
+@@ -169,7 +171,7 @@ crocus_order_direct(pipe_context *pipe, const pipe_draw_info *info,
+    // on the first primitive when the preceding draw used ordinary blending.
+    pipe_draw_start_count_bias piece = *draw;
+    piece.count = width;
+-   if (info->primitive_restart) {
++   if (info->index_size && info->primitive_restart) {
+       auto bytes = snapshot(pipe, info, draw);
+       if (!bytes && !client) return false;
+       pipe_draw_info single = *info;
+diff --git a/src/intel/vulkan_hasvk/anv_hsw_resident.cpp b/src/intel/vulkan_hasvk/anv_hsw_resident.cpp
+index b54d99359a6c41b2bdcce13bacf854b15c0b7221..357b63cd64a170ec75dc8a69c655e8399871e003 100644
+--- a/src/intel/vulkan_hasvk/anv_hsw_resident.cpp
++++ b/src/intel/vulkan_hasvk/anv_hsw_resident.cpp
+@@ -13,6 +13,7 @@ struct hsw_resident {
+    hsw_resident *next;
+    uint64_t base, size, capacity;
+    Page *pages;
++   size_t edit_begin, edit_end;
+ };
+ static bool fits(uint64_t start,uint64_t bytes,uint64_t limit){
+    return bytes && start<=limit && bytes<=limit-start;
+@@ -36,24 +37,37 @@ extern "C" void hsw_resident_forget(hsw_resident *list,uint64_t base,uint64_t sp
+    for(auto p=list;p;p=p->next)for(size_t i=0;i<p->size/HSW_RPAGE;i++){
+       auto &q=p->pages[i];
+       if(q.binding>=base && q.binding-base<span)q.binding=0;
++      /* A later commit must not resurrect a released backing page. */
++      if(q.edit && q.pending>=base && q.pending-base<span)q.pending=0;
+    }
+ }
+ extern "C" bool hsw_resident_stage(hsw_resident *p,uint64_t off,uint64_t bytes,uint64_t base,uint64_t length,uint64_t delta){
+    if(!p || (off|bytes|base|delta)%HSW_RPAGE || !fits(off,bytes,p->size))return false;
+    if(base && (!fits(base,length,p->capacity)||!fits(delta,bytes,length)))return false;
+    if(!base && (delta||length))return false;
+-   for(uint64_t d=0;d<bytes;d+=HSW_RPAGE){
+-      auto &q=p->pages[(off+d)/HSW_RPAGE];
+-      if(q.edit)return false;
+-      q.edit=true;q.pending=base?base+delta+d:0;
++   const size_t begin=off/HSW_RPAGE, end=begin+bytes/HSW_RPAGE;
++   /* Check only an overlapping interval. No prefix is staged on rejection. */
++   if(begin<p->edit_end && end>p->edit_begin){
++      for(size_t i=begin;i<end;i++)
++         if(p->pages[i].edit)return false;
+    }
++   for(size_t i=begin;i<end;i++){
++      auto &q=p->pages[i];
++      q.edit=true;
++      q.pending=base?base+delta+(i-begin)*HSW_RPAGE:0;
++   }
++   if(!p->edit_end || begin<p->edit_begin)p->edit_begin=begin;
++   if(end>p->edit_end)p->edit_end=end;
+    return true;
+ }
+ extern "C" void hsw_resident_finish(hsw_resident *list,bool publish){
+-   for(auto p=list;p;p=p->next)for(size_t i=0;i<p->size/HSW_RPAGE;i++){
+-      auto &q=p->pages[i];
+-      if(publish && q.edit)q.binding=q.pending;
+-      q.pending=0;q.edit=false;
++   for(auto p=list;p;p=p->next){
++      for(size_t i=p->edit_begin;i<p->edit_end;i++){
++         auto &q=p->pages[i];
++         if(publish && q.edit)q.binding=q.pending;
++         q.pending=0;q.edit=false;
++      }
++      p->edit_begin=p->edit_end=0;
+    }
+ }
+ // A one bit means *absent*. The kernel zeroes the BO and dense resources
+diff --git a/src/util/u_printf.c b/src/util/u_printf.c
+index c6e1f9829931679e0d1a43bb83fe697d1a206316..db614d769808a78f1b8ae3c889a7b7b4d2c9c825 100644
+--- a/src/util/u_printf.c
++++ b/src/util/u_printf.c
+@@ -239,7 +239,9 @@ u_printf_impl(FILE *out, const char *buffer, size_t buffer_size,
+           * PRI macro (e.g. PRIi64 → "li") without a second allocation. */
+          const size_t pri_headroom = 3;
+          size_t fmt_len = next_format - token;
+-         char *print_str = (char *)calloc(fmt_len + pri_headroom, sizeof(char*));
++         char *print_str = (char *)calloc(fmt_len + pri_headroom, sizeof(char));
++         if (!print_str)
++            return;
+          memcpy(print_str, token, fmt_len);
+          /* rebase spec_pos so we can use it with print_str */
+          spec_pos += format - token;
+@@ -289,12 +291,18 @@ u_printf_impl(FILE *out, const char *buffer, size_t buffer_size,
+              * the platform-correct PRI macro (e.g. PRIi8 for char). OpenCL
+              * long is 64 bits, but a host long can be 32 bits, so a 64-bit
+              * scalar gets the PRI macro in place of its l modifier too. */
+-            if (!is_float && (vec_pos != NULL || elmt_size == 8)) {
++            /* z and t describe the device ABI. Replace them using the
++             * recorded argument width, even for a 32-bit device on LP64.
++             * Only the local token changes, never embedded string offsets.
++             */
++            bool device_width = !vec_pos && spec_pos > 1 &&
++               (print_str[spec_pos - 1] == 'z' || print_str[spec_pos - 1] == 't');
++            if (!is_float && (vec_pos != NULL || elmt_size == 8 || device_width)) {
+                size_t slen = strlen(print_str);
+                char conv = print_str[slen - 1];
+                const char *pri = get_pri_conversion(elmt_size, conv);
+                if (pri) {
+-                  if (vec_pos == NULL && print_str[slen - 2] == 'l')
++                  if (device_width || (vec_pos == NULL && print_str[slen - 2] == 'l'))
+                      slen--;
+                   memcpy(&print_str[slen - 1], pri, strlen(pri) + 1);
+                }
+@@ -343,6 +351,10 @@ u_printf_impl(FILE *out, const char *buffer, size_t buffer_size,
+                      float v;
+                      memcpy(&v, &buffer[elmt_buf_pos], elmt_size);
+                      fprintf(out, print_str, v);
++                  } else if (is_signed) {
++                     int32_t v;
++                     memcpy(&v, &buffer[elmt_buf_pos], elmt_size);
++                     fprintf(out, print_str, v);
+                   } else {
+                      uint32_t v;
+                      memcpy(&v, &buffer[elmt_buf_pos], elmt_size);
+@@ -355,6 +367,10 @@ u_printf_impl(FILE *out, const char *buffer, size_t buffer_size,
+                      double v;
+                      memcpy(&v, &buffer[elmt_buf_pos], elmt_size);
+                      fprintf(out, print_str, v);
++                  } else if (is_signed) {
++                     int64_t v;
++                     memcpy(&v, &buffer[elmt_buf_pos], elmt_size);
++                     fprintf(out, print_str, v);
+                   } else {
+                      uint64_t v;
+                      memcpy(&v, &buffer[elmt_buf_pos], elmt_size);

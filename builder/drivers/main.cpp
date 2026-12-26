@@ -127,7 +127,8 @@ int main(int argc, char** argv) try {
             "ea1c397de99e2d4315b78510a6d502c0a655c241",
             {{"intel-joint-v", "a8bfb406d19f1c2695c53086aa00f5a0c203dee3"},
              {"intel-bs", "773539d0eaac21255e4a0abecd4aea7d15031716",
-              {{"intel-bw", "3b213d56a7cfab65245ef83cceb91a79d361a2c8"}}},
+              {{"intel-bw", "3b213d56a7cfab65245ef83cceb91a79d361a2c8",
+                {{"intel-waits","b79e768fbc13b92289d50586f68cce83d653b98f"}}}}},
              {"intel-rusticl", "b07cb0e3d47a5d86e47841f99b57d52f0e5d3b21"}});
     } else throw runtime_error("unknown target");
     return 0;

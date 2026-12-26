@@ -1,0 +1,631 @@
+diff --git a/src/egl/drivers/dri2/command_reusable.cpp b/src/egl/drivers/dri2/command_reusable.cpp
+index d94b5e39a65d3b2558cef5aa51d6ca74824b8e2a..5b3d47977b41777c90af6a90ae28f6cd447e9a84 100644
+--- a/src/egl/drivers/dri2/command_reusable.cpp
++++ b/src/egl/drivers/dri2/command_reusable.cpp
+@@ -34,12 +34,8 @@ int command_reusable_set(pthread_mutex_t *mutex, pthread_cond_t *cond,
+     return rc;
+ }
+ 
+-int command_reusable_wait(pthread_mutex_t *mutex, pthread_cond_t *cond,
+-                          const uint64_t *epoch, const unsigned *state,
+-                          uint64_t timeout, void (*flush)(void)) {
+-    const bool forever = timeout == EGL_FOREVER;
+-    timespec end{};
+-    if (!forever && timeout) {
++static bool deadline(uint64_t timeout, timespec &end) {
++    if (timeout != EGL_FOREVER && timeout) {
+         if (clock_gettime(CLOCK_MONOTONIC, &end)) return EGL_FALSE;
+         end.tv_nsec += static_cast<long>(timeout % 1000000000u);
+         const uint64_t seconds = timeout / 1000000000u + end.tv_nsec / 1000000000L;
+@@ -48,7 +44,15 @@ int command_reusable_wait(pthread_mutex_t *mutex, pthread_cond_t *cond,
+         if (seconds > uint64_t(max - end.tv_sec)) end = {max, 999999999L};
+         else end.tv_sec += static_cast<time_t>(seconds);
+     }
+-    if (pthread_mutex_lock(mutex)) return EGL_FALSE;
++    return true;
++}
++
++int command_reusable_wait(pthread_mutex_t *mutex, pthread_cond_t *cond,
++                          const uint64_t *epoch, const unsigned *state,
++                          uint64_t timeout, void (*flush)(void)) {
++    const bool forever = timeout == EGL_FOREVER;
++    timespec end{};
++    if (!deadline(timeout, end) || pthread_mutex_lock(mutex)) return EGL_FALSE;
+     const uint64_t start = *epoch;
+     // A flush can run a signal followed immediately by a reset. Snapshot
+     // the epoch before calling the driver and never hold the mutex across it.
+@@ -83,16 +87,32 @@ struct command_ticket {
+     void (*release)(void *);
+ };
+ 
+-static void command_ticket_execute(void *opaque) {
++void command_ticket_discard(void *opaque) {
+     auto *ticket = static_cast<command_ticket *>(opaque);
+-    pthread_mutex_lock(ticket->lock);
+-    while (ticket->before == *ticket->epoch)
+-        pthread_cond_wait(ticket->changed, ticket->lock);
+-    pthread_mutex_unlock(ticket->lock);
+     ticket->release(ticket->object);
+     delete ticket;
+ }
+ 
++int command_ticket_wait(void *opaque, uint64_t timeout) {
++    auto *t = static_cast<command_ticket *>(opaque);
++    timespec end{};
++    if (!deadline(timeout, end) || pthread_mutex_lock(t->lock)) return 0;
++    while (t->before == *t->epoch && timeout) {
++        const int rc = timeout == EGL_FOREVER
++            ? pthread_cond_wait(t->changed, t->lock)
++            : pthread_cond_timedwait(t->changed, t->lock, &end);
++        if (rc) break;
++    }
++    const bool ready = t->before != *t->epoch;
++    pthread_mutex_unlock(t->lock);
++    return ready;
++}
++
++static void command_ticket_execute(void *opaque) {
++    command_ticket_wait(opaque, EGL_FOREVER);
++    command_ticket_discard(opaque);
++}
++
+ // Takes one reference in all cases. An accepted enqueue owns the reference.
+ int command_reusable_enqueue(pthread_mutex_t *mutex, pthread_cond_t *cond,
+                              const uint64_t *epoch, const unsigned *state,
+diff --git a/src/egl/drivers/dri2/command_reusable.h b/src/egl/drivers/dri2/command_reusable.h
+index b415da326778138c67ce8f55f38279ebffbba1bd..c044bbe905cf57a74244f867d169c083b66d9ae0 100644
+--- a/src/egl/drivers/dri2/command_reusable.h
++++ b/src/egl/drivers/dri2/command_reusable.h
+@@ -6,6 +6,8 @@
+ extern "C" {
+ #endif
+ typedef int (*command_queue_fn)(void *, void (*)(void *), void *);
++int command_ticket_wait(void *, uint64_t);
++void command_ticket_discard(void *);
+ int command_reusable_enqueue(pthread_mutex_t *, pthread_cond_t *, const uint64_t *, const unsigned *,
+                              void *, void (*)(void *), void *, command_queue_fn);
+ int command_reusable_init(pthread_mutex_t *, pthread_cond_t *);
+diff --git a/src/egl/drivers/dri2/egl_dri2.c b/src/egl/drivers/dri2/egl_dri2.c
+index 2648a6591cc0c278ab4e4ac504f1a2de395532a5..a90519690fc5b959c7f654f14ad6f4827f180d45 100644
+--- a/src/egl/drivers/dri2/egl_dri2.c
++++ b/src/egl/drivers/dri2/egl_dri2.c
+@@ -3043,7 +3043,9 @@ command_drop_reusable(void *object)
+ static int
+ command_driver_enqueue(void *queue, void (*execute)(void *), void *data)
+ {
+-   return dri_queue_reusable_wait(queue, execute, data);
++   return dri_queue_reusable_wait_with_cleanup(queue, execute,
++                                               command_ticket_wait,
++                                               command_ticket_discard, data);
+ }
+ static EGLint
+ dri2_server_wait_sync(struct _egl_display *disp, struct _egl_sync *sync)
+diff --git a/src/gallium/drivers/llvmpipe/lp_clear.c b/src/gallium/drivers/llvmpipe/lp_clear.c
+index c8f1cca537c543698ebd491c7853f2c41b6c5499..e75a6f10b8e14e4c89f558d145121995d02248da 100644
+--- a/src/gallium/drivers/llvmpipe/lp_clear.c
++++ b/src/gallium/drivers/llvmpipe/lp_clear.c
+@@ -55,6 +55,7 @@ llvmpipe_clear(struct pipe_context *pipe,
+                double depth,
+                unsigned stencil)
+ {
++   lp_before_execution(pipe);
+    struct llvmpipe_context *llvmpipe = llvmpipe_context(pipe);
+ 
+    if (!llvmpipe_check_render_cond(llvmpipe))
+diff --git a/src/gallium/drivers/llvmpipe/lp_context.c b/src/gallium/drivers/llvmpipe/lp_context.c
+index 60cd97eb792bab69405e81b0d222ff57f6ce6fcb..bb28d73cca046dcf1d4ba9ca54e885403438965b 100644
+--- a/src/gallium/drivers/llvmpipe/lp_context.c
++++ b/src/gallium/drivers/llvmpipe/lp_context.c
+@@ -50,6 +50,85 @@
+ #include "lp_setup.h"
+ #include "lp_screen.h"
+ #include "lp_fence.h"
++#include "util/os_time.h"
++
++/* A single sync ticket can be present in multiple context queues. */
++struct lp_wait_token {
++   int refs;
++   int (*wait)(void *, uint64_t);
++   void (*discard)(void *);
++   void *data;
++};
++
++/* The list is immutable after insertion. A fence captures exactly the
++ * dependencies that precede it, including signals followed by resets. */
++struct lp_server_wait {
++   struct lp_server_wait *next;
++   int refs;
++   struct lp_wait_token *token;
++};
++
++static bool
++lp_defer_server_wait(struct pipe_context *pipe, int (*wait)(void *, uint64_t),
++                     void (*discard)(void *), void *data)
++{
++   struct llvmpipe_context *lp = llvmpipe_context(pipe);
++   struct lp_server_wait *entry = malloc(sizeof(*entry));
++   if (!entry)
++      return false;
++   struct lp_wait_token *token = malloc(sizeof(*token));
++   if (!token) {
++      free(entry);
++      return false;
++   }
++   /* Bound growth in applications that emit only waits and fences. */
++   if (lp->wait_head && lp_server_ready(lp->wait_head, 0))
++      lp_drain_server_waits(lp, true);
++   *token = (struct lp_wait_token){1, wait, discard, data};
++   *entry = (struct lp_server_wait){lp->wait_head, 1, token};
++   lp->wait_head = entry;
++   return true;
++}
++
++void
++lp_server_release(struct lp_server_wait *entry)
++{
++   while (entry && p_atomic_dec_zero(&entry->refs)) {
++      struct lp_server_wait *next = entry->next;
++      if (p_atomic_dec_zero(&entry->token->refs)) {
++         entry->token->discard(entry->token->data);
++         free(entry->token);
++      }
++      free(entry);
++      entry = next;
++   }
++}
++
++bool
++lp_server_ready(struct lp_server_wait *entry, uint64_t timeout)
++{
++   const bool timed = timeout && timeout != OS_TIMEOUT_INFINITE;
++   const int64_t start = timed ? os_time_get_nano() : 0;
++   for (; entry; entry = entry->next) {
++      uint64_t left = timeout;
++      if (timed) {
++         uint64_t elapsed = os_time_get_nano() - start;
++         left = elapsed >= timeout ? 0 : timeout - elapsed;
++      }
++      if (!entry->token->wait(entry->token->data, left))
++         return false;
++   }
++   return true;
++}
++
++void
++lp_drain_server_waits(struct llvmpipe_context *lp, bool discard)
++{
++   if (!discard)
++      lp_server_ready(lp->wait_head, OS_TIMEOUT_INFINITE);
++   lp_server_release(lp->wait_head);
++   lp->wait_head = NULL;
++}
+ 
+ static void
+ llvmpipe_destroy(struct pipe_context *pipe)
+@@ -58,6 +137,7 @@ llvmpipe_destroy(struct pipe_context *pipe)
+    struct llvmpipe_screen *lp_screen = llvmpipe_screen(pipe->screen);
+    uint i;
+ 
++   lp_drain_server_waits(llvmpipe, true);
+    llvmpipe_finish(pipe, __func__);
+ 
+    mtx_lock(&lp_screen->ctx_mutex);
+@@ -129,9 +209,59 @@ do_flush(struct pipe_context *pipe,
+          unsigned flags)
+ {
+    llvmpipe_flush(pipe, fence, __func__);
++   struct llvmpipe_context *lp = llvmpipe_context(pipe);
++   if (fence && *fence && lp->wait_head) {
++      /* Never attach to a rasterizer-owned fence. Another context can
++       * receive that same fence. Only the requesting context inherits
++       * these dependencies. A fence must be creatable before signaling. */
++      struct lp_fence *wrapper = lp_fence_create(0);
++      if (!wrapper) {
++         pipe->screen->fence_reference(pipe->screen, fence, NULL);
++         return;
++      }
++      wrapper->issued = true;
++      wrapper->prior = (struct lp_fence *)*fence;
++      wrapper->waits = lp->wait_head;
++      p_atomic_inc(&wrapper->waits->refs);
++      *fence = (struct pipe_fence_handle *)wrapper;
++   }
+ }
+ 
+ 
++/* Flatten a cross-context dependency instead of recursively retaining
++ * wrapper fences. Never insert a ticket twice into a context. */
++static void
++lp_inherit_waits(struct llvmpipe_context *lp, struct lp_server_wait *source)
++{
++   if (!source || source == lp->wait_head)
++      return;
++   if (!lp->wait_head) {
++      p_atomic_inc(&source->refs);
++      lp->wait_head = source;
++      return;
++   }
++   struct lp_server_wait *original = lp->wait_head;
++   for (; source; source = source->next) {
++      struct lp_server_wait *p = original;
++      while (p && p->token != source->token)
++         p = p->next;
++      if (p == source)
++         break; /* Shared suffix */
++      if (p || source->token->wait(source->token->data, 0))
++         continue;
++      struct lp_server_wait *entry = malloc(sizeof(*entry));
++      if (!entry) {
++         /* Gallium fence_server_sync has no error return. Preserve
++          * ordering under allocation failure with a synchronous wait. */
++         lp_server_ready(source, OS_TIMEOUT_INFINITE);
++         return;
++      }
++      p_atomic_inc(&source->token->refs);
++      *entry = (struct lp_server_wait){lp->wait_head, 1, source->token};
++      lp->wait_head = entry;
++   }
++}
++
+ static void
+ llvmpipe_fence_server_sync(struct pipe_context *pipe,
+                            struct pipe_fence_handle *fence,
+@@ -140,7 +270,11 @@ llvmpipe_fence_server_sync(struct pipe_context *pipe,
+    struct lp_fence *f = (struct lp_fence *)fence;
+    assert(!value);
+ 
+-   if (!f->issued)
++   if (f->prior) {
++      lp_inherit_waits(llvmpipe_context(pipe), f->waits);
++      f = f->prior;
++   }
++   if (!f->issued || lp_fence_signalled(f))
+       return;
+    lp_fence_wait(f);
+ }
+@@ -177,6 +311,7 @@ llvmpipe_render_condition_mem(struct pipe_context *pipe,
+ static void
+ llvmpipe_texture_barrier(struct pipe_context *pipe, unsigned flags)
+ {
++   lp_before_execution(pipe);
+    llvmpipe_finish(pipe, "barrier");
+ }
+ 
+@@ -296,6 +431,7 @@ llvmpipe_create_context(struct pipe_screen *screen, void *priv,
+    llvmpipe->pipe.render_condition_mem = llvmpipe_render_condition_mem;
+ 
+    llvmpipe->pipe.fence_server_sync = llvmpipe_fence_server_sync;
++   llvmpipe->pipe.defer_server_wait = lp_defer_server_wait;
+    llvmpipe->pipe.get_device_reset_status = llvmpipe_get_device_reset_status;
+    llvmpipe_init_blend_funcs(llvmpipe);
+    llvmpipe_init_clip_funcs(llvmpipe);
+diff --git a/src/gallium/drivers/llvmpipe/lp_context.h b/src/gallium/drivers/llvmpipe/lp_context.h
+index 3441efa71265ed1f86a0587c6609f00b4c634625..762b559788715c2b764a30c673098fcbd7b67ae3 100644
+--- a/src/gallium/drivers/llvmpipe/lp_context.h
++++ b/src/gallium/drivers/llvmpipe/lp_context.h
+@@ -204,6 +204,7 @@ struct llvmpipe_context {
+    const char *context_reset_file_path;
+    int64_t context_creation_time_ns;
+    int64_t context_reset_time_ns;
++   struct lp_server_wait *wait_head;
+ };
+ 
+ 
+@@ -225,5 +226,17 @@ llvmpipe_context(struct pipe_context *pipe)
+    return (struct llvmpipe_context *)pipe;
+ }
+ 
+-#endif /* LP_CONTEXT_H */
++void
++lp_drain_server_waits(struct llvmpipe_context *lp, bool discard);
+ 
++/* Called from the owning context only, before taking screen-wide locks.
++ * Never wait from raster workers or cross-context resource queries. */
++static inline void
++lp_before_execution(struct pipe_context *pipe)
++{
++   struct llvmpipe_context *lp = llvmpipe_context(pipe);
++   if (unlikely(lp->wait_head))
++      lp_drain_server_waits(lp, false);
++}
++
++#endif /* LP_CONTEXT_H */
+diff --git a/src/gallium/drivers/llvmpipe/lp_draw_arrays.c b/src/gallium/drivers/llvmpipe/lp_draw_arrays.c
+index 9f425caa107ab95f0082490db05d928c9a43dce4..bce7ec063633deb307d80a0294a9fada8bb17b1a 100644
+--- a/src/gallium/drivers/llvmpipe/lp_draw_arrays.c
++++ b/src/gallium/drivers/llvmpipe/lp_draw_arrays.c
+@@ -57,6 +57,7 @@ llvmpipe_draw_vbo(struct pipe_context *pipe, const struct pipe_draw_info *info,
+                   const struct pipe_draw_start_count_bias *draws,
+                   unsigned num_draws)
+ {
++   lp_before_execution(pipe);
+    if (!indirect && (!draws[0].count || !info->instance_count))
+       return;
+ 
+diff --git a/src/gallium/drivers/llvmpipe/lp_fence.c b/src/gallium/drivers/llvmpipe/lp_fence.c
+index 43777502d0ac3a0eb7636493a552afc48141cf84..f5dd0184ab9f7513b45594e92b4a974f90bb2bd9 100644
+--- a/src/gallium/drivers/llvmpipe/lp_fence.c
++++ b/src/gallium/drivers/llvmpipe/lp_fence.c
+@@ -29,6 +29,7 @@
+ #include "pipe/p_screen.h"
+ #include "util/u_memory.h"
+ #include "util/os_file.h"
++#include "util/os_time.h"
+ #include "lp_debug.h"
+ #include "lp_fence.h"
+ #include "lp_screen.h"
+@@ -126,6 +127,10 @@ lp_fence_destroy(struct lp_fence *fence)
+    if (LP_DEBUG & DEBUG_FENCE)
+       debug_printf("%s %d\n", __func__, fence->id);
+ 
++   if (fence->prior) {
++      lp_server_release(fence->waits);
++      lp_fence_reference(&fence->prior, NULL);
++   }
+    if (fence->type == LP_FENCE_TYPE_SW) {
+       mtx_destroy(&fence->mutex);
+       cnd_destroy(&fence->signalled);
+@@ -176,6 +181,8 @@ lp_fence_signal(struct lp_fence *fence)
+ bool
+ lp_fence_signalled(struct lp_fence *f)
+ {
++   if (f->prior)
++      return lp_fence_signalled(f->prior) && lp_server_ready(f->waits, 0);
+    if (f->type == LP_FENCE_TYPE_SW)
+       return f->count == f->rank;
+ #ifdef HAVE_LIBDRM
+@@ -192,6 +199,12 @@ lp_fence_signalled(struct lp_fence *f)
+ void
+ lp_fence_wait(struct lp_fence *f)
+ {
++   if (f->prior) {
++      if (!lp_fence_signalled(f->prior))
++         lp_fence_wait(f->prior);
++      lp_server_ready(f->waits, OS_TIMEOUT_INFINITE);
++      return;
++   }
+    if (LP_DEBUG & DEBUG_FENCE)
+       debug_printf("%s %d\n", __func__, f->id);
+ 
+@@ -215,6 +228,13 @@ lp_fence_wait(struct lp_fence *f)
+ bool
+ lp_fence_timedwait(struct lp_fence *f, uint64_t timeout)
+ {
++   if (f->prior) {
++      const int64_t start = os_time_get_nano();
++      if (!lp_fence_signalled(f->prior) && !lp_fence_timedwait(f->prior, timeout))
++         return false;
++      uint64_t elapsed = os_time_get_nano() - start;
++      return lp_server_ready(f->waits, elapsed >= timeout ? 0 : timeout - elapsed);
++   }
+    struct timespec ts, abs_ts;
+ 
+    timespec_get(&ts, TIME_UTC);
+@@ -270,6 +290,9 @@ lp_fence_get_fd(struct pipe_screen *pscreen,
+       llvmpipe_finish((struct pipe_context *)ctx, __func__);
+    }
+ 
++   if (lp_fence && lp_fence->prior)
++      lp_fence_wait(lp_fence);
++
+    if (lp_fence && lp_fence->sync_fd != -1) {
+       return os_dupfd_cloexec(lp_fence->sync_fd);
+    } else if (screen->dummy_sync_fd != -1) {
+diff --git a/src/gallium/drivers/llvmpipe/lp_fence.h b/src/gallium/drivers/llvmpipe/lp_fence.h
+index f4b0ed06a8652e59bb6b2c645230d8ec33a7bb16..c8a3198b06e80e839aa6687500c8700d1e146fa0 100644
+--- a/src/gallium/drivers/llvmpipe/lp_fence.h
++++ b/src/gallium/drivers/llvmpipe/lp_fence.h
+@@ -58,8 +58,13 @@ struct lp_fence
+    unsigned count;
+ 
+    int sync_fd;
++   struct lp_fence *prior;
++   struct lp_server_wait *waits;
+ };
+ 
++void lp_server_release(struct lp_server_wait *entry);
++bool lp_server_ready(struct lp_server_wait *entry, uint64_t timeout);
++
+ 
+ struct lp_fence *
+ lp_fence_create(unsigned rank);
+diff --git a/src/gallium/drivers/llvmpipe/lp_query.c b/src/gallium/drivers/llvmpipe/lp_query.c
+index 69106ada09fb56a05b0f926b5719b16563f3cacf..3443d783a7dbdaafc324856ee15aab18d1398dd6 100644
+--- a/src/gallium/drivers/llvmpipe/lp_query.c
++++ b/src/gallium/drivers/llvmpipe/lp_query.c
+@@ -222,6 +222,7 @@ llvmpipe_get_query_result_resource(struct pipe_context *pipe,
+                                    struct pipe_resource *resource,
+                                    unsigned offset)
+ {
++   lp_before_execution(pipe);
+    const struct llvmpipe_screen *screen = llvmpipe_screen(pipe->screen);
+    const unsigned num_threads = MAX2(1, screen->num_threads);
+    const struct llvmpipe_query *pq = llvmpipe_query(q);
+@@ -397,6 +398,7 @@ llvmpipe_get_query_result_resource(struct pipe_context *pipe,
+ static bool
+ llvmpipe_begin_query(struct pipe_context *pipe, struct pipe_query *q)
+ {
++   lp_before_execution(pipe);
+    struct llvmpipe_context *llvmpipe = llvmpipe_context(pipe);
+    struct llvmpipe_query *pq = llvmpipe_query(q);
+ 
+@@ -459,6 +461,7 @@ llvmpipe_begin_query(struct pipe_context *pipe, struct pipe_query *q)
+ static bool
+ llvmpipe_end_query(struct pipe_context *pipe, struct pipe_query *q)
+ {
++   lp_before_execution(pipe);
+    struct llvmpipe_context *llvmpipe = llvmpipe_context(pipe);
+    struct llvmpipe_query *pq = llvmpipe_query(q);
+ 
+diff --git a/src/gallium/drivers/llvmpipe/lp_state_cs.c b/src/gallium/drivers/llvmpipe/lp_state_cs.c
+index d48358269dd53eb314deea6c69ab0539866167a1..76d6c7f8fda9a70fb9502eada56d1ad71208cb5c 100644
+--- a/src/gallium/drivers/llvmpipe/lp_state_cs.c
++++ b/src/gallium/drivers/llvmpipe/lp_state_cs.c
+@@ -1761,6 +1761,7 @@ static void
+ llvmpipe_launch_grid(struct pipe_context *pipe,
+                      const struct pipe_grid_info *info)
+ {
++   lp_before_execution(pipe);
+    struct llvmpipe_context *llvmpipe = llvmpipe_context(pipe);
+    struct llvmpipe_screen *screen = llvmpipe_screen(pipe->screen);
+    struct lp_cs_job_info job_info;
+@@ -2105,6 +2106,7 @@ static void
+ llvmpipe_draw_mesh_tasks(struct pipe_context *pipe,
+                          const struct pipe_grid_info *info)
+ {
++   lp_before_execution(pipe);
+    struct llvmpipe_context *lp = llvmpipe_context(pipe);
+    struct llvmpipe_screen *screen = llvmpipe_screen(pipe->screen);
+    struct lp_cs_job_info job_info;
+diff --git a/src/gallium/drivers/llvmpipe/lp_surface.c b/src/gallium/drivers/llvmpipe/lp_surface.c
+index c48e22b45013f780ad261a505fe9d296f68a218a..6eb1dc32c25b69242b309722f4a3a0b00f5e002a 100644
+--- a/src/gallium/drivers/llvmpipe/lp_surface.c
++++ b/src/gallium/drivers/llvmpipe/lp_surface.c
+@@ -90,6 +90,7 @@ lp_resource_copy(struct pipe_context *pipe,
+                  struct pipe_resource *src, unsigned src_level,
+                  const struct pipe_box *src_box)
+ {
++   lp_before_execution(pipe);
+    llvmpipe_flush_resource(pipe,
+                            dst, dst_level,
+                            false, /* read_only */
+@@ -120,6 +121,7 @@ static void
+ lp_blit(struct pipe_context *pipe,
+         const struct pipe_blit_info *blit_info)
+ {
++   lp_before_execution(pipe);
+    struct llvmpipe_context *lp = llvmpipe_context(pipe);
+    struct pipe_blit_info info = *blit_info;
+ 
+@@ -224,6 +226,7 @@ lp_blit(struct pipe_context *pipe,
+ static void
+ lp_flush_resource(struct pipe_context *ctx, struct pipe_resource *resource)
+ {
++   lp_before_execution(ctx);
+    llvmpipe_flush_resource(ctx, resource, 0, true, true, false, "resource");
+ }
+ 
+@@ -345,6 +348,7 @@ llvmpipe_clear_render_target(struct pipe_context *pipe,
+                              unsigned width, unsigned height,
+                              bool render_condition_enabled)
+ {
++   lp_before_execution(pipe);
+    struct llvmpipe_context *llvmpipe = llvmpipe_context(pipe);
+ 
+    if (render_condition_enabled && !llvmpipe_check_render_cond(llvmpipe))
+@@ -418,6 +422,7 @@ llvmpipe_clear_depth_stencil(struct pipe_context *pipe,
+                              unsigned width, unsigned height,
+                              bool render_condition_enabled)
+ {
++   lp_before_execution(pipe);
+    struct llvmpipe_context *llvmpipe = llvmpipe_context(pipe);
+ 
+    if (render_condition_enabled && !llvmpipe_check_render_cond(llvmpipe))
+@@ -453,6 +458,7 @@ llvmpipe_clear_texture(struct pipe_context *pipe,
+                        const struct pipe_box *box,
+                        const void *data)
+ {
++   lp_before_execution(pipe);
+    const struct util_format_description *desc =
+           util_format_description(tex->format);
+    if (tex->nr_samples <= 1) {
+@@ -501,6 +507,7 @@ llvmpipe_clear_buffer(struct pipe_context *pipe,
+                       const void *clear_value,
+                       int clear_value_size)
+ {
++   lp_before_execution(pipe);
+    struct pipe_transfer *dst_t;
+    struct pipe_box box;
+ 
+diff --git a/src/gallium/drivers/llvmpipe/lp_texture.c b/src/gallium/drivers/llvmpipe/lp_texture.c
+index b96af31aa7e80018da08a32b48b8b01cd643a8de..9d57f198ac4f1723f61b7985fd26b2cf941ff948 100644
+--- a/src/gallium/drivers/llvmpipe/lp_texture.c
++++ b/src/gallium/drivers/llvmpipe/lp_texture.c
+@@ -942,6 +942,7 @@ llvmpipe_transfer_map_ms(struct pipe_context *pipe,
+                          const struct pipe_box *box,
+                          struct pipe_transfer **transfer)
+ {
++   lp_before_execution(pipe);
+    struct llvmpipe_context *llvmpipe = llvmpipe_context(pipe);
+    struct llvmpipe_screen *screen = llvmpipe_screen(pipe->screen);
+    struct llvmpipe_resource *lpr = llvmpipe_resource(resource);
+@@ -1332,6 +1333,7 @@ llvmpipe_memory_barrier(struct pipe_context *pipe,
+                         unsigned flags)
+ {
+    /* this may be an overly large hammer for this nut. */
++   lp_before_execution(pipe);
+    llvmpipe_finish(pipe, "barrier");
+ }
+ 
+diff --git a/src/gallium/frontends/dri/dri_helpers.c b/src/gallium/frontends/dri/dri_helpers.c
+index 247d9d62b082bb0d7994a15cff2fc74fb759af7d..e9c64bb2c68f593749ce7eb3b590661432ca401f 100644
+--- a/src/gallium/frontends/dri/dri_helpers.c
++++ b/src/gallium/frontends/dri/dri_helpers.c
+@@ -966,12 +966,22 @@ dri_image_fence_sync(struct dri_context *ctx, struct dri_image *img)
+ GLboolean
+ dri_queue_reusable_wait(struct dri_context *dri, void (*execute)(void *),
+                         void *data)
++{
++   return dri_queue_reusable_wait_with_cleanup(dri, execute, NULL, NULL, data);
++}
++
++GLboolean
++dri_queue_reusable_wait_with_cleanup(struct dri_context *dri,
++                                     void (*execute)(void *),
++                                     int (*wait)(void *, uint64_t),
++                                     void (*discard)(void *), void *data)
+ {
+    struct st_context *st = dri->st;
+    _mesa_glthread_finish(st->ctx);
+    struct pipe_context *pipe = st->pipe;
+    if (!pipe->callback)
+-      return GL_FALSE;
++      return wait && discard && pipe->defer_server_wait &&
++             pipe->defer_server_wait(pipe, wait, discard, data);
+    pipe->callback(pipe, execute, data, false);
+    return GL_TRUE;
+ }
+diff --git a/src/gallium/frontends/dri/dri_util.h b/src/gallium/frontends/dri/dri_util.h
+index 431bad18bca24dff8e3861181a73cbbe85208193..a928a5012eaf9508859934dd43ca53e0acfb5c3a 100644
+--- a/src/gallium/frontends/dri/dri_util.h
++++ b/src/gallium/frontends/dri/dri_util.h
+@@ -280,6 +280,10 @@ PUBLIC void
+ dri_server_wait_sync(struct dri_context *ctx, void *_fence, unsigned flags);
+ PUBLIC GLboolean
+ dri_queue_reusable_wait(struct dri_context *, void (*)(void *), void *);
++PUBLIC GLboolean
++dri_queue_reusable_wait_with_cleanup(struct dri_context *, void (*)(void *),
++                                     int (*)(void *, uint64_t),
++                                     void (*)(void *), void *);
+ 
+ PUBLIC void
+ dri_set_blob_cache_funcs(struct dri_screen *screen, __DRIblobCacheSet set,
+diff --git a/src/gallium/include/pipe/p_context.h b/src/gallium/include/pipe/p_context.h
+index 83ed3436a99910575d97460d1b337cdbe1f61b27..d56242ffacd3c442aba4ffa8fb23d9161cf6e684 100644
+--- a/src/gallium/include/pipe/p_context.h
++++ b/src/gallium/include/pipe/p_context.h
+@@ -1363,6 +1363,12 @@ struct pipe_context {
+     * trace or ddebug are enabled.
+     */
+    struct pipe_context *(*get_driver_pipe_context)(struct pipe_context *context);
++
++   /* Retain a reusable server wait for execution and fence snapshots.
++    * wait takes a relative timeout in ns. On success discard data once
++    * when the last reference to this dependency is released. */
++   bool (*defer_server_wait)(struct pipe_context *, int (*wait)(void *, uint64_t),
++                             void (*discard)(void *), void *data);
+ };
+ 
+ 
+diff --git a/src/gallium/targets/dri/dri.sym.in b/src/gallium/targets/dri/dri.sym.in
+index a2acc8725d4b3f40a0abaaadaa5a0067291c8b7a..c6f86e2cf4b37fbf68a7981f4457084d32b32c54 100644
+--- a/src/gallium/targets/dri/dri.sym.in
++++ b/src/gallium/targets/dri/dri.sym.in
+@@ -69,6 +69,7 @@
+ 		dri_client_wait_sync;
+ 		dri_server_wait_sync;
+ 		dri_queue_reusable_wait;
++		dri_queue_reusable_wait_with_cleanup;
+ 		dri_set_blob_cache_funcs;
+ 		dri_get_pipe_screen;
+ 		dri_get_drm_device_info;

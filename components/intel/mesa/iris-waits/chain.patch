@@ -1,0 +1,52 @@
+diff --git a/src/gallium/drivers/zink/zink_fence.c b/src/gallium/drivers/zink/zink_fence.c
+index 3baa198a861875302bba3c8e2b9da27dd6b0be76..822664275f3ce0ab24d61b8068a97d9ed029b3d7 100644
+--- a/src/gallium/drivers/zink/zink_fence.c
++++ b/src/gallium/drivers/zink/zink_fence.c
+@@ -287,6 +287,14 @@ zink_fence_server_sync(struct pipe_context *pctx, struct pipe_fence_handle *pfen
+    struct zink_context *ctx = zink_context(pctx);
+    struct zink_tc_fence *mfence = (struct zink_tc_fence *)pfence;
+ 
++   /* A submitted TC batch can still be behind a reusable EGL wait on
++    * another worker. Its semaphore and deferred context are published
++    * only at flush. Do not wait on a batch that hasn't been submitted. */
++   if (mfence->tc_token && !util_queue_fence_is_signalled(&mfence->ready)) {
++      if (mfence->tc_token->tc)
++         return;
++      util_queue_fence_wait(&mfence->ready);
++   }
+    if (mfence->deferred_ctx == pctx || !mfence->sem)
+       return;
+ 
+diff --git a/src/gallium/frontends/dri/dri_helpers.c b/src/gallium/frontends/dri/dri_helpers.c
+index af379fb3b7230b0174262331e873c15a2e559a4d..5c40a0991a5aa377aba0dc4e0922255cc83d6d5d 100644
+--- a/src/gallium/frontends/dri/dri_helpers.c
++++ b/src/gallium/frontends/dri/dri_helpers.c
+@@ -75,6 +75,7 @@ struct dri2_fence {
+    struct dri_screen *driscreen;
+    struct pipe_fence_handle *pipe_fence;
+    void *cl_event;
++   bool queued_reusable;
+ };
+ 
+ unsigned
+@@ -105,7 +106,8 @@ dri_create_fence(struct dri_context *ctx)
+ 
+    /* Draining a threaded wait here can block its own signaler. Queue
+     * a flush with a pending fence instead. This is not a deferred flush. */
+-   st_context_flush(st, ctx->queued_reusable ? ST_FLUSH_ASYNC : 0,
++   fence->queued_reusable = ctx->queued_reusable;
++   st_context_flush(st, fence->queued_reusable ? ST_FLUSH_ASYNC : 0,
+                     &fence->pipe_fence, NULL, NULL);
+ 
+    if (!fence->pipe_fence) {
+@@ -238,6 +240,10 @@ dri_server_wait_sync(struct dri_context *_ctx, void *_fence, unsigned flags)
+     */
+    _mesa_glthread_finish(st->ctx);
+ 
++   /* Keep the consumer's next fence asynchronous too. Its worker may
++    * now be waiting for the producer to process a reusable sync. */
++   if (fence->queued_reusable && ctx->callback)
++      _ctx->queued_reusable = true;
+    if (ctx->fence_server_sync)
+       ctx->fence_server_sync(ctx, fence->pipe_fence, 0);
+ }

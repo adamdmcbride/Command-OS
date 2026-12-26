@@ -1,0 +1,118 @@
+diff --git a/src/egl/drivers/dri2/platform_x11.c b/src/egl/drivers/dri2/platform_x11.c
+index e7218365922360f5351a986b316ba1e957f1d95a..7c26861c2f778ac2ee37f468c2de805f841ec240 100644
+--- a/src/egl/drivers/dri2/platform_x11.c
++++ b/src/egl/drivers/dri2/platform_x11.c
+@@ -709,7 +709,8 @@ dri2_x11_swap_buffers(struct _egl_display *disp, struct _egl_surface *draw,
+                       const EGLint *rects, EGLint numRects)
+ {
+    struct dri2_egl_surface *dri2_surf = dri2_egl_surface(draw);
+-   driSwapBuffers(dri2_surf->dri_drawable, numRects, rects);
++   driSwapBuffersWithPreservation(dri2_surf->dri_drawable, numRects, rects,
++                                  draw->SwapBehavior == EGL_BUFFER_PRESERVED);
+    return EGL_TRUE;
+ }
+ 
+diff --git a/src/gallium/frontends/dri/dri_drawable.h b/src/gallium/frontends/dri/dri_drawable.h
+index 47d53430d66a0d52e32464dd4e3df6cf011afd4e..b17f81dc823d3a3f098873c3f8d59d2092ce930a 100644
+--- a/src/gallium/frontends/dri/dri_drawable.h
++++ b/src/gallium/frontends/dri/dri_drawable.h
+@@ -91,6 +91,7 @@ struct dri_drawable
+ 
+    /* generic for swrast */
+    unsigned buffer_age;
++   bool preserve_on_resize;
+ 
+    /* kopper */
+    struct kopper_loader_info info;
+diff --git a/src/gallium/frontends/dri/dri_util.c b/src/gallium/frontends/dri/dri_util.c
+index 91605c53395b032d9283b2d6f778a37e7a94b740..2657cab31cbedc54eaced913262d71b700b40803 100644
+--- a/src/gallium/frontends/dri/dri_util.c
++++ b/src/gallium/frontends/dri/dri_util.c
+@@ -844,6 +844,13 @@ driGetAPIMask(struct dri_screen *screen)
+  */
+ void
+ driSwapBuffers(struct dri_drawable *drawable, int nrects, const int *rects)
++{
++   driSwapBuffersWithPreservation(drawable, nrects, rects, false);
++}
++
++void
++driSwapBuffersWithPreservation(struct dri_drawable *drawable, int nrects,
++                               const int *rects, bool preserve)
+ {
+    assert(drawable->screen->loader.swrast);
+ 
+@@ -853,6 +860,7 @@ driSwapBuffers(struct dri_drawable *drawable, int nrects, const int *rects)
+       dri2_swap_buffers(drawable, nrects, rects);
+       break;
+    case DRI_SCREEN_SWRAST:
++      drawable->preserve_on_resize = preserve;
+       drisw_swap_buffers(drawable, nrects, rects);
+       break;
+    case DRI_SCREEN_KOPPER:
+diff --git a/src/gallium/frontends/dri/dri_util.h b/src/gallium/frontends/dri/dri_util.h
+index a928a5012eaf9508859934dd43ca53e0acfb5c3a..344158b61f8471615d2f6599b06fa52738dd81a9 100644
+--- a/src/gallium/frontends/dri/dri_util.h
++++ b/src/gallium/frontends/dri/dri_util.h
+@@ -94,6 +94,9 @@ PUBLIC void
+ driDestroyDrawable(struct dri_drawable *drawable);
+ PUBLIC void
+ driSwapBuffers(struct dri_drawable *drawable, int nrects, const int *rects);
++PUBLIC void
++driSwapBuffersWithPreservation(struct dri_drawable *drawable, int nrects,
++                               const int *rects, bool preserve);
+ PUBLIC struct dri_context *
+ driCreateNewContext(struct dri_screen *screen, const struct dri_config *config,
+                     struct dri_context *shared, void *data, bool thread_safe);
+diff --git a/src/gallium/frontends/dri/drisw.c b/src/gallium/frontends/dri/drisw.c
+index 47e5dc182cb9d274dec85ce07818dcd3ae3d25f9..ed7d7b8655ffbb3a1e936b7bb6a2e649e27dc144 100644
+--- a/src/gallium/frontends/dri/drisw.c
++++ b/src/gallium/frontends/dri/drisw.c
+@@ -356,8 +356,13 @@ drisw_allocate_textures(struct dri_context *stctx,
+    resized = (drawable->old_w != width ||
+               drawable->old_h != height);
+ 
+-   /* remove outdated textures */
++   /* The last swap may have requested preservation. Hold the old resolved
++    * color attachment just until the overlapping rectangle is copied.
++    * Imported images belong to the loader and must not be overwritten. */
++   struct pipe_resource *previous = NULL;
+    if (resized) {
++      if (drawable->preserve_on_resize && !image && drawable->buffer_age)
++         pipe_resource_reference(&previous, drawable->textures[ST_ATTACHMENT_BACK_LEFT]);
+       for (i = 0; i < ST_ATTACHMENT_COUNT; i++) {
+          pipe_resource_reference(&drawable->textures[i], NULL);
+          pipe_resource_reference(&drawable->msaa_textures[i], NULL);
+@@ -416,6 +421,24 @@ drisw_allocate_textures(struct dri_context *stctx,
+             drawable->textures[statts[i]] =
+                screen->base.screen->resource_create(screen->base.screen, &templ);
+ 
++         struct pipe_resource *replacement = drawable->textures[statts[i]];
++         if (previous && statts[i] == ST_ATTACHMENT_BACK_LEFT &&
++             replacement && replacement->format == previous->format) {
++            struct pipe_box overlap = {
++               .width = MIN2(previous->width0, replacement->width0),
++               .height = MIN2(previous->height0, replacement->height0),
++               .depth = 1,
++            };
++            struct pipe_context *pipe = stctx->st->pipe;
++            /* GL's origin is at the lower left of a window. Gallium
++             * addresses its window resources from the upper left. */
++            overlap.y = previous->height0 - overlap.height;
++            if (overlap.width && overlap.height)
++               pipe->resource_copy_region(pipe, replacement, 0, 0,
++                                          replacement->height0 - overlap.height, 0,
++                                          previous, 0, &overlap);
++         }
++
+          if (drawable->stvis.samples > 1) {
+             templ.bind = templ.bind &
+                ~(PIPE_BIND_SCANOUT | PIPE_BIND_SHARED | PIPE_BIND_DISPLAY_TARGET);
+@@ -431,6 +454,7 @@ drisw_allocate_textures(struct dri_context *stctx,
+       }
+    }
+ 
++   pipe_resource_reference(&previous, NULL);
+    drawable->old_w = width;
+    drawable->old_h = height;
+ }

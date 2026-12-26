@@ -1,0 +1,51 @@
+diff --git a/src/gallium/drivers/crocus/crocus_batch.c b/src/gallium/drivers/crocus/crocus_batch.c
+index 36e7f81d5c7141351da7c249b49c26b1f9c6ba21..f1121ddabde63722dd0b19020e730db0c97348b9 100644
+--- a/src/gallium/drivers/crocus/crocus_batch.c
++++ b/src/gallium/drivers/crocus/crocus_batch.c
+@@ -230,6 +230,7 @@ crocus_init_batch(struct crocus_context *ice,
+    init_reloc_list(&batch->state.relocs, 250);
+ 
+    batch->exec_count = 0;
++   batch->unknown_reloc_target = false;
+    batch->exec_array_size = 100;
+    batch->exec_bos =
+       malloc(batch->exec_array_size * sizeof(batch->exec_bos[0]));
+@@ -415,6 +416,9 @@ emit_reloc(struct crocus_batch *batch,
+    if (reloc_flags)
+       entry->flags |= reloc_flags & batch->valid_reloc_flags;
+ 
++   /* The initial BO address is a placeholder. Require address fixups
++    * for this submission until every referenced target has a placement. */
++   batch->unknown_reloc_target |= entry->offset == 0;
+    rlist->relocs[rlist->reloc_count++] =
+       (struct drm_i915_gem_relocation_entry) {
+          .offset = offset,
+@@ -879,7 +883,7 @@ submit_batch(struct crocus_batch *batch)
+       /* This must be QWord aligned. */
+       .batch_len = align(batch->primary_batch_size, 8),
+       .flags = I915_EXEC_RENDER |
+-               I915_EXEC_NO_RELOC |
++               (batch->unknown_reloc_target ? 0 : I915_EXEC_NO_RELOC) |
+                I915_EXEC_BATCH_FIRST |
+                I915_EXEC_HANDLE_LUT,
+       .rsvd1 = batch->hw_ctx_id, /* rsvd1 is actually the context ID */
+@@ -990,6 +994,7 @@ _crocus_batch_flush(struct crocus_batch *batch, const char *file, int line)
+    batch->command.relocs.reloc_count = 0;
+    batch->state.relocs.reloc_count = 0;
+    batch->exec_count = 0;
++   batch->unknown_reloc_target = false;
+    batch->aperture_space = 0;
+ 
+    util_dynarray_foreach(&batch->syncobjs, struct crocus_syncobj *, s)
+diff --git a/src/gallium/drivers/crocus/crocus_batch.h b/src/gallium/drivers/crocus/crocus_batch.h
+index 3a0fd0f4dbee5af80637ca316e2adce7ca689c86..d334f883d5db93b028d3d226dac58de3fefd9d61 100644
+--- a/src/gallium/drivers/crocus/crocus_batch.h
++++ b/src/gallium/drivers/crocus/crocus_batch.h
+@@ -112,6 +112,7 @@ struct crocus_batch {
+ 
+    bool use_shadow_copy;
+    bool no_wrap;
++   bool unknown_reloc_target;
+ 
+    /** The validation list */
+    struct drm_i915_gem_exec_object2 *validation_list;

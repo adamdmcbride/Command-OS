@@ -1,0 +1,235 @@
+diff --git a/src/gallium/auxiliary/util/u_threaded_context.c b/src/gallium/auxiliary/util/u_threaded_context.c
+index b25d6aa341a77697465e459909269d91eafa9992..1c25d9865bca892af6876271313f4e99f9689ed0 100644
+--- a/src/gallium/auxiliary/util/u_threaded_context.c
++++ b/src/gallium/auxiliary/util/u_threaded_context.c
+@@ -4124,7 +4124,9 @@ tc_flush(struct pipe_context *_pipe, struct pipe_fence_handle **fence,
+       }
+    }
+ 
+-   if (async && tc->options.create_fence) {
++   if (async && tc->options.create_fence &&
++       (!tc->options.immediate_fences_only ||
++        (fence && !deferred && !(flags & PIPE_FLUSH_FENCE_FD)))) {
+       if (fence) {
+          struct tc_batch *next = &tc->batch_slots[tc->next];
+ 
+diff --git a/src/gallium/auxiliary/util/u_threaded_context.h b/src/gallium/auxiliary/util/u_threaded_context.h
+index 1556f23325b444ad65a3db793914dbbae3e9eff6..40ad00a96fd0ce767e880638a129722a284be03d 100644
+--- a/src/gallium/auxiliary/util/u_threaded_context.h
++++ b/src/gallium/auxiliary/util/u_threaded_context.h
+@@ -598,6 +598,8 @@ struct tc_buffer_list {
+  */
+ struct threaded_context_options {
+    tc_create_fence_func create_fence;
++   /* Driver can preallocate fences for immediate submission only. */
++   bool immediate_fences_only;
+    tc_is_resource_busy is_resource_busy;
+    bool driver_calls_flush_notify;
+ 
+diff --git a/src/gallium/drivers/crocus/crocus_context.c b/src/gallium/drivers/crocus/crocus_context.c
+index 40dc73a8b80480256708c8f77238d962f7232e5a..00d2b259f9b7d61df22bccab4ed4788dc319a949 100644
+--- a/src/gallium/drivers/crocus/crocus_context.c
++++ b/src/gallium/drivers/crocus/crocus_context.c
+@@ -316,7 +316,10 @@ crocus_create_context(struct pipe_screen *pscreen, void *priv, unsigned flags)
+ 
+    return threaded_context_create(ctx, &screen->transfer_pool,
+                                   crocus_replace_buffer_storage,
+-                                  NULL, /* TODO: asynchronous flushes? */
++                                  &(struct threaded_context_options){
++                                     .create_fence = crocus_create_tc_fence,
++                                     .immediate_fences_only = true,
++                                  },
+                                   &ice->thrctx);
+ }
+ 
+diff --git a/src/gallium/drivers/crocus/crocus_fence.c b/src/gallium/drivers/crocus/crocus_fence.c
+index ae43219c9ff3693f07cbbfc4aba261b9c8dca862..8f4e7e6133d9c9cff0d60751d2b56ba198c009aa 100644
+--- a/src/gallium/drivers/crocus/crocus_fence.c
++++ b/src/gallium/drivers/crocus/crocus_fence.c
+@@ -27,6 +27,9 @@
+  */
+ 
+ #include "util/u_inlines.h"
++#include "util/u_queue.h"
++#include "util/os_time.h"
++#include "util/u_threaded_context.h"
+ #include "intel/common/intel_gem.h"
+ 
+ #include "crocus_batch.h"
+@@ -165,8 +168,33 @@ struct pipe_fence_handle {
+    struct pipe_context *unflushed_ctx;
+ 
+    struct crocus_fine_fence *fine[CROCUS_BATCH_COUNT];
++   bool threaded;
++   struct util_queue_fence published;
+ };
+ 
++/* No driver state is read by the application thread here. The TC owns
++ * the initial reference and submits this batch before returning to DRI.
++ * Deferred flushes retain the old path and require no token here. */
++struct pipe_fence_handle *
++crocus_create_tc_fence(struct pipe_context *ctx, struct tc_unflushed_batch_token *token)
++{
++   struct pipe_fence_handle *fence = calloc(1, sizeof(*fence));
++   if (fence) {
++      pipe_reference_init(&fence->ref, 1);
++      fence->threaded = true;
++      util_queue_fence_init(&fence->published);
++      util_queue_fence_reset(&fence->published);
++   }
++   return fence;
++}
++
++static inline void
++crocus_wait_publication(struct pipe_fence_handle *fence)
++{
++   if (fence->threaded)
++      util_queue_fence_wait(&fence->published);
++}
++
+ static void
+ crocus_fence_destroy(struct pipe_screen *p_screen,
+                      struct pipe_fence_handle *fence)
+@@ -176,6 +204,8 @@ crocus_fence_destroy(struct pipe_screen *p_screen,
+    for (unsigned i = 0; i < ARRAY_SIZE(fence->fine); i++)
+       crocus_fine_fence_reference(screen, &fence->fine[i], NULL);
+ 
++   if (fence->threaded)
++      util_queue_fence_destroy(&fence->published);
+    free(fence);
+ }
+ 
+@@ -223,11 +253,17 @@ crocus_fence_flush(struct pipe_context *ctx,
+    if (!out_fence)
+       return;
+ 
+-   struct pipe_fence_handle *fence = calloc(1, sizeof(*fence));
+-   if (!fence)
+-      return;
+-
+-   pipe_reference_init(&fence->ref, 1);
++   const bool threaded = flags & TC_FLUSH_ASYNC;
++   struct pipe_fence_handle *fence;
++   if (threaded) {
++      fence = *out_fence;
++      assert(fence && fence->threaded && !deferred);
++   } else {
++      fence = calloc(1, sizeof(*fence));
++      if (!fence)
++         return;
++      pipe_reference_init(&fence->ref, 1);
++   }
+ 
+    if (deferred)
+       fence->unflushed_ctx = ctx;
+@@ -253,6 +289,10 @@ crocus_fence_flush(struct pipe_context *ctx,
+       }
+    }
+ 
++   if (threaded) {
++      util_queue_fence_signal(&fence->published);
++      return;
++   }
+    crocus_fence_reference(ctx->screen, out_fence, NULL);
+    *out_fence = fence;
+ }
+@@ -263,6 +303,7 @@ crocus_fence_await(struct pipe_context *ctx, struct pipe_fence_handle *fence, ui
+    struct crocus_context *ice = (struct crocus_context *)ctx;
+    assert(!value);
+ 
++   crocus_wait_publication(fence);
+    /* Unflushed fences from the same context are no-ops. */
+    if (ctx && ctx == fence->unflushed_ctx)
+       return;
+@@ -320,6 +361,15 @@ static bool
+ crocus_fence_finish(struct pipe_screen *p_screen, struct pipe_context *ctx,
+                     struct pipe_fence_handle *fence, uint64_t timeout)
+ {
++   /* Share the caller's original deadline between publication and DRM. */
++   const uint64_t deadline = rel2abs(timeout);
++   if (fence->threaded) {
++      if (timeout == OS_TIMEOUT_INFINITE)
++         crocus_wait_publication(fence);
++      else if (!util_queue_fence_is_signalled(&fence->published) &&
++               (!timeout || !util_queue_fence_wait_timeout(&fence->published, deadline)))
++         return false;
++   }
+    ctx = pipe_get_driver_context(threaded_context_unwrap_sync(ctx));
+    struct crocus_context *ice = (struct crocus_context *)ctx;
+    struct crocus_screen *screen = (struct crocus_screen *)p_screen;
+@@ -364,7 +414,7 @@ crocus_fence_finish(struct pipe_screen *p_screen, struct pipe_context *ctx,
+    struct drm_syncobj_wait args = {
+       .handles = (uintptr_t)handles,
+       .count_handles = handle_count,
+-      .timeout_nsec = rel2abs(timeout),
++      .timeout_nsec = deadline,
+       .flags = DRM_SYNCOBJ_WAIT_FLAGS_WAIT_ALL
+    };
+    if (fence->unflushed_ctx) {
+@@ -427,6 +477,7 @@ crocus_fence_get_fd(struct pipe_screen *p_screen,
+    struct crocus_screen *screen = (struct crocus_screen *)p_screen;
+    int fd = -1;
+ 
++   crocus_wait_publication(fence);
+    /* Deferred fences aren't supported. */
+    if (fence->unflushed_ctx)
+       return -1;
+@@ -538,6 +589,7 @@ crocus_fence_signal(struct pipe_context *ctx, struct pipe_fence_handle *fence, u
+    struct crocus_context *ice = (struct crocus_context *)ctx;
+    assert(!value);
+ 
++   crocus_wait_publication(fence);
+    if (ctx == fence->unflushed_ctx)
+       return;
+ 
+diff --git a/src/gallium/drivers/crocus/crocus_fence.h b/src/gallium/drivers/crocus/crocus_fence.h
+index ef2eff5259be6920828ffbf64bbff90821af9e96..8a8760ab5ba40cce7743b9ac18d13b40db61e561 100644
+--- a/src/gallium/drivers/crocus/crocus_fence.h
++++ b/src/gallium/drivers/crocus/crocus_fence.h
+@@ -29,6 +29,9 @@
+ struct pipe_screen;
+ struct crocus_screen;
+ struct crocus_batch;
++struct tc_unflushed_batch_token;
++struct pipe_fence_handle *
++crocus_create_tc_fence(struct pipe_context *, struct tc_unflushed_batch_token *);
+ 
+ struct crocus_syncobj {
+    struct pipe_reference ref;
+diff --git a/src/gallium/frontends/dri/dri_context.h b/src/gallium/frontends/dri/dri_context.h
+index 8f23e72ecab6f7f00c0525d5168e5d3885f3105c..34b30e11f099778ca7ec9784ca83fcd91616d63c 100644
+--- a/src/gallium/frontends/dri/dri_context.h
++++ b/src/gallium/frontends/dri/dri_context.h
+@@ -64,6 +64,9 @@ struct dri_context
+     */
+    bool is_shared_buffer_bound;
+ 
++   /* A previous reusable wait may need this thread to signal it. */
++   bool queued_reusable;
++
+    /**
+     * The loaders's private context data.  This structure is opaque.
+     */
+diff --git a/src/gallium/frontends/dri/dri_helpers.c b/src/gallium/frontends/dri/dri_helpers.c
+index e9c64bb2c68f593749ce7eb3b590661432ca401f..af379fb3b7230b0174262331e873c15a2e559a4d 100644
+--- a/src/gallium/frontends/dri/dri_helpers.c
++++ b/src/gallium/frontends/dri/dri_helpers.c
+@@ -103,7 +103,10 @@ dri_create_fence(struct dri_context *ctx)
+     */
+    _mesa_glthread_finish(st->ctx);
+ 
+-   st_context_flush(st, 0, &fence->pipe_fence, NULL, NULL);
++   /* Draining a threaded wait here can block its own signaler. Queue
++    * a flush with a pending fence instead. This is not a deferred flush. */
++   st_context_flush(st, ctx->queued_reusable ? ST_FLUSH_ASYNC : 0,
++                    &fence->pipe_fence, NULL, NULL);
+ 
+    if (!fence->pipe_fence) {
+       FREE(fence);
+@@ -983,5 +986,6 @@ dri_queue_reusable_wait_with_cleanup(struct dri_context *dri,
+       return wait && discard && pipe->defer_server_wait &&
+              pipe->defer_server_wait(pipe, wait, discard, data);
+    pipe->callback(pipe, execute, data, false);
++   dri->queued_reusable = true;
+    return GL_TRUE;
+ }

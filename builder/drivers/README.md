@@ -54,6 +54,7 @@ The program checks the SHA-256 of the upstream archive before unpacking, checks 
 | intel/intel-joint-v | Joint V desktop graphics through patch 17 |
 | intel/intel-bs | Experimental graphics through patch 39 |
 | intel/intel-bw | [Additional EGL, Crocus, HasVK and OpenGL ES changes](../../components/intel/mesa/iris-bw) on BS, reversed to the exact BS tree before continuing |
+| intel/intel-waits | Experimental EGL server waits and threaded rendering changes on BW. Rebuild all client libraries together when reviewing this tree. The Intel image uses Joint V. |
 | intel/intel-rusticl | Separate Rusticl and Zink tree with the event changes |
 
 The [Pi build notes](../../components/mesa/pi5/perf/bundle/standards-1219/focus/defaults/defaultpack22/README.md) distinguish the three provider builds. Keep the optional [OpenCL loader](../../components/mesa/pi5/perf/bundle/standards-1219/focus/defaults/loader-gap22/README.md) separate, including its upstream license. The [Intel overlay](../../components/intel/mesa/iris-bs/README.md) supplies the graphics and runtime hashes. The Intel base patch reconstructs the original development tree, including its omission of 48 upstream package helper files. The added HasVK NIR source originates in the Command HasVK 15 patch.
