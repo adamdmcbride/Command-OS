@@ -53,7 +53,7 @@ int main(int argc,char** argv) try {
     require(run({"git","write-tree"},git)==expected+"\n","wrong complete Linux tree");
     std::cout<<"Verified complete patched kernel tree "<<expected<<std::endl;
     fs::create_directory(src);
-    run({"git","checkout-index","--all","--prefix="+src.string()+"/"},git);
+    run({"git","--git-dir="+git.string(),"--work-tree="+src.string(),"checkout-index","--all"},src);
     if(pi) {
         // Keep the original replay immutable. Build the same ABI in C.
         auto file=src/"lib/Kconfig";
