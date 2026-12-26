@@ -6,7 +6,7 @@ on:
         type: choice
         description: Native image to build
         default: both
-        options: [both, pi5, intel, intel-arch, pi5-arch, intel-recovery]
+        options: [both, pi5, intel, intel-arch, pi5-arch, intel-recovery, pi5-command, intel-command]
 permissions: {}
 jobs:
   build:
@@ -18,7 +18,8 @@ jobs:
     timeout-minutes: 300
     env:
       TARGET: ${{ matrix.target }}
-      BUILDER: ${{ inputs.target == 'pi5-arch' && 'omarchy' || (inputs.target == 'intel-arch' || inputs.target == 'intel-recovery') && 'archlinux:base-devel' || 'debian:13-slim' }}
+      BUILDER: ${{ (inputs.target == 'pi5-arch' || inputs.target == 'pi5-command') && 'omarchy' || (inputs.target == 'intel-arch' || inputs.target == 'intel-recovery' || inputs.target == 'intel-command') && 'archlinux:base-devel' || 'debian:13-slim' }}
+      CUSTOM: ${{ endsWith(inputs.target, '-command') }}
     defaults:
       run:
         shell: bash
@@ -69,8 +70,20 @@ jobs:
           sudo mkdir -p "$stage/src"
           sudo ln -sfn /proc/self/mounts "$stage/etc/mtab"
           git archive HEAD | sudo tar -xf - -C "$stage/src"
+      - name: Build the public board kernel and modules
+        if: env.CUSTOM == 'true'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends bc bison flex libelf-dev libssl-dev kmod zstd libncurses-dev
+          gcc -std=c11 -O2 -Wall -Wextra -Werror builder/drivers/command_io_test.c -o "$RUNNER_TEMP/math-test"
+          "$RUNNER_TEMP/math-test"
+          g++ -std=c++20 -Wall -Wextra -Werror builder/drivers/linux.cpp -o "$RUNNER_TEMP/kernel"
+          "$RUNNER_TEMP/kernel" "$TARGET" "$RUNNER_TEMP/native"
+          sudo mkdir -p "$RUNNER_TEMP/build-root/opt"
+          sudo mv "$RUNNER_TEMP/native/package" "$RUNNER_TEMP/build-root/opt/command-kernel"
+          rm -r -- "$RUNNER_TEMP/native"
       - name: Compile the Intel recovery test
-        if: inputs.target == 'intel-recovery'
+        if: inputs.target == 'intel-recovery' || inputs.target == 'intel-command'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends qemu-system-x86 seabios ovmf mtools e2fsprogs
@@ -80,7 +93,7 @@ jobs:
           g++ -std=c++20 -O2 -Wall -Wextra -Werror builder/clean/intel-recovery.cpp -o "$RUNNER_TEMP/recovery"
       - name: Compile, download public inputs and assemble disk
         run: |
-          sudo unshare --mount --propagation private /bin/bash -eu -s -- "$RUNNER_TEMP/build-root" "$TARGET" <<'HOST'
+          sudo unshare --mount --propagation private /bin/bash -eu -s -- "$RUNNER_TEMP/build-root" "$TARGET" "$CUSTOM" <<'HOST'
           root=$1
           # The builder makes its own root mount recursively private.
           # A chroot into a plain subdirectory is not a mount point.
@@ -88,7 +101,7 @@ jobs:
           mount -t proc proc "$root/proc"
           mount --rbind /dev "$root/dev"
           mount --rbind /sys "$root/sys"
-          chroot "$root" /usr/bin/env -i HOME=/root LC_ALL=C.UTF-8 DEBIAN_FRONTEND=noninteractive PATH=/usr/sbin:/usr/bin:/sbin:/bin /bin/bash -euo pipefail -s -- "$2" <<'BUILD'
+          chroot "$root" /usr/bin/env -i HOME=/root LC_ALL=C.UTF-8 DEBIAN_FRONTEND=noninteractive PATH=/usr/sbin:/usr/bin:/sbin:/bin /bin/bash -euo pipefail -s -- "$2" "$3" <<'BUILD'
           cd /src
           unshare --mount --propagation private /bin/true
           case "$(uname -m)" in
@@ -175,6 +188,14 @@ jobs:
           printf '%s  %s\n' "$sha" "$work/$file" | sha256sum -c -
           tar -C "$work/tools/bin" -xzf "$work/$file" desync
           g++ -std=c++20 -O2 -Wall -Wextra -Werror builder/clean/main.cpp -o "$work/command-build"
+          flags=()
+          if [[ $2 = true ]]; then
+            export COMMAND_KERNEL_PACKAGE=/opt/command-kernel
+            test -s "$COMMAND_KERNEL_PACKAGE/linux"
+            flags=("COMMAND_KERNEL_PACKAGE=$COMMAND_KERNEL_PACKAGE")
+          else
+            test "$2" = false
+          fi
           "$work/command-build" plan "$target"
           mkdir -p "$work/cache"
           test -z "$(ls -A "$work/cache")"
@@ -186,7 +207,7 @@ jobs:
           "$work/command-build" verify "$target" "$work/cache"
           test ! -e "$work/cache/$target/command-mesa-$target.tar.gz"
           df -h "$work"
-          env -i HOME=/root LC_ALL=C.UTF-8 PATH="$work/tools/bin:$build_path" \
+          env -i HOME=/root LC_ALL=C.UTF-8 PATH="$work/tools/bin:$build_path" "${flags[@]}" \
             "$work/command-build" build "$target" "$work/cache" "$work/output"
           cd "$work/output"
           sha256sum -c command.img.sha256 command-modes.sha256
@@ -195,7 +216,7 @@ jobs:
           BUILD
           HOST
       - name: Verify UEFI fallback and save files on two complete Intel roots
-        if: inputs.target == 'intel-recovery'
+        if: inputs.target == 'intel-recovery' || inputs.target == 'intel-command'
         run: |
           sudo find "$RUNNER_TEMP/build-root/root" -path '*/command-build.*/output/command.img' -type f \
             -exec ln '{}' "$RUNNER_TEMP/original.img" \;

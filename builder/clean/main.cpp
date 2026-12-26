@@ -19,6 +19,12 @@ namespace fs=std::filesystem;
 using namespace std;
 using Path=fs::path;
 static void require(bool ok,string message) { if(!ok) throw runtime_error(message); }
+static bool board_build() {
+    const char* package=getenv("COMMAND_KERNEL_PACKAGE");
+    if(!package)return false;
+    require(Path(package).is_absolute(),"COMMAND_KERNEL_PACKAGE must be an absolute directory");
+    return true;
+}
 static void run(vector<string> args,Path output={},Path input={}) {
     vector<char*> argv;
     for(auto &a:args) argv.push_back(a.data());
@@ -126,6 +132,15 @@ int main(int argc,char** argv) try {
     string op=argv[1],target=argv[2];
     require(target=="pi5"||target=="intel","unknown target");
     auto r=release(target=="pi5");
+    if(board_build()) {
+        const bool pi=target=="pi5";
+        string id=pi?"2054aebe68aaef8082a7126543acfffe1a2b1234":"7fb148e3c7381f7d093cc7bff94ffdbe547a2fd7";
+        auto mesa=find_if(r.files.begin(),r.files.end(),[](const Asset& a){return a.name=="mesa.tar.xz";});
+        require(mesa!=r.files.end(),"missing Mesa input");
+        *mesa={"mesa-27.tar.gz",pi?"b9be968e1a650f4371c763a330a1283900e8c9eaf9bf5278536dd4350937b969":
+             "09e76d047554aae63bf54f059bc3959f4e6a9aefd5223cdb12ba2a631a78595f",
+             "https://gitlab.freedesktop.org/mesa/mesa/-/archive/"+id+"/mesa-"+id+".tar.gz"};
+    }
 #ifdef __linux__
     if(target=="pi5" && (op=="fetch" || op=="build" || op=="build-compact")) {
         for(auto path:{"builder/configure-root.py","builder/verify-boot.sh","components/pi5/split_donor.py",
@@ -146,7 +161,7 @@ int main(int argc,char** argv) try {
         cout<<"rootfs.img.caibx "<<r.index<<"\nroot.img "<<r.root<<" "<<r.store
             <<"\nomarchy-root.sfs "<<r.capsule<<" arch/"<<r.arch<<"/omarchy-root.sfs\n";
 #ifdef __linux__
-        cout<<mesa_bundle_name(target=="pi5")<<" "<<mesa_bundle_digest(target=="pi5")<<" private override\n";
+        if(!board_build())cout<<mesa_bundle_name(target=="pi5")<<" "<<mesa_bundle_digest(target=="pi5")<<" private override\n";
 #endif
         return 0;
     }
@@ -155,19 +170,23 @@ int main(int argc,char** argv) try {
     Path dir=fs::absolute(argv[3])/target;
     if(op=="fetch") fs::create_directories(dir);
     require(fs::is_directory(dir)&&!fs::is_symlink(dir),"missing cache "+dir.string());
+#ifdef __linux__
+    if(board_build())require(!fs::exists(fs::symlink_status(dir/mesa_bundle_name(target=="pi5"))),
+                             "board build refuses prebuilt graphics");
+#endif
     if(build) {
 #ifdef __linux__
         struct utsname host{};
         require(!uname(&host)&&r.arch==host.machine,"native Linux architecture required");
         require(!geteuid()&&fs::is_regular_file("builder/clean/main.cpp"),"run as root in a disposable Linux builder at checkout root");
         require(!fs::exists(fs::symlink_status(argv[4])),"choose a new output directory");
-        if(!pinned_mesa(target=="pi5",dir) && target=="intel")intel_pkgconfig("/");
+        if((board_build()||!pinned_mesa(target=="pi5",dir)) && target=="intel")intel_pkgconfig("/");
 #else
         throw runtime_error("Linux required");
 #endif
     }
 #ifdef __linux__
-    if(!build)pinned_mesa(target=="pi5",dir);
+    if(!build && !board_build())pinned_mesa(target=="pi5",dir);
 #endif
     inputs(r,dir,op=="fetch");
 #ifdef __linux__

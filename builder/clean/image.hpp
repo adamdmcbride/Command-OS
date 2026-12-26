@@ -259,8 +259,14 @@ static string graphics_env(bool pi) {
 }
 static void build_public_mesa(bool pi,Path dir,Path out,Path root) {
     auto src=out/"mesa",build=out/"mesa-build";
-    fs::create_directory(src);
-    run({"tar","-xf",dir/"mesa.tar.xz","--strip-components=1","-C",src});
+    if(board_build()) {
+        run({"g++","-std=c++20","builder/drivers/main.cpp","-o",out/"driver-source"});
+        run({out/"driver-source",pi?"pi5":"intel",dir/"mesa-27.tar.gz",src});
+        src/=pi?"pi5-gallium":"intel-joint-v";
+    } else {
+        fs::create_directory(src);
+        run({"tar","-xf",dir/"mesa.tar.xz","--strip-components=1","-C",src});
+    }
     vector<string> args={"meson","setup",build,src,"--buildtype=release","--wrap-mode=nofallback",
         "--prefix=/opt/command-os/graphics","--libdir=lib","-Db_ndebug=true",
         pi?"-Dgallium-drivers=v3d,vc4":"-Dgallium-drivers=crocus",
@@ -269,6 +275,10 @@ static void build_public_mesa(bool pi,Path dir,Path out,Path root) {
         "-Dgles2=enabled","-Dglx=dri","-Dglvnd=enabled","-Dvulkan-manifest-per-architecture=false",
         "-Dllvm=disabled",
         "-Dvideo-codecs=[]","-Dtools=[]","-Dbuild-tests=false"};
+    if(board_build()) {
+        args.insert(args.end(),{"-Doptimization=1","-Dlibunwind=disabled","-Dvalgrind=disabled","-Dgallium-va=disabled"});
+        if(!pi)args.push_back("-Dintel-elk=true");
+    }
     // Both SteamOS roots use libdisplay-info.so.3. The host ABI may differ.
     // Expose only matching headers and the target library to the compiler.
     auto pc=read_text(out/"omarchy/usr/share/pkgconfig/wayland-protocols.pc");
@@ -297,11 +307,21 @@ static void build_public_mesa(bool pi,Path dir,Path out,Path root) {
     run(args);
     run({"ninja","-C",build,"-j2"});
     run({"meson","install","--no-rebuild","-C",build,"--destdir",root});
+    if(pi && board_build()) {
+        // The selected V3DV and Gallium trees have independent patch histories.
+        auto vk=out/"v3dv-build";
+        args.at(2)=vk;
+        args.at(3)=out/"mesa/pi5-v3dv";
+        run(args);
+        const string library="src/broadcom/vulkan/libvulkan_broadcom.so";
+        run({"ninja","-C",vk,"-j2",library});
+        install(vk/library,root/"opt/command-os/graphics/lib/libvulkan_broadcom.so","0755");
+    }
     if(!pi)intel_compat(args,out,root);
 }
 static void graphics(bool pi,Path dir,Path out,Path root) {
     auto prefix=root/"opt/command-os/graphics";
-    if(pinned_mesa(pi,dir))unpack_mesa(pi,dir,prefix);
+    if(!board_build() && pinned_mesa(pi,dir))unpack_mesa(pi,dir,prefix);
     else build_public_mesa(pi,dir,out,root);
     providers(pi,prefix);
     write_text(prefix/"env.sh",graphics_env(pi));

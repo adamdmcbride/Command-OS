@@ -1,6 +1,7 @@
 // Compile the full board kernel from the pinned upstream Git tree.
 // Run unprivileged on a native Linux builder at the Command OS checkout root.
 #include "replay.hpp"
+#include <algorithm>
 #include <sstream>
 #include <thread>
 using namespace replay;
@@ -121,6 +122,15 @@ int main(int argc,char** argv) try {
         fs::copy_file(src/"arch/arm64/boot/dts/broadcom"/name,pkg/name);
     write(pkg/"source",revision+"\n"+expected+"\n");
     write(pkg/"release",release+"\n");
+    vector<string> inventory={"sha256sum"};
+    for(auto& f:fs::recursive_directory_iterator(pkg)) {
+        auto status=f.symlink_status();
+        if(fs::is_directory(status))continue;
+        require(fs::is_regular_file(status),"unexpected kernel package link");
+        inventory.push_back(f.path().lexically_relative(pkg).string());
+    }
+    std::sort(inventory.begin()+1,inventory.end());
+    write(pkg/"SHA256SUMS",run(inventory,pkg));
     std::cout<<run({"sha256sum","linux","config","source","release"},pkg);
     finish(out,release);
     return 0;

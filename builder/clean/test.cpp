@@ -37,6 +37,22 @@ static void menu_checks(Path root) {
     require(!fs::exists(target),"vendor icon already present");
 }
 static void kernel_checks(Path tmp) {
+    auto package=tmp/"board";
+    write_text(package/"release",board_release(true)+"\n");
+    write_text(package/"source","wrong tree\n");
+    refused([&]{board_identity(false,package);});
+    refused([&]{board_identity(true,package);});
+    for(auto name:{"config","linux","module"})write_text(package/name,"sample");
+    auto cwd=fs::current_path();
+    fs::current_path(package);
+    run({"sha256sum","config","linux","module","release","source"},"SHA256SUMS");
+    fs::current_path(cwd);
+    board_inventory(package,tmp);
+    fs::remove(tmp/"kernel.sha256");
+    write_text(package/"linux","substituted");
+    refused([&]{board_inventory(package,tmp);});
+    fs::create_symlink("config",package/"link");
+    refused([&]{board_inventory(package,tmp);});
     auto kernel=tmp/"linux";
     string bytes(1024,'\0');
     bytes.replace(514,4,"HdrS");

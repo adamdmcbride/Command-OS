@@ -12,6 +12,7 @@ static void partition(bool pi,Path out,Path disk) {
     run({"mkfs.ext4","-q","-F","-m","1","-b","4096","-L","COMMAND-ROOT","-E",
         "nodiscard,offset="+to_string(offset),disk,to_string(root_size/4096)});
 }
+#include "board.hpp"
 static void initramfs(Path root,Path out) {
     // Valve's holo run_hook overrides root= unconditionally. An explicit
     // configuration also prevents mkinitcpio from loading 20-steamdeck.conf.
@@ -30,17 +31,18 @@ static void initramfs(Path root,Path out) {
         link_to("/proc/self/fd/"+fd,dev/name);
     const string init="/boot/command-initramfs.img";
     run({"chroot",root,"/usr/bin/env","-i","PATH=/usr/bin","LC_ALL=C","/usr/bin/mkinitcpio",
-         "-c","/etc/command-mkinitcpio.conf","-k","/boot/vmlinuz-linux-neptune-72","-g",init});
+         "-c","/etc/command-mkinitcpio.conf","-k",board_build()?board_release(false):"/boot/vmlinuz-linux-neptune-72","-g",init});
     run({"chroot",root,"/usr/bin/env","-i","PATH=/usr/bin","LC_ALL=C","/usr/bin/lsinitcpio",init},out/"initramfs.list");
     auto files=read_text(out/"initramfs.list");
-    require(files.find("hooks/holo")==string::npos && files.find("nvme.ko")!=string::npos &&
+    require(files.find("hooks/holo")==string::npos && (board_build()||files.find("nvme.ko")!=string::npos) &&
             files.find("hooks/udev")!=string::npos,"unexpected initramfs contents");
     run({"umount","-R",dev});
     run({"umount",proc});
 }
 static void firmware(bool pi,Path out,Path root,Path disk) {
     auto fat=out/"boot.fat";
-    if(pi) {
+    if(pi && board_build())board_fat(out,fat);
+    else if(pi) {
         fs::copy_file(out/"layer/boot.fat",fat);
         string args=read_text(out/"layer/fat-files/cmdline.txt");
         require(args.ends_with('\n'),"bad Pi kernel command line");
@@ -54,7 +56,7 @@ static void firmware(bool pi,Path out,Path root,Path disk) {
         write_text(root/"etc/fstab","UUID="+uuid+" / ext4 defaults 0 1\n");
         auto boot=out/"esp";
         install(root/"usr/lib/systemd/boot/efi/systemd-bootx64.efi",boot/"EFI/BOOT/BOOTX64.EFI");
-        install(root/"boot/vmlinuz-linux-neptune-72",boot/"EFI/Command/linux");
+        install(root/(board_build()?"boot/vmlinuz-command":"boot/vmlinuz-linux-neptune-72"),boot/"EFI/Command/linux");
         install(root/"boot/command-initramfs.img",boot/"EFI/Command/initramfs.img");
         write_text(boot/"loader/loader.conf","default command.conf\ntimeout 3\neditor no\n");
         write_text(boot/"loader/entries/command.conf",
@@ -159,7 +161,8 @@ static void image(const Release& r,Path dir,Path out,bool compact) {
         if(compact)fs::remove_all(out/"donor");
         run({"python3","-B","components/pi5/install_root.py",out/"layer",root});
         run({"python3","-B","builder/configure-root.py",root});
-        pi_ntsync(root);
+        if(board_build())install_board(true,root,out);
+        else pi_ntsync(root);
         run({"bash","components/omarchy/prepare-v3dv.sh",dir/"vulkan.pkg.tar.xz",out/"omarchy",out/"v3dv"});
         auto repo=fs::current_path();
         fs::current_path(out);
@@ -182,6 +185,7 @@ static void image(const Release& r,Path dir,Path out,bool compact) {
         fs::remove(root/"etc/os-release");
         write_text(root/"etc/os-release",vendor+"\nCOMMAND_VARIANT_ID=intel\n");
         run({"systemctl","--root",root,"set-default","multi-user.target"});
+        if(board_build())install_board(false,root,out);
         initramfs(root,out);
     }
     firmware(pi,out,root,disk);
@@ -204,7 +208,7 @@ static void image(const Release& r,Path dir,Path out,bool compact) {
     if(compact)require(fs::space(out).available>=3ULL*1024*MiB,"insufficient compact Mesa build space");
     graphics(pi,dir,out,root);
     if(compact)
-        for(auto name:{"mesa","mesa-build","clc-build","mesa-build32","compat"})fs::remove_all(out/name);
+        for(auto name:{"mesa","mesa-build","clc-build","mesa-build32","compat","v3dv-build"})fs::remove_all(out/name);
     check_runtime(pi,root);
     if(compact) {
         run({"umount",embedded});
@@ -233,7 +237,8 @@ static void image(const Release& r,Path dir,Path out,bool compact) {
     check_modes(pi,root,out);
     check_desktop_access(pi,root);
     if(pi) check_gamescope(root,out);
-    check_kernel(pi,root,out);
+    if(board_build())check_board(pi,root,out);
+    else check_kernel(pi,root,out);
 #ifdef COMMAND_OFFLINE_STEAM
     if(!pi)steam_cache::readback(root/"home/deck/.local/share/Steam",steam_files,1000);
 #endif
