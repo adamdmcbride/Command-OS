@@ -13,6 +13,7 @@ static void partition(bool pi,Path out,Path disk) {
         "nodiscard,offset="+to_string(offset),disk,to_string(root_size/4096)});
 }
 #include "board.hpp"
+#include "review.hpp"
 static void initramfs(Path root,Path out) {
     // Valve's holo run_hook overrides root= unconditionally. An explicit
     // configuration also prevents mkinitcpio from loading 20-steamdeck.conf.
@@ -241,6 +242,7 @@ static void image(const Release& r,Path dir,Path out,bool compact) {
     if(board_build()) {
         check_board(pi,root,out);
         board_hashes(pi,root,out,true);
+        if(getenv("COMMAND_REVIEW_GRAPHICS"))review_drivers(pi,root,out);
     }
     else check_kernel(pi,root,out);
 #ifdef COMMAND_OFFLINE_STEAM

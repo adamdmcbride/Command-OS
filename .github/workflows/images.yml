@@ -7,6 +7,10 @@ on:
         description: Native image to build
         default: both
         options: [both, pi5, intel, intel-arch, pi5-arch, intel-recovery, pi5-command, intel-command]
+      review_certificate:
+        description: Optional base64 public X.509 certificate for an encrypted Mesa review archive
+        type: string
+        required: false
 permissions: {}
 jobs:
   build:
@@ -20,6 +24,7 @@ jobs:
       TARGET: ${{ matrix.target }}
       BUILDER: ${{ (inputs.target == 'pi5-arch' || inputs.target == 'pi5-command') && 'omarchy' || (inputs.target == 'intel-arch' || inputs.target == 'intel-recovery' || inputs.target == 'intel-command') && 'archlinux:base-devel' || 'debian:13-slim' }}
       CUSTOM: ${{ endsWith(inputs.target, '-command') }}
+      REVIEW: ${{ inputs.review_certificate != '' }}
     defaults:
       run:
         shell: bash
@@ -93,7 +98,7 @@ jobs:
           g++ -std=c++20 -O2 -Wall -Wextra -Werror builder/clean/intel-recovery.cpp -o "$RUNNER_TEMP/recovery"
       - name: Compile, download public inputs and assemble disk
         run: |
-          sudo unshare --mount --propagation private /bin/bash -eu -s -- "$RUNNER_TEMP/build-root" "$TARGET" "$CUSTOM" <<'HOST'
+          sudo unshare --mount --propagation private /bin/bash -eu -s -- "$RUNNER_TEMP/build-root" "$TARGET" "$CUSTOM" "$REVIEW" <<'HOST'
           root=$1
           # The builder makes its own root mount recursively private.
           # A chroot into a plain subdirectory is not a mount point.
@@ -101,7 +106,7 @@ jobs:
           mount -t proc proc "$root/proc"
           mount --rbind /dev "$root/dev"
           mount --rbind /sys "$root/sys"
-          chroot "$root" /usr/bin/env -i HOME=/root LC_ALL=C.UTF-8 DEBIAN_FRONTEND=noninteractive PATH=/usr/sbin:/usr/bin:/sbin:/bin /bin/bash -euo pipefail -s -- "$2" "$3" <<'BUILD'
+          chroot "$root" /usr/bin/env -i HOME=/root LC_ALL=C.UTF-8 DEBIAN_FRONTEND=noninteractive PATH=/usr/sbin:/usr/bin:/sbin:/bin /bin/bash -euo pipefail -s -- "$2" "$3" "$4" <<'BUILD'
           cd /src
           unshare --mount --propagation private /bin/true
           case "$(uname -m)" in
@@ -193,6 +198,7 @@ jobs:
             export COMMAND_KERNEL_PACKAGE=/opt/command-kernel
             test -s "$COMMAND_KERNEL_PACKAGE/linux"
             flags=("COMMAND_KERNEL_PACKAGE=$COMMAND_KERNEL_PACKAGE")
+            if [[ $3 = true ]]; then flags+=(COMMAND_REVIEW_GRAPHICS=1); fi
           else
             test "$2" = false
           fi
@@ -233,3 +239,29 @@ jobs:
           sudo chmod 0444 "$RUNNER_TEMP/original.img"
           "$RUNNER_TEMP/recovery" "$RUNNER_TEMP/original.img" "$RUNNER_TEMP/test-init" \
             /usr/share/OVMF "$RUNNER_TEMP/boot-test"
+      - name: Encrypt the allowlisted Mesa review package after successful boot checks
+        if: env.CUSTOM == 'true' && env.REVIEW == 'true'
+        env:
+          PUBLIC_CERT: ${{ inputs.review_certificate }}
+        run: |
+          cd "$RUNNER_TEMP"
+          printf '%s' "$PUBLIC_CERT" | base64 -d | openssl x509 -out recipient.pem
+          output=$(sudo find build-root/root -type d -path '*/command-build.*/output/graphics-review' -printf '%h\n')
+          sudo cp -R "$output/graphics-review" mesa
+          sudo cp "$output/command.img.sha256" mesa/
+          sudo chown -R "$(id -u):$(id -g)" mesa
+          (cd mesa && sha256sum -c SHA256SUMS)
+          printf 'commit %s\nrun %s\ntarget %s\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" "$TARGET" > mesa/BUILD
+          tar -czf review.tgz mesa
+          sha256sum review.tgz
+          openssl cms -encrypt -binary -aes-256-gcm -in review.tgz -outform DER -out review.cms recipient.pem
+          sha256sum review.cms
+      - name: Retain encrypted Mesa review for one day
+        if: env.CUSTOM == 'true' && env.REVIEW == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ matrix.target }}-mesa-review
+          path: ${{ runner.temp }}/review.cms
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
