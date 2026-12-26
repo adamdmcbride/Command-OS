@@ -70,7 +70,8 @@ jobs:
               pi5) id=2054aebe68aaef8082a7126543acfffe1a2b1234 ;;
             esac
             file="$RUNNER_TEMP/$target.tgz"
-            curl -qfsSL --retry 3 --proto '=https' "https://gitlab.freedesktop.org/mesa/mesa/-/archive/$id/mesa-$id.tar.gz" -o "$file"
+            curl -qfsSL --retry 1 --proto '=https' "https://gitlab.freedesktop.org/mesa/mesa/-/archive/$id/mesa-$id.tar.gz" -o "$file" ||
+              curl -qfsSL --retry 3 --proto '=https' "https://codeload.github.com/chaotic-cx/mesa-mirror/tar.gz/$id" -o "$file"
             "$RUNNER_TEMP/source" "$target" "$file" "$RUNNER_TEMP/$target"
             cat "$RUNNER_TEMP/$target/verified"
           done

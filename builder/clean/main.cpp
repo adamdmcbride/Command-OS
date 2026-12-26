@@ -1,5 +1,6 @@
 // Build from the checkout root in a dedicated native Linux builder.
 #include "inputs.hpp"
+#include "../drivers/mesa.hpp"
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
@@ -134,12 +135,12 @@ int main(int argc,char** argv) try {
     auto r=release(target=="pi5");
     if(board_build()) {
         const bool pi=target=="pi5";
-        string id=pi?"2054aebe68aaef8082a7126543acfffe1a2b1234":"7fb148e3c7381f7d093cc7bff94ffdbe547a2fd7";
+        auto [id,primary,mirror]=mesa_source(pi);
         auto mesa=find_if(r.files.begin(),r.files.end(),[](const Asset& a){return a.name=="mesa.tar.xz";});
         require(mesa!=r.files.end(),"missing Mesa input");
-        *mesa={"mesa-27.tar.gz",pi?"b9be968e1a650f4371c763a330a1283900e8c9eaf9bf5278536dd4350937b969":
-             "09e76d047554aae63bf54f059bc3959f4e6a9aefd5223cdb12ba2a631a78595f",
-             "https://gitlab.freedesktop.org/mesa/mesa/-/archive/"+id+"/mesa-"+id+".tar.gz"};
+        *mesa={"mesa-27.tar.gz",primary,
+             "https://gitlab.freedesktop.org/mesa/mesa/-/archive/"+id+"/mesa-"+id+".tar.gz",
+             {mirror},{"https://codeload.github.com/chaotic-cx/mesa-mirror/tar.gz/"+id}};
     }
 #ifdef __linux__
     if(target=="pi5" && (op=="fetch" || op=="build" || op=="build-compact")) {

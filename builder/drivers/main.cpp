@@ -1,5 +1,6 @@
 // Rebuild and reverse the Pi and Haswell driver sources from public Mesa archives.
 #include "replay.hpp"
+#include "mesa.hpp"
 #include <sstream>
 
 using namespace replay;
@@ -73,9 +74,12 @@ class Replay {
 public:
     explicit Replay(const path& output) : out(workspace(output)), repo(out / "upstream") {}
 
-    void rebuild(const path& archive, const string& target, const string& hash, const string& upstream,
+    void rebuild(const path& archive, const string& target, const string& upstream,
                  const string& base, const vector<Variant>& variants) {
-        verify(archive, hash);
+        auto pins=mesa_source(target=="pi5");
+        auto digest=run(checksum(),{},archive);
+        require(digest.starts_with(pins.gitlab+" ")||digest.starts_with(pins.github+" "),
+                "checksum for "+archive.string());
         fs::create_directory(repo);
         run({"tar", "-xzf", archive, "--strip-components=1", "-C", repo});
         run({"git", "init", "-q", "--object-format=sha1"}, repo);
@@ -111,7 +115,6 @@ int main(int argc, char** argv) try {
     const string target = argv[1];
     if (target == "pi5") {
         Replay(argv[3]).rebuild(argv[2], target,
-            "b9be968e1a650f4371c763a330a1283900e8c9eaf9bf5278536dd4350937b969",
             "288081e4a7b960dc575228e1fa0f157c0176271d",
             "f45be9fbf54982b338d59055a6c81a9e477f5d47",
             {{"pi5-base", "f45be9fbf54982b338d59055a6c81a9e477f5d47"},
@@ -122,7 +125,6 @@ int main(int argc, char** argv) try {
              {"pi5-rusticl", "d6bea853d95604136c3d35a153debacbbcec6a3f"}});
     } else if (target == "intel") {
         Replay(argv[3]).rebuild(argv[2], target,
-            "09e76d047554aae63bf54f059bc3959f4e6a9aefd5223cdb12ba2a631a78595f",
             "5d1d3667a18266830183a2cde58b241f6d593049",
             "ea1c397de99e2d4315b78510a6d502c0a655c241",
             {{"intel-joint-v", "a8bfb406d19f1c2695c53086aa00f5a0c203dee3"},
