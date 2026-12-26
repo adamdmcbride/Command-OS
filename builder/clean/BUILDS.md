@@ -9,6 +9,33 @@ from the image recipe.
 
 ## Custom kernels and graphics
 
+The final [board builds](BOARD.md) passed native disk assembly and virtual
+boot checks. Each used a fresh checkout and rebuilt Linux and the runtime
+graphics libraries. The two revisions differ only in the Pi VM test.
+
+| Native environment | Run | Disk SHA-256 |
+| --- | --- | --- |
+| ARM64 Omarchy, r28 and custom V3D/V3DV | [fa6c456](https://github.com/adamdmcbride/Command-OS/actions/runs/51908059040) | `e38721821bd73df687107ccc2122592a4f9d29d449c797772bd6a0d5595f93ec` |
+| Arch x86-64 multilib, HSW14 and Joint V | [8cca69e](https://github.com/adamdmcbride/Command-OS/actions/runs/51907573925) | `9225ba4514bf9fded1ed3dba3e2a2b334e9951b354083b55ce4473aa4c40d918` |
+
+The [Pi VM](pi-boot.cpp) extracted the kernel from the finished FAT partition
+and used a temporary test initramfs. It booted the matching r28 module tree
+and the SteamOS root from a snapshot, checked the firmware and Omarchy
+mounts, and inspected the KDE, Omarchy and switch units. Both Gaming Mode
+instances were loaded and inactive, assigned tty2 and configured to return
+to the desktop on success and failure. The Intel VM passed the three-boot
+UEFI recovery test again. The original disk and both saves matched.
+
+The Intel review package from that run also passed an isolated physical
+test on Iris 5100 under the existing HSW14 kernel. Both 32-bit and 64-bit
+HasVK transfers matched 4,096 words. Both GBM/EGL OpenGL ES 3.2 probes
+matched 115,200 pixels. A 64-bit X11 client under nested Wayland Gamescope
+matched 115,200 pixels before swap and completed both swaps. This checks
+client buffers only. The test did not capture the final display or replace
+installed drivers. Neither full image has a verified physical boot here.
+
+### Earlier attempts
+
 Both [board images](BOARD.md) reached final disk verification from public
 commit [b0228ab](https://github.com/adamdmcbride/Command-OS/commit/b0228ab0db68a791ac7a6d4ed67da70b7c91da0e).
 The first attempts had linked to an Expat API missing from SteamOS. This
@@ -23,6 +50,8 @@ under the desktop UID with the image's loaders.
 The Pi loaded V3D and V3DV. The subsequent virtual boot selected the disk's
 own r28 kernel and reached the SteamOS root. That run failed because the
 service check did not report the expected Steam Gaming Mode unit marker.
+The successful repeat explicitly ordered the firmware mount, gave the
+emulated services more time and flushed each unit result immediately.
 The Intel build loaded Crocus, HasVK and the Gamescope layer at both widths.
 Three UEFI VM boots verified that the previous root returned and both saves
 survived. Neither result qualifies the physical desktop or GPU.
