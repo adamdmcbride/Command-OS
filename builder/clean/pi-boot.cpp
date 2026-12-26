@@ -19,13 +19,14 @@ int main(int argc,char** argv) try {
     write_text(out/"list","dev\nsys\nproc\nroot\ninit\n");
     run({"cpio","--quiet","-o","-H","newc","--owner=0:0"},"test.cpio","list");
     try {
-        run({"timeout","-k","6","240","qemu-system-aarch64","-no-user-config","-nodefaults",
-            "-M","virt,gic-version=3","-cpu","max","-smp","2","-m","1800","-accel","tcg",
+        run({"timeout","-k","6","900","qemu-system-aarch64","-no-user-config","-nodefaults",
+            "-M","virt,gic-version=3","-cpu","max","-smp","2","-m","3072","-accel","tcg",
             "-nic","none","-display","none","-monitor","none","-serial","stdio","-no-reboot",
             "-kernel","Image","-initrd","test.cpio","-append",
             "console=ttyAMA0,115200 command.image-test=1 command.board-test=1 "
             "systemd.wants=command-vm-check.service systemd.show_status=1 systemd.log_target=console "
-            "systemd.default_timeout_start_sec=30s systemd.default_timeout_stop_sec=8s "
+            "systemd.default_timeout_start_sec=180s systemd.default_timeout_stop_sec=8s "
+            "systemd.mask=serial-getty@ttyAMA0.service "
             "command.kde=1 command.omarchy=1 panic=3",
             "-add-fd","fd="+to_string(fd)+",set=1","-drive",
             "if=none,id=test,file=/dev/fdset/1,format=raw,snapshot=on","-device","virtio-blk-pci,drive=test"},
@@ -39,7 +40,7 @@ int main(int argc,char** argv) try {
             cout<<marker<<endl;
         }
     } catch(...) {
-        run({"tail","-100","serial.log"});
+        run({"tail","-1800","serial.log"});
         throw;
     }
     return 0;

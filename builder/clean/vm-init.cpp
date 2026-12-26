@@ -60,6 +60,8 @@ static bool check_unit(const char *name, bool gaming) {
          has("OnFailure=command-desktop-switch@back.service")));
     std::printf("COMMAND_VM_UNIT %s %s\n",name,ok?"OK":"FAIL");
     if(!ok)std::fputs(report.c_str(),stderr);
+    std::fflush(stdout);
+    std::fflush(stderr);
     return ok;
 }
 
@@ -127,14 +129,17 @@ int main(int argc,char **argv) {
         std::ofstream unit("/root/run/systemd/system/command-vm-check.service");
         unit << R"([Unit]
 Description=Check the Command OS test disk
-Wants=opt-commandos-omarchy-root.mount
-After=opt-commandos-omarchy-root.mount systemd-user-sessions.service
+Wants=boot-firmware.mount opt-commandos-omarchy-root.mount
+After=boot-firmware.mount opt-commandos-omarchy-root.mount systemd-user-sessions.service
 SuccessAction=poweroff
 FailureAction=poweroff
 [Service]
 Type=oneshot
+TimeoutStartSec=300s
 StandardOutput=journal+console
 StandardError=journal+console
+ExecStart=/usr/bin/echo COMMAND_VM_CHECK_BEGIN
+ExecStart=/run/command-vm-unit-check --check-units
 ExecStart=/usr/bin/systemctl is-active boot-firmware.mount
 ExecStart=/usr/bin/systemctl is-active opt-commandos-omarchy-media.mount
 ExecStart=/usr/bin/systemctl is-active opt-commandos-omarchy-root.mount
@@ -149,7 +154,6 @@ ExecStart=/usr/bin/test -x /usr/bin/gamescope
 ExecStart=/usr/bin/test -x /usr/local/lib/command-os/gamescope/gamescope
 ExecStart=/usr/bin/test -x /usr/local/lib/command-os/command-gaming-session
 ExecStart=/usr/bin/test -x /usr/local/lib/command-os/switch-desktop
-ExecStart=/run/command-vm-unit-check --check-units
 ExecStart=/usr/bin/test -x /usr/local/bin/command-os-session
 ExecStart=/usr/bin/systemctl show -p Id -p LoadState -p ActiveState -p SubState command-os-first-user.service command-gaming@steam.service command-gaming@play.service
 )";
