@@ -66,6 +66,7 @@ int main(int argc,char** argv) try {
     require(fs::space(".").available>=44ULL*1024*MiB,"need 44 GiB of scratch space");
     run({"sha256sum",image},"original.sha");
     run({"cp","--sparse=always",image,"test.img"});
+    fs::permissions("test.img",fs::perms(0600));
     run({"dd","if=test.img","of=trial.img","bs=1M","skip="+to_string(offset/MiB),
          "count="+to_string(root_size/MiB),"conv=sparse","status=none"});
     require(fs::file_size("trial.img")==root_size,"short root copy");
@@ -74,25 +75,27 @@ int main(int argc,char** argv) try {
     require(original!=next,"duplicate UUID");
     fs::copy_file(checker,"init");
     fs::permissions("init",fs::perms(0755));
-    write_text("expected",original);
+    write_text(out/"expected",original);
     edit("write init /intel-check");
+    edit("set_inode_field /intel-check mode 0100755");
     edit("write expected /expected-uuid");
     edit("write expected /intel-fixture");
     // Copy the instrumented root back once. Only the trial copy gets a new UUID.
     run({"dd","if=trial.img","of=test.img","bs=1M","seek="+to_string(offset/MiB),
          "conv=notrunc","status=none"});
     run({"tune2fs","-U",next,"trial.img"});
-    write_text("expected",next);
+    write_text(out/"expected",next);
     edit("rm /expected-uuid");
     edit("write expected /expected-uuid");
     edit("write expected /trial-only");
-    write_text("fstab","UUID="+next+" / ext4 defaults 0 1\n");
+    write_text(out/"fstab","UUID="+next+" / ext4 defaults 0 1\n");
     edit("rm /etc/fstab");
     edit("write fstab /etc/fstab");
-    write_text("home.img","");
+    write_text(out/"home.img","");
     fs::resize_file("home.img",96*MiB);
     run({"mkfs.ext4","-q","-F","home.img"});
     fs::copy_file(ovmf/"OVMF_VARS_4M.fd","nvram.fd");
+    fs::permissions("nvram.fd",fs::perms(0600));
     const auto code=ovmf/"OVMF_CODE_4M.fd";
     const string esp="test.img@@4194304", entry="::/loader/entries/command.conf";
     run({"mcopy","-i",esp,entry,"original.conf"});
@@ -101,12 +104,12 @@ int main(int argc,char** argv) try {
             "unexpected boot entry");
     command.pop_back();
     command+=" init=/intel-check console=ttyS0,115200 command.test.full=1 panic=3";
-    write_text("baseline.conf",command+"\n");
+    write_text(out/"baseline.conf",command+"\n");
     run({"mcopy","-o","-i",esp,"baseline.conf",entry});
     boot("baseline",original,code);
     command.replace(command.find(original),original.size(),next);
-    write_text("trial.conf","sort-key command\nversion 2\n"+command+" command.test=reject\n");
-    write_text("loader.conf","timeout 1\neditor no\n");
+    write_text(out/"trial.conf","sort-key command\nversion 2\n"+command+" command.test=reject\n");
+    write_text(out/"loader.conf","timeout 1\neditor no\n");
     run({"mcopy","-o","-i",esp,"loader.conf","::/loader/loader.conf"});
     run({"mcopy","-i",esp,"trial.conf","::/loader/entries/command-trial+1.conf"});
     boot("rejected",next,code);
