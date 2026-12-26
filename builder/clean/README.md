@@ -10,7 +10,10 @@ and temporary files. The assembler checks for 32 GiB of free workspace after
 downloads. Use a trusted checkout and keep its cache and build directories
 private to the builder.
 
-These are generic builds. They use Valve's public binary OS, firmware and
+For the r28 and HSW14 kernels and custom graphics, follow the
+[board build instructions](BOARD.md) after compiling the builder below.
+
+The generic builds use Valve's public binary OS, firmware and
 Steam client, publicly downloadable Omarchy, and [pinned sources](inputs.hpp).
 Intel pairs [SteamOS 3.9.10 build 20261217.1](https://holo-images.steamos.cloud/steamdeck/20261217.1/steamdeck-20261217.1-3.9.10.manifest.json)
 with [Omarchy 4.6.3 for x86-64](https://github.com/omacom/omarchy/releases/tag/v4.6.3).

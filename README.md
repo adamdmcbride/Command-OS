@@ -15,6 +15,8 @@ Start with the [clean checkout guide](builder/clean/README.md). It covers the na
 
 The default path compiles Mesa 26.3.2 from source. No personal disk image, SSH credentials or private driver package is required. Steam account setup is separate.
 
+For the custom builds, select [`pi5-command` or `intel-command`](builder/clean/BOARD.md). These compile the Command Linux kernel, matching modules and Mesa 27 development drivers from the public source series. The Pi image pairs r28 with V3D and V3DV. The Intel image pairs HSW14 with Joint V for both Steam client architectures.
+
 ## Explore the source
 
 See [Rebuild Command driver sources](builder/drivers/README.md) for the separate Pi and Intel Mesa development trees.

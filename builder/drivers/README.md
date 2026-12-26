@@ -1,6 +1,6 @@
 # Rebuild Command driver sources
 
-The [disk image builder](../clean/README.md) uses Mesa 26.3.2. This tool reconstructs the separate Mesa 27 development sources for the Pi 5 and Intel Haswell. You can inspect the hardware-specific changes without replacing a working graphics stack. No private Mesa repository, extracted device files or credentials are needed.
+The [generic disk image](../clean/README.md) uses Mesa 26.3.2. The [board builds](../clean/BOARD.md) use the Mesa 27 trees reconstructed here. You can inspect the Pi 5 and Intel Haswell changes without replacing a working graphics stack. No private Mesa repository, extracted device files or credentials are needed.
 
 ## Verify the kernel changes
 
