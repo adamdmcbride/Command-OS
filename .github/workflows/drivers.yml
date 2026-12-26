@@ -1,7 +1,35 @@
 name: Public driver sources
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      kernels:
+        description: Compile both full board kernels on native builders
+        type: boolean
+        default: false
 permissions: {}
 jobs:
+  kernels:
+    if: inputs.kernels
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [intel, pi5]
+    runs-on: ${{ matrix.target == 'pi5' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 240
+    steps:
+      - name: Fetch public sources and compile the kernel
+        run: |
+          export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
+          git init -q .
+          git -c credential.helper= fetch --no-tags --depth 1 "https://github.com/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends bc bison flex libelf-dev libssl-dev kmod zstd libncurses-dev
+          gcc -std=c11 -O2 -Wall -Wextra -Werror builder/drivers/command_io_test.c -o "$RUNNER_TEMP/math-test"
+          "$RUNNER_TEMP/math-test"
+          g++ -std=c++20 -Wall -Wextra -Werror builder/drivers/linux.cpp -o "$RUNNER_TEMP/kernel"
+          "$RUNNER_TEMP/kernel" "${{ matrix.target }}" "$RUNNER_TEMP/native"
   replay:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
