@@ -94,3 +94,25 @@ static void check_board(bool pi,Path root,Path out) {
     }
     cout<<"Verified board kernel and modules for "<<rel<<endl;
 }
+static void board_hashes(bool pi,Path root,Path out,bool readback) {
+    auto receipt=root/"usr/share/doc"/(pi?"command-os-pi5":"command-os-intel")/"graphics.sha256";
+    auto cwd=fs::current_path();
+    fs::current_path(root);
+    try {
+        if(readback)run({"sha256sum","-c",receipt});
+        else {
+            vector<string> args={"sha256sum"};
+            for(string suffix:{"","32"}) {
+                if(pi && !suffix.empty())continue;
+                for(string lib:{"libEGL_mesa.so.0","libGLX_mesa.so.0","libgbm.so.1","gbm/dri_gbm.so",
+                                pi?"dri/v3d_dri.so":"dri/crocus_dri.so",
+                                pi?"libvulkan_broadcom.so":"libvulkan_intel_hasvk.so"})
+                    args.push_back("opt/command-os/graphics/lib"+suffix+"/"+lib);
+            }
+            run(args,out/"graphics.sha256");
+            install(out/"graphics.sha256",receipt);
+            cout<<read_text(receipt)<<flush;
+        }
+    } catch(...) {fs::current_path(cwd);throw;}
+    fs::current_path(cwd);
+}

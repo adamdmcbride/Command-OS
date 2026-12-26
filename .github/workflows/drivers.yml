@@ -45,6 +45,15 @@ jobs:
           git checkout -q --detach FETCH_HEAD
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test -z "$(git status --porcelain)"
+      - name: Test disk assembly and compile the board boot checks
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends fdisk mtools dosfstools e2fsprogs
+          g++ -std=c++20 -Wall -Wextra -Werror builder/clean/test.cpp -o "$RUNNER_TEMP/layout"
+          "$RUNNER_TEMP/layout" "$RUNNER_TEMP/layout-output"
+          for tool in pi-boot vm-init intel-recovery intel-boot-test; do
+            g++ -std=c++20 -Wall -Wextra -Werror -fsyntax-only "builder/clean/$tool.cpp"
+          done
       - name: Verify Pi and Intel kernel changes against upstream
         run: |
           g++ -std=c++20 -Wall -Wextra -Werror builder/drivers/kernel.cpp -o "$RUNNER_TEMP/kernel-source"

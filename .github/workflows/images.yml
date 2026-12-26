@@ -215,6 +215,16 @@ jobs:
           cat command.img.sha256 command-modes.sha256
           BUILD
           HOST
+      - name: Boot the image's own Pi kernel and check the desktop services
+        if: inputs.target == 'pi5-command'
+        run: |
+          sudo apt-get install -y --no-install-recommends qemu-system-arm cpio mtools
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -static -s builder/clean/vm-init.cpp -o "$RUNNER_TEMP/test-init"
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror builder/clean/pi-boot.cpp -o "$RUNNER_TEMP/pi-boot"
+          sudo find "$RUNNER_TEMP/build-root/root" -path '*/command-build.*/output/command.img' -type f \
+            -exec ln '{}' "$RUNNER_TEMP/original.img" \;
+          sudo chmod 0444 "$RUNNER_TEMP/original.img"
+          "$RUNNER_TEMP/pi-boot" "$RUNNER_TEMP/original.img" "$RUNNER_TEMP/test-init" "$RUNNER_TEMP/boot-test"
       - name: Verify UEFI fallback and save files on two complete Intel roots
         if: inputs.target == 'intel-recovery' || inputs.target == 'intel-command'
         run: |

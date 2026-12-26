@@ -75,11 +75,13 @@ int main(int argc,char **argv) {
             ok=check_unit(name,true) && ok;
         return ok?0:1;
     }
-    if (getpid()!=1 || access("/vm-modules",R_OK)!=0) return 1;
+    if (getpid()!=1) return 1;
     check(mount("proc","/proc","proc",0,nullptr)==0,"proc");
     std::string cmd;
     std::getline(std::ifstream("/proc/cmdline"),cmd);
     if (cmd.find("command.image-test=1")==std::string::npos) return 1;
+    const bool native=cmd.find("command.board-test=1")!=std::string::npos;
+    if(!native && access("/vm-modules",R_OK)!=0)return 1;
     check(mount("devtmpfs","/dev","devtmpfs",0,nullptr)==0,"devtmpfs");
     check(mount("sysfs","/sys","sysfs",0,nullptr)==0,"sysfs");
     std::ifstream list("/vm-modules");
@@ -108,9 +110,18 @@ int main(int argc,char **argv) {
     check(mount("tmpfs","/root/run","tmpfs",MS_NOSUID|MS_NODEV,"mode=755")==0,"run");
     namespace fs=std::filesystem;
     fs::copy_file("/init","/root/run/command-vm-unit-check");
-    fs::copy("/vm-drivers","/root/run/vm-drivers",
-             fs::copy_options::recursive|fs::copy_options::copy_symlinks);
-    check(symlink("/run/vm-drivers",modules.c_str())==0,"VM drivers");
+    if(native) {
+        std::string release;
+        std::getline(std::ifstream("/root/usr/share/doc/command-os-pi5/kernel.release"),release);
+        check(release==kernel.release && release=="7.4.0-rc6-command-pi5-r28-public" &&
+              fs::is_regular_file(modules+"/modules.dep.bin") && !fs::exists("/vm-drivers") &&
+              !fs::exists("/vm-modules"),"board kernel and module tree");
+        std::printf("COMMAND_VM_BOARD %s\n",kernel.release);
+    } else {
+        fs::copy("/vm-drivers","/root/run/vm-drivers",
+                 fs::copy_options::recursive|fs::copy_options::copy_symlinks);
+        check(symlink("/run/vm-drivers",modules.c_str())==0,"VM drivers");
+    }
     check(mkdir("/root/run/systemd",0755)==0 && mkdir("/root/run/systemd/system",0755)==0,"unit path");
     {
         std::ofstream unit("/root/run/systemd/system/command-vm-check.service");

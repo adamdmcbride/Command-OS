@@ -210,6 +210,7 @@ static void image(const Release& r,Path dir,Path out,bool compact) {
     if(compact)
         for(auto name:{"mesa","mesa-build","clc-build","mesa-build32","compat","v3dv-build"})fs::remove_all(out/name);
     check_runtime(pi,root);
+    if(board_build())board_hashes(pi,root,out,false);
     if(compact) {
         run({"umount",embedded});
         require(fs::remove(embedded),"cannot release capsule placeholder");
@@ -237,7 +238,10 @@ static void image(const Release& r,Path dir,Path out,bool compact) {
     check_modes(pi,root,out);
     check_desktop_access(pi,root);
     if(pi) check_gamescope(root,out);
-    if(board_build())check_board(pi,root,out);
+    if(board_build()) {
+        check_board(pi,root,out);
+        board_hashes(pi,root,out,true);
+    }
     else check_kernel(pi,root,out);
 #ifdef COMMAND_OFFLINE_STEAM
     if(!pi)steam_cache::readback(root/"home/deck/.local/share/Steam",steam_files,1000);
