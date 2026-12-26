@@ -1,0 +1,351 @@
+diff --git a/src/egl/drivers/dri2/command_reusable.cpp b/src/egl/drivers/dri2/command_reusable.cpp
+index 5db105d..471a86f 100644
+--- a/src/egl/drivers/dri2/command_reusable.cpp
++++ b/src/egl/drivers/dri2/command_reusable.cpp
+@@ -36,7 +36,7 @@ int command_reusable_set(pthread_mutex_t *mutex, pthread_cond_t *cond,
+ 
+ int command_reusable_wait(pthread_mutex_t *mutex, pthread_cond_t *cond,
+                           const uint64_t *epoch, const unsigned *state,
+-                          uint64_t timeout) {
++                          uint64_t timeout, void (*flush)(void)) {
+     const bool forever = timeout == EGL_FOREVER;
+     timespec end{};
+     if (!forever && timeout) {
+@@ -50,6 +50,13 @@ int command_reusable_wait(pthread_mutex_t *mutex, pthread_cond_t *cond,
+     }
+     if (pthread_mutex_lock(mutex)) return EGL_FALSE;
+     const uint64_t start = *epoch;
++    // A flush can run a signal followed immediately by a reset. Snapshot
++    // the epoch before calling the driver and never hold the mutex across it.
++    if (flush && __atomic_load_n(state, __ATOMIC_ACQUIRE) != EGL_SIGNALED) {
++        pthread_mutex_unlock(mutex);
++        flush();
++        if (pthread_mutex_lock(mutex)) return EGL_FALSE;
++    }
+     int result = EGL_CONDITION_SATISFIED;
+     while (*epoch == start && __atomic_load_n(state, __ATOMIC_ACQUIRE) != EGL_SIGNALED) {
+         if (!timeout) { result = EGL_TIMEOUT_EXPIRED; break; }
+diff --git a/src/egl/drivers/dri2/command_reusable.h b/src/egl/drivers/dri2/command_reusable.h
+index 39e6c2e..b415da3 100644
+--- a/src/egl/drivers/dri2/command_reusable.h
++++ b/src/egl/drivers/dri2/command_reusable.h
+@@ -10,7 +10,8 @@ int command_reusable_enqueue(pthread_mutex_t *, pthread_cond_t *, const uint64_t
+                              void *, void (*)(void *), void *, command_queue_fn);
+ int command_reusable_init(pthread_mutex_t *, pthread_cond_t *);
+ int command_reusable_set(pthread_mutex_t *, pthread_cond_t *, uint64_t *, unsigned *, unsigned);
+-int command_reusable_wait(pthread_mutex_t *, pthread_cond_t *, const uint64_t *, const unsigned *, uint64_t);
++int command_reusable_wait(pthread_mutex_t *, pthread_cond_t *, const uint64_t *, const unsigned *,
++                          uint64_t, void (*flush)(void));
+ #ifdef __cplusplus
+ }
+ #endif
+diff --git a/src/egl/drivers/dri2/egl_dri2.c b/src/egl/drivers/dri2/egl_dri2.c
+index e3a113b..2648a65 100644
+--- a/src/egl/drivers/dri2/egl_dri2.c
++++ b/src/egl/drivers/dri2/egl_dri2.c
+@@ -96,7 +96,7 @@ static const enum pipe_format dri2_pbuffer_visuals[] = {
+ };
+ 
+ static void
+-dri2_gl_flush()
++dri2_gl_flush(void)
+ {
+    CALL_Flush(GET_DISPATCH(), ());
+ }
+@@ -3000,12 +3000,9 @@ dri2_client_wait_sync(struct _egl_display *disp, struct _egl_sync *sync, EGLint
+       break;
+ 
+    case EGL_SYNC_REUSABLE_KHR:
+-      if (dri2_ctx && (flags & EGL_SYNC_FLUSH_COMMANDS_BIT_KHR) &&
+-          __atomic_load_n(&dri2_sync->base.SyncStatus, __ATOMIC_ACQUIRE) == EGL_UNSIGNALED_KHR)
+-         dri2_gl_flush();
+       ret = command_reusable_wait(&dri2_sync->mutex, &dri2_sync->cond,
+                                   &dri2_sync->signal_epoch, &dri2_sync->base.SyncStatus,
+-                                  timeout);
++                                  timeout, wait_flags ? dri2_gl_flush : NULL);
+       if (ret == EGL_FALSE)
+          _eglError(EGL_BAD_ACCESS, "eglClientWaitSyncKHR");
+       break;
+@@ -3055,8 +3052,9 @@ dri2_server_wait_sync(struct _egl_display *disp, struct _egl_sync *sync)
+    struct dri2_egl_context *dri2_ctx = dri2_egl_context(ctx);
+    struct dri2_egl_sync *dri2_sync = dri2_egl_sync(sync);
+ 
+-   if (sync->Type == EGL_SYNC_REUSABLE_KHR &&
+-       debug_get_bool_option("COMMAND_EGL_SERVER_WAIT", false)) {
++   /* Reusable objects have no DRI fence. Passing one to the fence-only
++    * path would silently skip the wait and report success. */
++   if (sync->Type == EGL_SYNC_REUSABLE_KHR) {
+       dri2_egl_ref_sync(dri2_sync);
+       int error = command_reusable_enqueue(
+          &dri2_sync->mutex, &dri2_sync->cond, &dri2_sync->signal_epoch,
+diff --git a/src/gallium/drivers/crocus/crocus_order.cpp b/src/gallium/drivers/crocus/crocus_order.cpp
+index 19dfa69..df0d515 100644
+--- a/src/gallium/drivers/crocus/crocus_order.cpp
++++ b/src/gallium/drivers/crocus/crocus_order.cpp
+@@ -32,6 +32,28 @@ snapshot(pipe_context *pipe, const pipe_draw_info *info,
+    return bytes;
+ }
+ 
++// Closing edges belong to their own restart segment. Keep the last-to-first
++// direction so flat shading sees the same provoking vertex.
++template<typename Read, typename EmitEdge>
++static void ordered_line_loop(unsigned n, bool restart, unsigned marker,
++                              Read read, EmitEdge edge) {
++   uint32_t first = 0, last = 0;
++   unsigned length = 0;
++   for (unsigned i = 0; i < n; ++i) {
++      const uint32_t current = read(i);
++      if (restart && current == marker) {
++         if (length >= 2) edge(last, first);
++         length = 0;
++         continue;
++      }
++      if (length) edge(last, current);
++      else first = current;
++      last = current;
++      ++length;
++   }
++   if (length >= 2) edge(last, first);
++}
++
+ extern "C" bool
+ crocus_order_direct(pipe_context *pipe, const pipe_draw_info *info,
+                     unsigned draw_id, const pipe_draw_start_count_bias *draw,
+@@ -39,9 +61,55 @@ crocus_order_direct(pipe_context *pipe, const pipe_draw_info *info,
+    static const bool enabled =
+        debug_get_bool_option("CROCUS_HSW_ORDER_DIRECT", false);
+    if (!enabled || info->instance_count != 1 ||
+-       info->was_line_loop || !pipe->texture_barrier || (info->index_size && info->has_user_indices))
++       info->was_line_loop || !pipe->texture_barrier)
+       return false;
+ 
++   // Gallium owns user indices through this synchronous draw. Do not
++   // interpret the index union as a resource or map it in this case.
++   const unsigned char *client = nullptr;
++   if (info->index_size && info->has_user_indices) {
++      hsw::Range range{};
++      if (!info->index.user ||
++          !hsw::index_range(info->index_size, draw->start, draw->count,
++                            std::numeric_limits<int>::max(), range))
++         return false;
++      client = static_cast<const unsigned char *>(info->index.user) + range.offset;
++   }
++
++   if (info->mode == MESA_PRIM_LINE_LOOP) {
++      if (stippled || draw->count < 2 ||
++          draw->count - 1 > std::numeric_limits<unsigned>::max() - draw->start)
++         return false;
++      auto bytes = snapshot(pipe, info, draw);
++      const auto *src = client ? client : bytes.get();
++      if (info->index_size && !src) return false;
++      pipe_draw_info line = *info;
++      line.mode = MESA_PRIM_LINES;
++      line.index_size = sizeof(uint32_t);
++      line.has_user_indices = true;
++      line.index_bounds_valid = false;
++      line.index_bias_varies = false;
++      line.primitive_restart = false;
++      pipe_draw_start_count_bias pair{};
++      pair.count = 2;
++      pair.index_bias = info->index_size ? draw->index_bias : 0;
++      const bool restart = info->index_size && info->primitive_restart;
++      ordered_line_loop(draw->count, restart, restart ? info->restart_index : 0,
++         [&](unsigned i) -> uint32_t {
++            if (!info->index_size) return draw->start + i;
++            uint32_t v = 0;
++            std::memcpy(&v, src + size_t(i) * info->index_size, info->index_size);
++            return v;
++         },
++         [&](uint32_t a, uint32_t b) {
++            const uint32_t ids[2] = {a, b};
++            line.index.user = ids;
++            pipe->texture_barrier(pipe, PIPE_TEXTURE_BARRIER_FRAMEBUFFER);
++            emit(pipe, &line, draw_id, nullptr, &pair, 1);
++         });
++      return true;
++   }
++
+    if (info->mode == MESA_PRIM_TRIANGLE_STRIP ||
+        info->mode == MESA_PRIM_TRIANGLE_FAN ||
+        info->mode == MESA_PRIM_LINE_STRIP) {
+@@ -63,10 +131,10 @@ crocus_order_direct(pipe_context *pipe, const pipe_draw_info *info,
+       piece.count = vertices;
+       if (info->index_size) {
+          auto bytes = snapshot(pipe, info, draw);
+-         if (!bytes) return false;
++         if (!bytes && !client) return false;
+          single.primitive_restart = false;
+          piece.index_bias = draw->index_bias;
+-         hsw::walk(bytes.get(), info->index_size, draw->count,
++         hsw::walk(client ? client : bytes.get(), info->index_size, draw->count,
+                    info->primitive_restart, info->primitive_restart ? info->restart_index : 0, lines,
+                    info->mode == MESA_PRIM_TRIANGLE_FAN, first,
+                    [&](const auto &ids) {
+@@ -103,10 +171,10 @@ crocus_order_direct(pipe_context *pipe, const pipe_draw_info *info,
+    piece.count = width;
+    if (info->primitive_restart) {
+       auto bytes = snapshot(pipe, info, draw);
+-      if (!bytes) return false;
++      if (!bytes && !client) return false;
+       pipe_draw_info single = *info;
+       single.primitive_restart = false;
+-      hsw::list_offsets(bytes.get(), info->index_size, draw->count,
++      hsw::list_offsets(client ? client : bytes.get(), info->index_size, draw->count,
+                         info->restart_index, width, [&](unsigned offset) {
+          piece.start = draw->start + offset;
+          pipe->texture_barrier(pipe, PIPE_TEXTURE_BARRIER_FRAMEBUFFER);
+diff --git a/src/intel/vulkan_hasvk/anv_patch_set.h b/src/intel/vulkan_hasvk/anv_patch_set.h
+index a9ac264..d55cbaf 100644
+--- a/src/intel/vulkan_hasvk/anv_patch_set.h
++++ b/src/intel/vulkan_hasvk/anv_patch_set.h
+@@ -12,7 +12,8 @@ typedef void (*hsw_drop_patch)(void *, struct anv_graphics_pipeline *);
+ extern "C" {
+ #endif
+ bool hsw_patch_enabled(bool haswell);
+-VkResult hsw_patch_compile(struct hsw_patch_set *, void *, hsw_make_patch, hsw_drop_patch);
++VkResult hsw_patch_compile(struct hsw_patch_set *, void *, hsw_make_patch, hsw_drop_patch,
++                           const VkPipelineCreationFeedbackCreateInfo *);
+ struct anv_graphics_pipeline *hsw_patch_select(struct hsw_patch_set *, unsigned);
+ void hsw_patch_release(struct hsw_patch_set *, void *, hsw_drop_patch);
+ #ifdef __cplusplus
+diff --git a/src/intel/vulkan_hasvk/anv_patch_set.hpp b/src/intel/vulkan_hasvk/anv_patch_set.hpp
+index daffe62..f918c47 100644
+--- a/src/intel/vulkan_hasvk/anv_patch_set.hpp
++++ b/src/intel/vulkan_hasvk/anv_patch_set.hpp
+@@ -1,6 +1,8 @@
+ // SPDX-License-Identifier: MIT
+ #include "anv_patch_set.h"
+ #include <iterator>
++#include <chrono>
++#include <limits>
+ 
+ // The owner is slot zero. Compile it LAST so a failed specialization never
+ // leaves initialized parent state for the caller to accidentally free twice.
+@@ -14,14 +16,55 @@ extern "C" void hsw_patch_release(hsw_patch_set *set, void *user, hsw_drop_patch
+ }
+ 
+ extern "C" VkResult hsw_patch_compile(hsw_patch_set *set, void *user,
+-                                      hsw_make_patch make, hsw_drop_patch drop) {
++                                      hsw_make_patch make, hsw_drop_patch drop,
++                                      const VkPipelineCreationFeedbackCreateInfo *feedback) {
++   // Haswell supports vertex, tessellation control and evaluation, geometry,
++   // and fragment stages. Preserve the application's direct-stage ordering.
++   VkPipelineCreationFeedback stages[5]{};
++   const unsigned count = feedback ? feedback->pipelineStageCreationFeedbackCount : 0;
++   if (count > std::size(stages)) return VK_ERROR_INITIALIZATION_FAILED;
++   using Clock = std::chrono::steady_clock;
++   const auto start = feedback ? Clock::now() : Clock::time_point{};
++   VkPipelineCreationFeedback total{};
++   auto merge = [](VkPipelineCreationFeedback &dst,
++                   const VkPipelineCreationFeedback &src, bool first) {
++      const auto valid = VK_PIPELINE_CREATION_FEEDBACK_VALID_BIT;
++      // Do not read the duration of an invalid record. Only report cache
++      // hits when every specialization hit the application's cache.
++      if (!(src.flags & valid) || (!first && !(dst.flags & valid))) {
++         dst = {};
++         return;
++      }
++      dst.flags = first ? src.flags : (dst.flags & src.flags);
++      constexpr auto max_ns = std::numeric_limits<uint64_t>::max();
++      dst.duration = src.duration > max_ns - dst.duration ?
++                     max_ns : dst.duration + src.duration;
++   };
+    for (unsigned n = 1; n <= std::size(set->slots); ++n) {
+       const unsigned i = n % std::size(set->slots);
+       auto result = make(user,i+1,&set->slots[i]);
+       if (result != VK_SUCCESS) {
+          hsw_patch_release(set,user,drop);
++         if (feedback) {
++            *feedback->pPipelineCreationFeedback = {};
++            for (unsigned s = 0; s < count; ++s)
++               feedback->pPipelineStageCreationFeedbacks[s] = {};
++         }
+          return result;
+       }
++      if (feedback) {
++         merge(total, *feedback->pPipelineCreationFeedback, n == 1);
++         for (unsigned s = 0; s < count; ++s)
++            merge(stages[s], feedback->pPipelineStageCreationFeedbacks[s], n == 1);
++      }
++   }
++   if (feedback) {
++      if (total.flags & VK_PIPELINE_CREATION_FEEDBACK_VALID_BIT)
++         total.duration = std::chrono::duration_cast<std::chrono::nanoseconds>(
++            Clock::now() - start).count();
++      *feedback->pPipelineCreationFeedback = total;
++      for (unsigned s = 0; s < count; ++s)
++         feedback->pPipelineStageCreationFeedbacks[s] = stages[s];
+    }
+    return VK_SUCCESS;
+ }
+diff --git a/src/intel/vulkan_hasvk/anv_pipeline.c b/src/intel/vulkan_hasvk/anv_pipeline.c
+index 0feb43e..010e230 100644
+--- a/src/intel/vulkan_hasvk/anv_pipeline.c
++++ b/src/intel/vulkan_hasvk/anv_pipeline.c
+@@ -2353,9 +2353,14 @@ anv_compute_pipeline_create(struct anv_device *device,
+ 
+    anv_genX(device->info, compute_pipeline_emit)(pipeline);
+ 
+-   *pPipeline = anv_pipeline_to_handle(&pipeline->base);
+-
+-   return pipeline->base.batch.status;
++   VkPipeline handle = anv_pipeline_to_handle(&pipeline->base);
++   result = pipeline->base.batch.status;
++   if (result != VK_SUCCESS) {
++      anv_DestroyPipeline(anv_device_to_handle(device), handle, pAllocator);
++      return result;
++   }
++   *pPipeline = handle;
++   return VK_SUCCESS;
+ }
+ 
+ VkResult anv_CreateComputePipelines(
+@@ -2595,7 +2600,9 @@ anv_graphics_pipeline_init(struct anv_graphics_pipeline *pipeline,
+          if (!set)
+             return VK_ERROR_OUT_OF_HOST_MEMORY;
+          struct hsw_patch_context ctx = {device, alloc, pipeline, cache, info, state};
+-         VkResult result = hsw_patch_compile(set, &ctx, hsw_patch_make, hsw_patch_drop);
++         const VkPipelineCreationFeedbackCreateInfo *feedback =
++            vk_find_struct_const(info->pNext, PIPELINE_CREATION_FEEDBACK_CREATE_INFO);
++         VkResult result = hsw_patch_compile(set, &ctx, hsw_patch_make, hsw_patch_drop, feedback);
+          if (result != VK_SUCCESS) {
+             vk_free2(&device->vk.alloc, alloc, set);
+             return result;
+@@ -2815,9 +2822,15 @@ anv_graphics_pipeline_create(struct anv_device *device,
+ 
+    anv_genX(device->info, graphics_pipeline_emit)(pipeline, &state);
+ 
+-   *pPipeline = anv_pipeline_to_handle(&pipeline->base);
+-
+-   return pipeline->base.batch.status;
++   VkPipeline handle = anv_pipeline_to_handle(&pipeline->base);
++   result = pipeline->base.batch.status;
++   if (result != VK_SUCCESS) {
++      /* The owner can hold a complete set of patch-size variants here. */
++      anv_DestroyPipeline(anv_device_to_handle(device), handle, pAllocator);
++      return result;
++   }
++   *pPipeline = handle;
++   return VK_SUCCESS;
+ }
+ 
+ VkResult anv_CreateGraphicsPipelines(
+diff --git a/src/mesa/state_tracker/st_extensions.c b/src/mesa/state_tracker/st_extensions.c
+index e734787..3575adb 100644
+--- a/src/mesa/state_tracker/st_extensions.c
++++ b/src/mesa/state_tracker/st_extensions.c
+@@ -229,10 +229,10 @@ void st_init_limits(struct pipe_screen *screen,
+       pc->MaxTextureImageUnits =
+          _min(screen->shader_caps[sh].max_texture_samplers,
+               MAX_TEXTURE_IMAGE_UNITS);
+-      /* Feedback/select run the vertex shader in the draw module, whose
+-       * sampler arrays hold PIPE_MAX_SAMPLERS (32).
+-       */
+-      if (sh == MESA_SHADER_VERTEX)
++      /* Only desktop feedback and selection use the narrow draw-module
++       * arrays. ES uses the driver shader path, including for vertex
++       * transform feedback. Retain the legacy limit outside ES. */
++      if (sh == MESA_SHADER_VERTEX && !_mesa_is_api_gles2(api))
+          pc->MaxTextureImageUnits = MIN2(pc->MaxTextureImageUnits,
+                                          PIPE_MAX_SAMPLERS);
+ 

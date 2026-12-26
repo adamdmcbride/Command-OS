@@ -41,6 +41,14 @@ jobs:
           if "$RUNNER_TEMP/source" pi5 "$RUNNER_TEMP/intel.tgz" "$RUNNER_TEMP/wrong" 2>"$RUNNER_TEMP/rejection"; then exit 1; fi
           grep 'checksum for' "$RUNNER_TEMP/rejection"
           test ! -e "$RUNNER_TEMP/wrong/verified"
+      - name: Exercise the Intel BW pipeline and reusable sync helpers
+        run: |
+          bw="$RUNNER_TEMP/intel/intel-bw"
+          egl="$bw/src/egl/drivers/dri2"
+          g++ -std=c++20 -Wall -Wextra -Werror -pthread -I"$bw/include" \
+            -I"$bw/src/intel/vulkan_hasvk" -I"$egl" "$egl/command_reusable.cpp" \
+            components/intel/mesa/iris-bw/check.cpp -o "$RUNNER_TEMP/check-bw"
+          timeout 20s "$RUNNER_TEMP/check-bw"
       - name: Check Pi tessellation controls
         run: |
           cd components/mesa/pi5

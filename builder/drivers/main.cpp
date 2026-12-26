@@ -6,6 +6,7 @@ using namespace replay;
 
 struct Variant {
     string name, tree;
+    vector<Variant> children{};
 };
 
 class Replay {
@@ -54,6 +55,21 @@ class Replay {
         }
     }
 
+    void publish(const string& base, const vector<Variant>& variants) {
+        auto checkpoint = patches.size();
+        for (const auto& variant : variants) {
+            series(variant.name);
+            tree(variant.tree);
+            auto dir = out / variant.name;
+            require(fs::create_directory(dir), "existing export " + dir.string());
+            run({"git", "checkout-index", "--all", "--prefix=" + dir.string() + "/"}, repo);
+            std::cout << "exported " << dir.string() << '\n';
+            publish(variant.tree, variant.children);
+            restore(checkpoint);
+            tree(base);
+        }
+    }
+
 public:
     explicit Replay(const path& output) : out(workspace(output)), repo(out / "upstream") {}
 
@@ -81,17 +97,7 @@ public:
         }
         series(target);
         tree(base);
-        auto checkpoint = patches.size();
-        for (const auto& variant : variants) {
-            series(variant.name);
-            tree(variant.tree);
-            auto dir = out / variant.name;
-            require(fs::create_directory(dir), "existing export " + dir.string());
-            run({"git", "checkout-index", "--all", "--prefix=" + dir.string() + "/"}, repo);
-            std::cout << "exported " << dir.string() << '\n';
-            restore(checkpoint);
-            tree(base);
-        }
+        publish(base, variants);
         restore(0);
         if (target == "intel")
             run({"git", "restore", "--staged", "--source", upstream, "--", helpers}, repo);
@@ -120,7 +126,8 @@ int main(int argc, char** argv) try {
             "5d1d3667a18266830183a2cde58b241f6d593049",
             "ea1c397de99e2d4315b78510a6d502c0a655c241",
             {{"intel-joint-v", "a8bfb406d19f1c2695c53086aa00f5a0c203dee3"},
-             {"intel-bs", "773539d0eaac21255e4a0abecd4aea7d15031716"},
+             {"intel-bs", "773539d0eaac21255e4a0abecd4aea7d15031716",
+              {{"intel-bw", "3b213d56a7cfab65245ef83cceb91a79d361a2c8"}}},
              {"intel-rusticl", "b07cb0e3d47a5d86e47841f99b57d52f0e5d3b21"}});
     } else throw runtime_error("unknown target");
     return 0;

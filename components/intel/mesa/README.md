@@ -1,6 +1,7 @@
 # Command OS on the Intel Iris 5100
 
 Use the [public source replay](../../../builder/drivers/README.md) to reconstruct the base and the [Joint V and BS variants](iris-bs/README.md) from upstream Mesa.
+The [BW experiment](iris-bw) is a separate source export on top of BS.
 
 For the experimental Iris 5100 ray tracing and Vulkan case lists see
 [iris69](iris69/README.md). [Iris70](iris70/README.md) tests the remaining
