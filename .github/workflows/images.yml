@@ -6,7 +6,7 @@ on:
         type: choice
         description: Native image to build
         default: both
-        options: [both, pi5, intel, intel-arch, pi5-arch]
+        options: [both, pi5, intel, intel-arch, pi5-arch, intel-recovery]
 permissions: {}
 jobs:
   build:
@@ -18,7 +18,7 @@ jobs:
     timeout-minutes: 300
     env:
       TARGET: ${{ matrix.target }}
-      BUILDER: ${{ inputs.target == 'pi5-arch' && 'omarchy' || inputs.target == 'intel-arch' && 'archlinux:base-devel' || 'debian:13-slim' }}
+      BUILDER: ${{ inputs.target == 'pi5-arch' && 'omarchy' || (inputs.target == 'intel-arch' || inputs.target == 'intel-recovery') && 'archlinux:base-devel' || 'debian:13-slim' }}
     defaults:
       run:
         shell: bash
@@ -68,6 +68,15 @@ jobs:
           sudo mkdir -p "$stage/src"
           sudo ln -sfn /proc/self/mounts "$stage/etc/mtab"
           git archive HEAD | sudo tar -xf - -C "$stage/src"
+      - name: Compile the Intel recovery test
+        if: inputs.target == 'intel-recovery'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 seabios ovmf mtools e2fsprogs
+          test -r /usr/share/OVMF/OVMF_CODE_4M.fd
+          test -r /usr/share/OVMF/OVMF_VARS_4M.fd
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -static -s builder/clean/intel-boot-test.cpp -o "$RUNNER_TEMP/test-init"
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror builder/clean/intel-recovery.cpp -o "$RUNNER_TEMP/recovery"
       - name: Compile, download public inputs and assemble disk
         run: |
           sudo unshare --mount --propagation private /bin/bash -eu -s -- "$RUNNER_TEMP/build-root" "$TARGET" <<'HOST'
@@ -184,3 +193,11 @@ jobs:
           cat command.img.sha256 command-modes.sha256
           BUILD
           HOST
+      - name: Verify UEFI fallback and save files on two complete Intel roots
+        if: inputs.target == 'intel-recovery'
+        run: |
+          sudo find "$RUNNER_TEMP/build-root/root" -path '*/command-build.*/output/command.img' -type f \
+            -exec ln '{}' "$RUNNER_TEMP/original.img" \;
+          sudo chmod 0444 "$RUNNER_TEMP/original.img"
+          "$RUNNER_TEMP/recovery" "$RUNNER_TEMP/original.img" "$RUNNER_TEMP/test-init" \
+            /usr/share/OVMF "$RUNNER_TEMP/boot-test"

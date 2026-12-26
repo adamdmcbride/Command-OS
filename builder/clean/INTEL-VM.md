@@ -1,5 +1,34 @@
 # Intel NVMe boot and fallback rehearsal
 
+## Full Intel root filesystems
+
+Choose `intel-recovery` in the [image workflow](../../.github/workflows/images.yml)
+to build the complete Intel image with Arch multilib and run the
+[unprivileged recovery test](intel-recovery.cpp). The test uses two copies
+of the same build with different root UUIDs. It boots the original kernel,
+initramfs and EFI loader, substituting a test PID 1 on the disposable copies.
+The guest verifies its root device, OS identity, desktop files and access
+to a shared test home. The host checks both saves after fallback and
+recomputes the hash of the original disk. No network, real device, user
+home, Steam credentials or host boot entries are used.
+
+To run separately on a Linux x86-64 builder, use an absolute path to a
+completed image and a scratch filesystem with 44 GiB free. Install QEMU
+x86, OVMF 4M, mtools, e2fsprogs, util-linux and static C++ libraries.
+Run as an ordinary user from the repository root.
+
+```bash
+g++ -std=c++20 -O2 -Wall -Wextra -Werror -static -s builder/clean/intel-boot-test.cpp -o "$work/test-init"
+g++ -std=c++20 -O2 -Wall -Wextra -Werror builder/clean/intel-recovery.cpp -o "$work/recovery"
+"$work/recovery" "$image" "$work/test-init" /usr/share/OVMF "$work/boot-test"
+```
+
+This covers a rejected boot and fallback between two full filesystems.
+It does not exercise a systemd desktop, different kernel generations,
+lost media or the installed Mac boot manager.
+
+## Minimal fixture roots
+
 This test uses the public SteamOS root, the builder's production `initramfs`,
 `partition` and `firmware` functions, and two small test roots. It runs the
 vendor kernel, mkinitcpio, OVMF and systemd-boot under x86-64 QEMU. The

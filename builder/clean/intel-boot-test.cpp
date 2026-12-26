@@ -39,6 +39,15 @@ static void boot_test() {
             args.find("root=UUID="+read_text("/expected-uuid"))!=string::npos,"unexpected boot arguments");
     const bool trial=args.find("command.test=reject")!=string::npos;
     require(trial==fs::exists("/trial-only"),"wrong system generation");
+    bool full=args.find("command.test.full=1")!=string::npos;
+    if(full) {
+        vendor_release("/",false);
+        require(getpid()==1 && args.find("init=/intel-check")!=string::npos,"wrong test init");
+        for(auto file:{"/usr/bin/kwin_wayland","/usr/bin/plasmashell","/usr/bin/gamescope",
+                       "/usr/bin/steam-jupiter","/usr/local/bin/command-os-session",
+                       "/usr/bin/command-omarchy-session","/var/lib/command-os/omarchy/omarchy-root.sfs"})
+            require(fs::is_regular_file(file),string("missing ")+file);
+    }
     struct stat root{},disk{};
     must(!stat("/",&root) && !stat(trial?"/dev/vda":"/dev/nvme0n1p2",&disk) &&
          S_ISBLK(disk.st_mode) && root.st_dev==disk.st_rdev,"root device");
@@ -54,6 +63,11 @@ static void boot_test() {
     }
     user_save(save,seed);
     if(!seed) user_save(recent,trial);
+    if(full) {
+        Path marker=trial?"/home/rejected":seed?"/home/baseline":"/home/restored";
+        require(!fs::exists(marker),"duplicate boot phase");
+        write_text(marker,args);
+    }
     must(!umount("/home"),"detach home");
     require(!fs::exists("/trial-rejected") && !fs::exists("/restore-ok"),"wrong recovery order");
     write_text(trial?"/trial-rejected":seed?"/boot-ok":"/restore-ok",args);
