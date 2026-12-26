@@ -27,6 +27,16 @@ This covers a rejected boot and fallback between two full filesystems.
 It does not exercise a systemd desktop, different kernel generations,
 lost media or the installed Mac boot manager.
 
+The [public SteamOS 3.9.10 run](https://github.com/adamdmcbride/Command-OS/actions/runs/51892445890)
+passed all three boots. Firmware returned to the baseline root after
+consuming the trial entry. UID 1000 retained read and write access to
+both 4 KiB files. The original disk passed its final checksum.
+
+| Test file | Created during | SHA-256 at creation and after fallback |
+| --- | --- | --- |
+| `save.bin` | Baseline | `b940886a4f8d237bc3d4a33618b2957d3e44018ac89cb0336f566346e272630b` |
+| `recent.bin` | Rejected trial | `45153183a985fe6e954800fa4334a00d0576d9cae748f2524cbc4b3bdc489a16` |
+
 ## Minimal fixture roots
 
 This test uses the public SteamOS root, the builder's production `initramfs`,

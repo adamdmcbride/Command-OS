@@ -7,7 +7,30 @@ checkout nor the initial download cache contains a private graphics package.
 Linux runs the builder. SteamOS, KDE Plasma, Omarchy and Gamescope come
 from the image recipe.
 
-## Native Arch builds
+## SteamOS 3.9.10 on Intel and Frame 0.5.11 on Pi
+
+Both native builds used [ec620ba](https://github.com/adamdmcbride/Command-OS/commit/ec620baa11b50ec482390c74ed6a87e52ef9f151).
+Each started from an empty cache, compiled Mesa 26.3.2 and verified the
+disk and Command Modes checksums. The Intel job failed in a separate test
+after assembly, before the first virtual boot. The host test tried to
+create an empty directory name when preparing the VM. The corrected
+[recovery test](INTEL-VM.md) on [55b73bb](https://github.com/adamdmcbride/Command-OS/commit/55b73bb748678a938d7f082646957ae5ee6b8234)
+used absolute paths and writable scratch copies. Only the test harness
+changed. The repeat Intel image build and all three virtual boots passed.
+
+| Environment | Build log | Bytes | SHA-256 of this run's disk |
+| --- | --- | ---: | --- |
+| Omarchy ARM64 | [Pi 5](https://github.com/adamdmcbride/Command-OS/actions/runs/51889767925) | 21,747,466,240 | `e233f67f18eb90f2c9b8372a6be75d99f31c94403b978f9dfc9c89c78d175c4f` |
+| Arch Linux x86-64 with multilib | [Intel assembly](https://github.com/adamdmcbride/Command-OS/actions/runs/51889765463) | 21,748,514,816 | `fc57baab7fec39851f37f99a0657762f5c42256c91e80f1497b1da207c14eea2` |
+| Arch Linux x86-64 with multilib | [Intel rebuild and recovery](https://github.com/adamdmcbride/Command-OS/actions/runs/51892445890) | 21,748,514,816 | `73239c5034eb8dea4a4f3ee32f3f16ecefdec215737926cd88b15e533034f1cb` |
+
+The Pi run loaded V3D and V3DV, checked the ARM64 launcher and verified seven
+kernel modules. The Intel image includes Omarchy 4.6.3 and ten checked modules
+for `7.2.15-valve-stable3.9-3-1-neptune-72-g113d0e79f3b2`. The Intel run
+staged 42 desktop files and loaded Crocus, HasVK and the Gamescope Vulkan
+layer through the 32-bit and 64-bit loaders.
+
+## Earlier native Arch builds
 
 Both jobs built the complete disk from [the same public commit](https://github.com/adamdmcbride/Command-OS/commit/d5e1894627400bd01937f498f7783387aaac649e).
 Choose `pi5-arch` or `intel-arch` in the workflow to repeat these builds.
@@ -41,6 +64,13 @@ can vary between runs. The digests identify individual build outputs.
 The workflow retains logs and deletes the VM without publishing disk images.
 
 ## Custom driver verification
+
+The [C++ driver checks on 712e509](https://github.com/adamdmcbride/Command-OS/actions/runs/51888970898)
+verified 23 Pi and 26 Intel kernel paths in both directions and reconstructed
+ten Mesa source variants. The [BW tests](../../components/intel/mesa/iris-bw)
+exercise reusable EGL sync, pipeline feedback and cleanup at all 32 injected
+failure positions. These tests run on the CPU. The image builds above
+retain their standard Mesa selection.
 
 The [independent driver job for d5e1894](https://github.com/adamdmcbride/Command-OS/actions/runs/51212355880)
 verified the Pi r28 and Intel HSW13/HSW14 driver changes, reconstructed nine
