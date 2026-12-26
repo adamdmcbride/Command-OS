@@ -8,7 +8,7 @@ the Mac exactly what it had before.
 
 ## How it gets there
 
-1. In the Linux builder, [stage-desktop.rs](stage-desktop.rs) assembles a complete
+1. In the Linux builder, [stage-desktop.cpp](stage-desktop.cpp) assembles a complete
    `OUT/command-run`. It calls the base packager `stage-run.sh` for the Pi's own
    scripts and units, this folder's `tree/` and `switch.env`, the polkit rules with the user
    `deck`, four static x86-64 tools (`command-game-quiet`, `command-steam-check`,
@@ -111,7 +111,7 @@ From the repository root on Linux, use an existing private scratch directory in 
 The check uses inert cooling fixtures. No fan controller or desktop service runs.
 
 ```sh
-rustc --edition 2021 -D warnings components/intel/macbookpro11/run/stage-desktop.rs -o "$OUT/stage-desktop"
+g++ -std=c++20 -Wall -Wextra -Werror components/intel/macbookpro11/run/stage-desktop.cpp -o "$OUT/stage-desktop"
 "$OUT/stage-desktop" "$OUT/boot" x86_64-linux-gnu-g++
 g++ -std=c++20 -Dmain=early_main -c components/intel/src/early.cpp -o "$OUT/early.o"
 g++ -std=c++20 components/intel/src/check-run.cpp "$OUT/early.o" -o "$OUT/check-run"

@@ -124,7 +124,7 @@ static void desktop(bool pi,Path root,Path out) {
         install(gaming/"quiet/61-command-game-quiet.rules",root/"etc/polkit-1/rules.d/61-command-game-quiet.rules");
         write_text(local/"lib/command-os/switch.env",pi_switch_settings());
     } else {
-        rust(run_dir/"stage-desktop.rs",out/"stage-desktop");
+        cpp(run_dir/"stage-desktop.cpp",out/"stage-desktop");
         run({out/"stage-desktop",out/"desktop","g++"});
         auto tree=out/"desktop/command-run",runtime=root/"usr/lib/command-runtime";
         run({"cp","-a",tree/"command-os",runtime});
