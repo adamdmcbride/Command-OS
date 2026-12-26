@@ -19,14 +19,14 @@ jobs:
           test -z "$(git status --porcelain)"
       - name: Verify Pi and Intel kernel changes against upstream
         run: |
-          rustc --edition 2021 -Dwarnings builder/drivers/kernel.rs -o "$RUNNER_TEMP/kernel-source"
+          g++ -std=c++20 -Wall -Wextra -Werror builder/drivers/kernel.cpp -o "$RUNNER_TEMP/kernel-source"
           for target in pi5 intel; do
             "$RUNNER_TEMP/kernel-source" "$target" "$RUNNER_TEMP/$target-kernel"
             cat "$RUNNER_TEMP/$target-kernel/verified"
           done
       - name: Reconstruct and reverse the Mesa patch series
         run: |
-          rustc --edition 2021 -Dwarnings builder/drivers/main.rs -o "$RUNNER_TEMP/source"
+          g++ -std=c++20 -Wall -Wextra -Werror builder/drivers/main.cpp -o "$RUNNER_TEMP/source"
           for target in intel pi5; do
             case "$target" in
               intel) id=7fb148e3c7381f7d093cc7bff94ffdbe547a2fd7 ;;

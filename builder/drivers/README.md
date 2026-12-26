@@ -4,13 +4,13 @@ The [disk image builder](../clean/README.md) uses Mesa 26.3.2. This tool reconst
 
 ## Verify the kernel changes
 
-Run from the checkout root on Linux or macOS with curl, Rust, Git and
+Run from the checkout root on Linux or macOS with curl, a C++20 compiler, Git and
 sha256sum or shasum. These commands only write to a new temporary directory.
 
 ```sh
 set -eu
 work=$(mktemp -d)
-rustc --edition 2021 builder/drivers/kernel.rs -o "$work/kernel-source"
+c++ -std=c++20 -Wall -Wextra -Werror builder/drivers/kernel.cpp -o "$work/kernel-source"
 "$work/kernel-source" pi5 "$work/pi-kernel"
 "$work/kernel-source" intel "$work/intel-kernel"
 cat "$work/pi-kernel/verified" "$work/intel-kernel/verified"
@@ -24,12 +24,12 @@ source integrity without compiling a kernel or selecting it at boot.
 
 ## Reproduce the Mesa sources
 
-From the repository root on Linux or macOS, use Rust 2021, Git, tar, curl and sha256sum (shasum on macOS). Allow 5 GiB of temporary space for both targets. Use a fresh output directory on each run.
+From the repository root on Linux or macOS, use a C++20 compiler, Git, tar, curl and sha256sum (shasum on macOS). Allow 5 GiB of temporary space for both targets. Use a fresh output directory on each run.
 
 ```sh
 set -eu
 work=$(mktemp -d)
-rustc --edition 2021 builder/drivers/main.rs -o "$work/driver-source"
+c++ -std=c++20 -Wall -Wextra -Werror builder/drivers/main.cpp -o "$work/driver-source"
 mesa=https://gitlab.freedesktop.org/mesa/mesa/-/archive
 pi=2054aebe68aaef8082a7126543acfffe1a2b1234
 intel=7fb148e3c7381f7d093cc7bff94ffdbe547a2fd7
@@ -57,7 +57,7 @@ The program checks the SHA-256 of the upstream archive before unpacking, checks 
 
 The [Pi build notes](../../components/mesa/pi5/perf/bundle/standards-1219/focus/defaults/defaultpack22/README.md) distinguish the three provider builds. Keep the optional [OpenCL loader](../../components/mesa/pi5/perf/bundle/standards-1219/focus/defaults/loader-gap22/README.md) separate, including its upstream license. The [Intel overlay](../../components/intel/mesa/iris-bs/README.md) supplies the graphics and runtime hashes. The Intel base patch reconstructs the original development tree, including its omission of 48 upstream package helper files. The added HasVK NIR source originates in the Command HasVK 15 patch.
 
-To replay the separate Intel memory experiments, supply the generated Git object store to the [Intel utility](../../components/intel/mesa/README.md) in the same session before garbage collection.
+The separate [Intel memory experiment utility](../../components/intel/mesa/README.md) still requires Rust 2021. Supply the generated Git object store in the same session before garbage collection.
 
 ```sh
 rustc --edition 2021 components/intel/mesa/iris67/replay.rs -o "$work/replay"
