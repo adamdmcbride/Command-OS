@@ -12,7 +12,7 @@ for mdir in "$here/machines" "$here/../../machines"; do [[ -f $mdir/machine.sh ]
 if [[ -f $mdir/machine.sh ]]; then . "$mdir/machine.sh" || exit 2
 elif [[ ${COMMAND_MACHINE:-pi5} != pi5 ]]; then echo "no machine settings beside $0 for $COMMAND_MACHINE" >&2; exit 2; fi
 
-SRC=${SRC:-/run/command-carrier/home/john/command-build/src}
+SRC=${SRC:-$HOME/command-build/src}
 GODOT=${GODOT:-$HOME/claude-pi/bin/godot-clock3}
 # --rendering-driver: OpenGL ES, the path every Pi result so far used. With the expat-2.7.4 build
 # (R-0665) GLX works and Godot would take desktop GL 4.0, which still fails there (framebuffers

@@ -4,7 +4,7 @@
 # thread), then my g79 kit (system GLX loader and DRI shim, g79 libgallium; gfbo.sh made the dirs).
 cd ~/claude-gl46; O=$PWD/gdgl; rm -rf $O; mkdir -p $O
 echo "[start] $(command-fan-max status)" > $O/fan.txt
-SRC=/run/command-carrier/home/john/command-build/src; G=$HOME/claude-pi/bin/godot-clock3
+SRC=$HOME/command-build/src; G=$HOME/claude-pi/bin/godot-clock3
 x=$(pgrep -x plasmashell | head -1); d=$(sudo -n cat /proc/$x/environ | tr '\0' '\n' | sed -n 's/^DISPLAY=//p')
 B=$SRC/godot/bin; mountpoint -q $B || { sudo -n mount --bind ~/claude-pi/gdbin $B && trap "sudo -n umount $B" EXIT; }
 run() { # name thread [env...]

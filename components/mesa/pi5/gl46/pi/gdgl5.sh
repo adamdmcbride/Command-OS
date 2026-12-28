@@ -5,7 +5,7 @@
 # Run under: flock ~/claude-gpu.lock command-fan-max -- env -u LD_PRELOAD ./gdgl5.sh   (no fan writes)
 cd ~/claude-gl46; O=$PWD/gdgl5; rm -rf $O; mkdir -p $O/rt $O/home; chmod 700 $O/rt
 echo "[start] $(command-fan-max status)" > $O/fan.txt
-SRC=/run/command-carrier/home/john/command-build/src
+SRC=$HOME/command-build/src
 B=$SRC/godot/bin; mountpoint -q $B || { sudo -n mount --bind ~/claude-pi/gdbin $B && trap "sudo -n umount $B" EXIT; }
 cat > $O/session.sh <<IN
 #!/bin/bash

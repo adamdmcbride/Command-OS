@@ -6,7 +6,7 @@
 # Run under: flock ~/claude-gpu.lock command-fan-max -- env -u LD_PRELOAD ./gdgl6.sh   (no fan writes)
 cd ~/claude-gl46; O=$PWD/gdgl6; rm -rf $O; mkdir -p $O/rt $O/home; chmod 700 $O/rt
 echo "[start] $(date +%T) $(command-fan-max status)" > $O/fan.txt
-SRC=/run/command-carrier/home/john/command-build/src
+SRC=$HOME/command-build/src
 B=$SRC/godot/bin; mountpoint -q $B || { sudo -n mount --bind ~/claude-pi/gdbin $B && trap "sudo -n umount $B" EXIT; }
 E="LD_LIBRARY_PATH=$PWD/gfbo-env/g79lib LIBGL_DRIVERS_PATH=$PWD/gfbo-env/dri"
 cat > $O/session.sh <<IN

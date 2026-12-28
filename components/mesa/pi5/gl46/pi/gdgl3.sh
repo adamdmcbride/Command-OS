@@ -4,7 +4,7 @@
 # memcheck, 15 min, for the first invalid write behind the heap corruption.
 cd ~/claude-gl46; O=$PWD/gdgl3; rm -rf $O; mkdir -p $O
 echo "[start] $(command-fan-max status)" > $O/fan.txt
-SRC=/run/command-carrier/home/john/command-build/src; G=$HOME/claude-pi/bin/godot-clock3
+SRC=$HOME/command-build/src; G=$HOME/claude-pi/bin/godot-clock3
 x=$(pgrep -x plasmashell | head -1); d=$(sudo -n cat /proc/$x/environ | tr '\0' '\n' | sed -n 's/^DISPLAY=//p')
 B=$SRC/godot/bin; mountpoint -q $B || { sudo -n mount --bind ~/claude-pi/gdbin $B && trap "sudo -n umount $B" EXIT; }
 K=$PWD/g79/kit; echo "{\"file_format_version\":\"1.0.0\",\"ICD\":{\"library_path\":\"$K/libEGL_mesa.so.0\"}}" > $O/egl.json

@@ -138,7 +138,7 @@ env -u WAYLAND_DISPLAY -u <graphics variables> HOME=<throwaway> GODOT_BAR_QUALIT
   --distance 6000 --warmup 120 --frames 300 --size 1920x1080
 ```
 
-It runs from `/run/command-carrier/home/john/command-build/src`. The script removes any graphics
+It runs from `$HOME/command-build/src`. The script removes any graphics
 variables a compositor wrapper exported. With the default `GRAPHICS=system`, the game always uses
 the system Mesa, as in `cos-ab.sh`. Gamescope itself runs through `command-os-graphics`, as Gaming
 Mode does. Fixed parts of the benchmark:
@@ -249,7 +249,7 @@ tar cf - run-desktops.sh desk.py | ssh command-pi5 'mkdir -p ~/claude-pi/desktop
 `/run/command-carrier` is mounted `noexec`, so the GDExtension libraries in `src/godot/bin` cannot
 load from it. Before a run, bind an exec copy over that folder, and unmount it afterwards. On
 December 18 that was `~/claude-pi/desk-chain.sh` with
-`sudo -n mount --bind ~/claude-pi/gdbin /run/command-carrier/home/john/command-build/src/godot/bin`.
+`sudo -n mount --bind ~/claude-pi/gdbin $HOME/command-build/src/godot/bin`.
 
 Results go to `~/claude-pi/desktops/run.out`. Each run also writes
 `~/claude-pi/logs/desktops-<time>/`, which holds:
