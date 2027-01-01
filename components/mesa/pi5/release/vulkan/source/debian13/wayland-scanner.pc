@@ -1,0 +1,4 @@
+Name: Wayland Scanner
+Description: scanner of the build machine under the version of the Debian 13 headers beside it, as Mesa asks for equal versions
+Version: 1.23.1
+wayland_scanner=/usr/bin/wayland-scanner

@@ -1,0 +1,4 @@
+Name: xcb-keysyms
+Description: hidden on purpose, Debian does not install it with Mesa
+Version: 0.4.1
+Requires: not-on-debian-13

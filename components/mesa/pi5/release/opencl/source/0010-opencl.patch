@@ -1,0 +1,160 @@
+From: Command OS contributors <noreply@localhost>
+Subject: opencl: late signals, shared semaphores not offered, members of packed structs
+
+Only for the OpenCL package, on top of the nine patches in common/.
+---
+diff --git a/src/broadcom/compiler/v3d_nir_lower_load_store_bitsize.c b/src/broadcom/compiler/v3d_nir_lower_load_store_bitsize.c
+index 709343cd6bfc7ea46dccb267d39a0285439ee109..7dee0e7cffd3df31a42fbb42770b8ddbcce207fe 100644
+--- a/src/broadcom/compiler/v3d_nir_lower_load_store_bitsize.c
++++ b/src/broadcom/compiler/v3d_nir_lower_load_store_bitsize.c
+@@ -160,6 +160,10 @@ v3d_size_align_cb(nir_intrinsic_op intrin, uint8_t bytes,
+         else if (align == 2)
+                 bit_size = MIN2(bit_size, 16);
+ 
++        /* The end of an unaligned value can be smaller than its alignment. */
++        if (bytes < 4)
++                bit_size = MIN2(bit_size, bytes >= 2 ? 16 : 8);
++
+         /* But we only support single component loads for anything below 32 bit.
+          * And only up to 4 components for 32 bit.
+          */
+diff --git a/src/compiler/spirv/vtn_constants.c b/src/compiler/spirv/vtn_constants.c
+index b230027798a971a86cd37014a83e010db5e6af7d..19097c01c228b2dd230ba011c66172832ccb71fe 100644
+--- a/src/compiler/spirv/vtn_constants.c
++++ b/src/compiler/spirv/vtn_constants.c
+@@ -587,14 +587,17 @@ vtn_handle_constant_access_chain(struct vtn_builder *b, const uint32_t *w,
+    for (; i < count; i++) {
+       const uint64_t idx = vtn_constant_uint(b, w[i]);
+       if (t->base_type == vtn_base_type_struct) {
+-         for (unsigned m = 0; m < idx; m++) {
++         /* From the start of this struct: inside a packed one it can lie anywhere. */
++         uint32_t place = 0;
++         for (unsigned m = 0; m <= idx; m++) {
+             const struct glsl_type *f = t->members[m]->type;
+-            offset = (t->packed ? offset : align(offset, glsl_get_cl_alignment(f))) +
+-                     glsl_get_cl_size(f);
++            if (!t->packed)
++               place = align(place, glsl_get_cl_alignment(f));
++            if (m < idx)
++               place += glsl_get_cl_size(f);
+          }
++         offset += place;
+          t = t->members[idx];
+-         if (!t->packed)
+-            offset = align(offset, glsl_get_cl_alignment(t->type));
+       } else {
+          vtn_fail_if(t->base_type != vtn_base_type_array &&
+                      t->base_type != vtn_base_type_vector &&
+diff --git a/src/gallium/frontends/opencl/core.h b/src/gallium/frontends/opencl/core.h
+index 92f7278d6654b84376905bfa2d6d6bd8e3081e18..e0c1dd1199ad39647d545ea44b83fda67449ec95 100644
+--- a/src/gallium/frontends/opencl/core.h
++++ b/src/gallium/frontends/opencl/core.h
+@@ -57,6 +57,13 @@ constexpr bool device_enqueue = true;
+ constexpr bool kernel_clock = true;
+ constexpr bool command_buffer = true;
+ constexpr bool semaphores = true;
++/* Not offered: signal, wait, signal, wait can hang if the wait comes late, because the second signal replaces the first
++ * one in the shared sync object. The tests build it with 1 as well.
++ */
++#ifndef OPENCL_OPAQUE_SEMAPHORES
++#define OPENCL_OPAQUE_SEMAPHORES 0
++#endif
++constexpr bool opaque_semaphores = OPENCL_OPAQUE_SEMAPHORES;
+ constexpr bool external_memory = true;
+ constexpr bool gl_sharing = true;
+ constexpr bool buffer_address = true; /* cl_ext_buffer_device_address */
+@@ -360,6 +367,7 @@ struct _cl_device_id : Obj {
+       return has_semaphores() && helper->create_fence_fd && screen->fence_get_fd;
+    }
+    bool has_opaque_fd() const { return has_sync_fd() && screen->get_screen_fd; }
++   bool has_opaque_semaphores() const { return have::opaque_semaphores && has_opaque_fd(); }
+    std::vector<cl_uint> semaphore_handles() const;
+    std::vector<cl_uint> memory_handles() const;
+    bool has_gl_sharing() const
+diff --git a/src/gallium/frontends/opencl/device.cpp b/src/gallium/frontends/opencl/device.cpp
+index e4dca1f701bab753f3ab852ba542694d48048170..b4e4a1a56d924e571ecc3fe7149019a15ee7308e 100644
+--- a/src/gallium/frontends/opencl/device.cpp
++++ b/src/gallium/frontends/opencl/device.cpp
+@@ -341,7 +341,7 @@ _cl_device_id::semaphore_handles() const
+    std::vector<cl_uint> v;
+    if (has_sync_fd())
+       v.push_back(CL_SEMAPHORE_HANDLE_SYNC_FD_KHR);
+-   if (has_opaque_fd())
++   if (has_opaque_semaphores())
+       v.push_back(CL_SEMAPHORE_HANDLE_OPAQUE_FD_KHR);
+    return v;
+ }
+@@ -414,7 +414,7 @@ _cl_device_id::fill_extensions()
+       {has_semaphores(), V101, "cl_khr_semaphore"},
+       {has_sync_fd(), V101, "cl_khr_external_semaphore"},
+       {has_sync_fd(), V101, "cl_khr_external_semaphore_sync_fd"},
+-      {has_opaque_fd(), V10, "cl_khr_external_semaphore_opaque_fd"},
++      {has_opaque_semaphores(), V10, "cl_khr_external_semaphore_opaque_fd"},
+       {has_memory_import() && has_sync_fd(), V101, "cl_khr_external_memory"},
+       {has_memory_import() && has_sync_fd(), V10, "cl_khr_external_memory_dma_buf"},
+       {has_memory_import() && has_opaque_fd(), V10, "cl_khr_external_memory_opaque_fd"},
+diff --git a/src/gallium/frontends/opencl/loader.cpp b/src/gallium/frontends/opencl/loader.cpp
+index 8890b96626c57578bd335f4d223d67342c7534ad..ccd3c82cf9c3b6c08332b260c882709e08cfd2af 100644
+--- a/src/gallium/frontends/opencl/loader.cpp
++++ b/src/gallium/frontends/opencl/loader.cpp
+@@ -57,6 +57,23 @@ syncobj_import(int fd, int file)
+    return drm_call(fd, DRM_IOCTL_SYNCOBJ_FD_TO_HANDLE, &a) ? a.handle : 0;
+ }
+ 
++bool
++syncobj_wait(int fd, uint32_t syncobj)
++{
++   drm_syncobj_wait a = {};
++   a.handles = reinterpret_cast<uintptr_t>(&syncobj);
++   a.count_handles = 1;
++   /* Without a flag and without time: EINVAL says that there is no signal yet, ETIME that its work runs. */
++   if (drm_call(fd, DRM_IOCTL_SYNCOBJ_WAIT, &a) || errno == ETIME)
++      return true;
++   if (errno != EINVAL)
++      return false;
++   /* A wait for the signal alone needs timelines, and not every kernel has them for V3D. */
++   a.timeout_nsec = INT64_MAX;
++   a.flags = DRM_SYNCOBJ_WAIT_FLAGS_WAIT_FOR_SUBMIT;
++   return drm_call(fd, DRM_IOCTL_SYNCOBJ_WAIT, &a);
++}
++
+ void
+ syncobj_reset(int fd, uint32_t syncobj)
+ {
+diff --git a/src/gallium/frontends/opencl/semaphore.cpp b/src/gallium/frontends/opencl/semaphore.cpp
+index 7694c7bb9e17eb310b0ba722f24c4b0341024a59..2846e484b052647e75fb903fd9c607030ee12d12 100644
+--- a/src/gallium/frontends/opencl/semaphore.cpp
++++ b/src/gallium/frontends/opencl/semaphore.cpp
+@@ -117,6 +117,11 @@ SemaphoreOp::run(Queue *q)
+             l.unlock();
+             q->batch();
+             q->flush_ctx();
++            /* A driver may take a sync object without a signal for nothing to wait for, as V3D does. */
++            if (!syncobj_wait(s->device->screen->get_screen_fd(s->device->screen), s->syncobj)) {
++               fail();
++               return CL_OUT_OF_RESOURCES;
++            }
+          }
+          p->fence_server_sync(p, s->fence, 0);
+          /* The driver has the signal now. Else the next wait would take the same one if the next signal is late: clFlush does not
+@@ -277,7 +282,7 @@ clCreateSemaphoreWithPropertiesKHR(cl_context c, const cl_semaphore_properties_k
+    if (!dev->has_semaphores())
+       return semaphore_fail(CL_INVALID_OPERATION, ret);
+    auto can = [&](cl_uint t) {
+-      return !t || (t == CL_SEMAPHORE_HANDLE_SYNC_FD_KHR ? dev->has_sync_fd() : dev->has_opaque_fd());
++      return !t || (t == CL_SEMAPHORE_HANDLE_SYNC_FD_KHR ? dev->has_sync_fd() : dev->has_opaque_semaphores());
+    };
+    if (!can(exports))
+       return semaphore_fail(CL_INVALID_PROPERTY, ret);
+diff --git a/src/gallium/frontends/opencl/semaphore.h b/src/gallium/frontends/opencl/semaphore.h
+index e215770e6f6a506bda2f4f6ca00713bfe9c3693b..17b73461f8bb0e6f1259017445bca550da0b301e 100644
+--- a/src/gallium/frontends/opencl/semaphore.h
++++ b/src/gallium/frontends/opencl/semaphore.h
+@@ -55,6 +55,7 @@ using Semaphore = _cl_semaphore_khr;
+ uint32_t syncobj_create(int fd);              /* 0: failed */
+ int syncobj_export(int fd, uint32_t syncobj); /* -1: failed */
+ uint32_t syncobj_import(int fd, int file);    /* 0: failed. file stays open */
++bool syncobj_wait(int fd, uint32_t syncobj);  /* until there is a signal; its work may still run. false: failed */
+ void syncobj_reset(int fd, uint32_t syncobj);
+ void syncobj_destroy(int fd, uint32_t syncobj);
+ 

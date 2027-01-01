@@ -1,0 +1,1265 @@
+From: Command OS contributors <noreply@localhost>
+Subject: v3dv: waits in binning, smooth lines, robustBufferAccess2, vertex numbers, ray tracing, lost devices
+
+Only for the Vulkan package, on top of the nine patches in common/.
+
+Waits: a tessellation shader that reads what an earlier command wrote now waits for it
+in the binning half too, as vertex and geometry shaders do.
+
+Smooth lines: at most 32 pixels are drawn, but the shader counted with a larger width. A
+line of width 32 was drawn 22 pixels wide; the driver of Raspberry Pi OS draws 32. Smooth
+lines with adjacency were not drawn at all.
+
+robustBufferAccess2: the last vertex of a buffer read zero when the buffer ends before the
+last stride does, although all bytes of the attribute are inside. Now each attribute is
+checked against the size of the buffer itself.
+
+Pipeline statistics: a draw could count before the query was reset, and its counts were
+lost. Now the first draw in a query waits for the reset.
+
+Ray tracing: the query for the number of bottom level structures in a serialized top level
+structure gave eight times the number. A program that replaced that many handles overwrote
+the structure behind them. And the stack of a pipeline was sized for the last call of a
+shader, not for its largest one: a call could be skipped, or its saved values were written
+behind the stack.
+
+Vertex numbers: a shader that reads the vertex or instance number, but not the first
+attribute, needs one value of that attribute loaded, skipped and counted (GFXH-1602). That
+was done only in part: points could be missing from the picture, and shaders of the render
+pass could read wrong numbers. Now both vertex shaders load, skip and count it.
+
+Shader inputs without an attribute (VK_KHR_maintenance9): when a program enabled neither
+maintenance6 nor nullDescriptor, the chip read them from address 0. Now they read zeros.
+
+Memory for spilled registers: when it could not be allocated, the pipeline was created
+all the same, and the first draw with it crashed. Now the creation reports the error.
+
+Lost devices: when a submission waited for a value that nobody signals after the device
+was lost, vkDestroyDevice never returned. Now it ends.
+
+Vertex attributes behind the end of their buffer: with robustBufferAccess a program may have
+them, and the chip then read other memory. Now it reads zeros or the buffer's own memory.
+
+Video: a picture whose image has another bit depth than the stream is refused. Before, the
+chip was given a conversion that it does not have.
+
+Windows without modifiers: when a program reads or stores into the picture of a window, the
+picture was one that the texture unit cannot address, and the access left its memory. Such
+windows now show a copy. Programs that only draw into their window work as before.
+
+Buffers that the program fills on the chip: when a render waited for the copy into a vertex
+buffer and the next draw only for that render, the draw could read the buffer before the copy
+was done. Now it waits.
+
+Render passes that the driver draws together: with a render area that is smaller than the
+picture, what lies beside the area could be changed; depth could be cleared, for example. Now
+the driver draws passes together only if each of them covers the whole of all its images. The
+same could happen to a single pass with dynamic rendering or with multisampled depth and no
+colors. That is repaired too.
+
+Input attachments: an input attachment that was written earlier in the same render pass
+could be read with its old content after a barrier in that pass. This concerned elements
+after the first one of an array of input attachments, also with a constant index, where Mesa
+26.2.8 ends its job at the barrier, and three uses that Mesa 26.2.8 does not offer: an array
+with an index that is not constant, local read in dynamic rendering with a pipeline made for
+attachment feedback loops, and rendering that is suspended and resumed, with a memory
+barrier and attachments with the store operation VK_ATTACHMENT_STORE_OP_DONT_CARE. Now such
+a barrier ends the driver's job, and the next job loads the content again. With a constant
+index other than 0 the shader could also read another picture of the same render pass,
+because the driver added the index twice. Now it is added once.
+---
+diff --git a/src/broadcom/compiler/nir_to_vir.c b/src/broadcom/compiler/nir_to_vir.c
+index ff51e311616c679d279e003cc266a9712887249f..256333245e4707a8e2ffe8dc601673ba8f37f5ee 100644
+--- a/src/broadcom/compiler/nir_to_vir.c
++++ b/src/broadcom/compiler/nir_to_vir.c
+@@ -3918,8 +3918,7 @@ ntq_emit_load_input(struct v3d_compile *c, nir_intrinsic_instr *instr)
+                        * the driver is expected to program attribute 0 to have a
+                        * size of 1, so here we need to add that.
+                        */
+-                      if (i == 0 && c->vs_key->is_coord &&
+-                          c->vattr_sizes[i] == 0 && index > 0) {
++                      if (i == 0 && c->vattr_sizes[i] == 0 && index > 0) {
+                          index++;
+                       } else {
+                          index += c->vattr_sizes[i];
+diff --git a/src/broadcom/compiler/vir.c b/src/broadcom/compiler/vir.c
+index 5ae796b876c3bb4b24546e94a382dd0732691522..1ca5419a7eac5b896ad2528bc117edf93ded43e3 100644
+--- a/src/broadcom/compiler/vir.c
++++ b/src/broadcom/compiler/vir.c
+@@ -1775,6 +1775,16 @@ v3d_vs_set_prog_data(struct v3d_compile *c,
+         if (prog_data->uses_iid)
+                 prog_data->vpm_input_size++;
+ 
++        /* GFXH-1602: if the shader reads one of these but not attribute 0, the
++         * driver has one value of attribute 0 loaded all the same, and the
++         * load_input case of nir_to_vir.c skips it. It takes a row like any
++         * other.
++         */
++        if (c->vattr_sizes[0] == 0 &&
++            (prog_data->uses_vid || prog_data->uses_biid ||
++             prog_data->uses_iid))
++                prog_data->vpm_input_size++;
++
+         prog_data->writes_psiz =
+             c->s->info.outputs_written & VARYING_BIT_PSIZ;
+ 
+diff --git a/src/broadcom/vulkan/v3dv_acceleration_structure.cpp b/src/broadcom/vulkan/v3dv_acceleration_structure.cpp
+index 736591245c4a6e4fa7584ecd66c88e1beb65852d..5fc1f232ad9c816a9e9c427437ef5c5d6b61247c 100644
+--- a/src/broadcom/vulkan/v3dv_acceleration_structure.cpp
++++ b/src/broadcom/vulkan/v3dv_acceleration_structure.cpp
+@@ -414,14 +414,13 @@ v3dv_CmdWriteAccelerationStructuresPropertiesKHR(VkCommandBuffer commandBuffer,
+                                                  VkQueryType type, VkQueryPool pool,
+                                                  uint32_t first)
+ {
+-   uint32_t field, times = 1;
++   uint32_t field;
+    switch (type) {
+    case VK_QUERY_TYPE_ACCELERATION_STRUCTURE_SERIALIZATION_SIZE_KHR:
+       field = offsetof(v3dv_bvh_header, serialization_size);
+       break;
+    case VK_QUERY_TYPE_ACCELERATION_STRUCTURE_SERIALIZATION_BOTTOM_LEVEL_POINTERS_KHR:
+       field = offsetof(v3dv_bvh_header, instance_count);
+-      times = sizeof(uint64_t);
+       break;
+    default: /* compacted size, size: structures are never compacted further */
+       field = offsetof(v3dv_bvh_header, compacted_size);
+@@ -431,7 +430,7 @@ v3dv_CmdWriteAccelerationStructuresPropertiesKHR(VkCommandBuffer commandBuffer,
+       VK_FROM_HANDLE(vk_acceleration_structure, as, structures[i]);
+       const v3dv_as *a = reinterpret_cast<const v3dv_as *>(as);
+       v3dv_rt_as_property_query(commandBuffer, pool, first + i, a->buffer,
+-                                a->buffer_offset + field, times);
++                                a->buffer_offset + field, 1);
+    }
+ }
+ 
+diff --git a/src/broadcom/vulkan/v3dv_barrier.c b/src/broadcom/vulkan/v3dv_barrier.c
+index b4262d35c1fcad7f9f1132cd931ac3a25776553e..270b3c9e830cbf866e978108441fd0ee0c7b930f 100644
+--- a/src/broadcom/vulkan/v3dv_barrier.c
++++ b/src/broadcom/vulkan/v3dv_barrier.c
+@@ -171,77 +171,11 @@ v3dv_barrier_take_recorded(struct v3dv_barrier_state *state,
+                                 job->bcl_image_reads);
+ }
+ 
+-/* A barrier inside a render pass from an attachment to the same attachment as
+- * an input. The shader was compiled to read the tile buffer, so the job can go
+- * on.
+- */
+-static bool
+-stays_in_tile_buffer(const struct v3dv_cmd_buffer_state *state,
+-                     const VkDependencyInfo *info)
+-{
+-   if (!state->pass || !state->job)
+-      return false;
+-
+-   /* Not allowed in a render pass */
+-   assert(info->bufferMemoryBarrierCount == 0);
+-
+-   const struct v3dv_subpass *subpass =
+-      &state->pass->subpasses[state->subpass_idx];
+-   VkImageAspectFlags aspects = 0;
+-   VkPipelineStageFlags2 stages = 0;
+-   VkAccessFlags2 access = 0;
+-   if (subpass->has_tlb_color_input_self_dependency) {
+-      aspects |= VK_IMAGE_ASPECT_COLOR_BIT;
+-      stages |= VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+-      access |= VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+-   }
+-   if (subpass->has_tlb_depth_stencil_input_self_dependency) {
+-      aspects |= VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT;
+-      stages |= VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT |
+-                VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
+-      access |= VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+-   }
+-   if (!aspects ||
+-       info->memoryBarrierCount + info->imageMemoryBarrierCount == 0 ||
+-       !(info->dependencyFlags & VK_DEPENDENCY_BY_REGION_BIT) ||
+-       (info->dependencyFlags & ~(VK_DEPENDENCY_BY_REGION_BIT |
+-                                  VK_DEPENDENCY_VIEW_LOCAL_BIT |
+-                                  VK_DEPENDENCY_FEEDBACK_LOOP_BIT_EXT)))
+-      return false;
+-
+-   /* A memory barrier is about all attachments. An extension
+-    * (VK_KHR_maintenance8) can make a barrier wider than its masks.
+-    */
+-   if (info->memoryBarrierCount && !subpass->is_tlb_color_memory_barrier_safe)
+-      return false;
+-#define IN_TILE_BUFFER(b) \
+-   (!(b)->pNext && \
+-    !((b)->srcStageMask & ~stages) && !((b)->srcAccessMask & ~access) && \
+-    !((b)->dstStageMask & ~VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT) && \
+-    !((b)->dstAccessMask & ~VK_ACCESS_2_INPUT_ATTACHMENT_READ_BIT))
+-   for (uint32_t i = 0; i < info->memoryBarrierCount; i++) {
+-      if (!IN_TILE_BUFFER(&info->pMemoryBarriers[i]))
+-         return false;
+-   }
+-   for (uint32_t i = 0; i < info->imageMemoryBarrierCount; i++) {
+-      const VkImageMemoryBarrier2 *b = &info->pImageMemoryBarriers[i];
+-      if (!IN_TILE_BUFFER(b) ||
+-          b->srcQueueFamilyIndex != b->dstQueueFamilyIndex ||
+-          (b->subresourceRange.aspectMask & ~aspects))
+-         return false;
+-   }
+-#undef IN_TILE_BUFFER
+-   return true;
+-}
+-
+ void
+ v3dv_cmd_buffer_emit_pipeline_barrier(struct v3dv_cmd_buffer *cmd_buffer,
+                                       const VkDependencyInfo *info)
+ {
+    struct v3dv_cmd_buffer_state *state = &cmd_buffer->state;
+-   if (stays_in_tile_buffer(state, info))
+-      return;
+-
+    v3dv_join_barrier(cmd_buffer, info);
+    if (info->imageMemoryBarrierCount)
+       v3dv_video_late_barriers(cmd_buffer, info);
+diff --git a/src/broadcom/vulkan/v3dv_bin_sync.c b/src/broadcom/vulkan/v3dv_bin_sync.c
+index 008799ace7c3ec5e1dda7ff1352d012ffb7959cf..b523bf5fcfabc0fc0e9328983962a53b48f4eb4a 100644
+--- a/src/broadcom/vulkan/v3dv_bin_sync.c
++++ b/src/broadcom/vulkan/v3dv_bin_sync.c
+@@ -233,8 +233,13 @@ v3dv_bin_sync_decide(struct v3dv_queue *queue, struct v3dv_job *job,
+     * of these, and renders are in order without a fence: leave it out if it
+     * didn't write what binning reads. This job, and all binning after it,
+     * then overlaps that render.
++    *
++    * If this job does not wait for the queue that wrote it, that render may be
++    * what stands between: it waited for the write, and the barrier is only
++    * about the render.
+     */
+-   if (overlap && !semaphore && !(wrote & 1 << V3DV_QUEUE_CL)) {
++   if (overlap && !semaphore && !(wrote & 1 << V3DV_QUEUE_CL) &&
++       !(wrote & ~queues_of_serialize(job->serialize))) {
+       job->wait_without_cl = true;
+       h->deferred = V3DV_BARRIER_GRAPHICS_BIT;
+    }
+diff --git a/src/broadcom/vulkan/v3dv_cmd_buffer.c b/src/broadcom/vulkan/v3dv_cmd_buffer.c
+index 18e07b7ed8689c566789ee8262c12697a33c4794..a168183d91bf5ab5caef55f7699a740df85241fc 100644
+--- a/src/broadcom/vulkan/v3dv_cmd_buffer.c
++++ b/src/broadcom/vulkan/v3dv_cmd_buffer.c
+@@ -49,10 +49,13 @@ v3dv_get_aa_line_width(struct v3dv_pipeline *pipeline,
+    float width = buffer->vk.dynamic_graphics_state.rs.line.width;
+ 
+    /* If line smoothing is enabled then we want to add some extra pixels to
+-    * the width in order to have some semi-transparent edges.
++    * the width in order to have some semi-transparent edges. The rasterizer
++    * draws at most V3D_MAX_LINE_WIDTH pixels, and the shader's coverage must
++    * use the width that is drawn, so the packet and the uniform share the
++    * clamped value.
+     */
+    if (pipeline->line_smooth)
+-      width = floorf(M_SQRT2 * width) + 3;
++      width = MIN2(floorf(M_SQRT2 * width) + 3, V3D_MAX_LINE_WIDTH);
+ 
+    return width;
+ }
+@@ -1703,6 +1706,12 @@ v3dv_cmd_buffer_check_needs_store(const struct v3dv_cmd_buffer_state *state,
+    if (!state->job->is_subpass_finish)
+       return true;
+ 
++   /* A barrier can end the job in the instance that resumes this one. What
++    * follows it loads the attachments.
++    */
++   if (state->job->suspending && store_op == VK_ATTACHMENT_STORE_OP_DONT_CARE)
++      return true;
++
+    /* The attachment store operation must be STORE */
+    return store_op == VK_ATTACHMENT_STORE_OP_STORE;
+ }
+diff --git a/src/broadcom/vulkan/v3dv_cmd_buffer.h b/src/broadcom/vulkan/v3dv_cmd_buffer.h
+index e9a741c239d6f1a0dc08659c332d2c9c2b74e2c4..5338d3a451a4820294d632dd8b35974918a10df8 100644
+--- a/src/broadcom/vulkan/v3dv_cmd_buffer.h
++++ b/src/broadcom/vulkan/v3dv_cmd_buffer.h
+@@ -930,6 +930,12 @@ struct v3dv_cmd_buffer_state {
+        * count it in pipeline statistics.
+        */
+       uint32_t stats_off;
++
++      /* Set when a pipeline statistics query begins: the binning job of the
++       * first draw it counts waits for the compute jobs before it (the
++       * reset and earlier end and copy operations on the same records).
++       */
++      bool stats_bin_wait;
+    } query;
+ 
+    /* This is dynamic state since VK_EXT_extended_dynamic_state. */
+diff --git a/src/broadcom/vulkan/v3dv_device.c b/src/broadcom/vulkan/v3dv_device.c
+index a55d2749f881a6076a1cc2b438e7bac66a6f79a4..183cf0a19ffc382e13c8bd89b8d3823646ba50de 100644
+--- a/src/broadcom/vulkan/v3dv_device.c
++++ b/src/broadcom/vulkan/v3dv_device.c
+@@ -3004,8 +3004,10 @@ v3dv_CreateDevice(VkPhysicalDevice physicalDevice,
+       }
+    }
+ 
+-   if (device->vk.enabled_features.nullDescriptor ||
+-       device->vk.enabled_features.maintenance6) {
++   /* Every device has it: attribute records without a buffer of the
++    * application read from it as well.
++    */
++   {
+       const uint32_t null_bo_size =
+          device->vk.enabled_features.maintenance6 ?
+             V3DV_NULL_BO_SIZE_MAINTENANCE6 : 4096;
+@@ -3800,10 +3802,13 @@ v3dv_setup_dynamic_framebuffer(struct v3dv_cmd_buffer *cmd_buffer,
+ 
+    /* Dynamic rendering doesn't provide the size of the underlying framebuffer
+     * so we estimate its size from the render area. The attachments may be
+-    * larger, and then what is next to the render area must be kept. If all of
+-    * them end where the render area does there is only padding.
++    * larger, and then what is next to the render area must be kept. If the
++    * render area is all of every attachment there is only padding. One that
++    * begins further in is not enough: tiles are rendered in groups, and the
++    * first group can begin before the render area does.
+     */
+-   fb->has_edge_padding = a > 0;
++   fb->has_edge_padding = a > 0 && info->renderArea.offset.x == 0 &&
++                          info->renderArea.offset.y == 0;
+    for (uint32_t i = 0; i < a; i++) {
+       const struct v3dv_image_view *view = fb->attachments[i];
+       if (!view || view->vk.extent.width != fb->width ||
+diff --git a/src/broadcom/vulkan/v3dv_device.h b/src/broadcom/vulkan/v3dv_device.h
+index 5addb94a1eb857a932ac17141f668d6bd8d5f9b9..50b25691535cdc1d0a968bcc498196dee36a75e3 100644
+--- a/src/broadcom/vulkan/v3dv_device.h
++++ b/src/broadcom/vulkan/v3dv_device.h
+@@ -586,8 +586,8 @@ struct v3dv_device {
+     */
+    struct v3dv_bo *default_attribute_float;
+ 
+-   /* Zeroed BO used for null descriptors (nullDescriptor) and as the
+-    * backing for null index buffers (maintenance6).
++   /* Zeroed BO of every device: for null descriptors (nullDescriptor), null
++    * index buffers (maintenance6) and attribute records without a buffer.
+     */
+    struct v3dv_bo *null_bo;
+ 
+diff --git a/src/broadcom/vulkan/v3dv_join.c b/src/broadcom/vulkan/v3dv_join.c
+index 71f5c3c25783b4f542be9581ee3381f355ab1e16..ad0f698a29a7c79b27e048b685c247638b1e1ca2 100644
+--- a/src/broadcom/vulkan/v3dv_join.c
++++ b/src/broadcom/vulkan/v3dv_join.c
+@@ -722,6 +722,34 @@ can_add_colors(struct v3dv_cmd_buffer *cmd_buffer,
+    return true;
+ }
+ 
++/* Whether an area is the whole of every image that a pass draws or resolves
++ * to, at the level of its view. Then nothing lies beside it that a joined job
++ * could store, whatever its tiles are and however they are grouped.
++ */
++static bool
++covers_images(const VkRect2D *area, const struct v3dv_subpass *subpass,
++              const struct v3dv_cmd_buffer_attachment_state *attachments)
++{
++   if (area->offset.x || area->offset.y)
++      return false;
++   const uint32_t count = subpass->color_count;
++   for (uint32_t i = 0; i < 2 * count + 2; i++) {
++      const uint32_t a =
++         i < count ? subpass->color_attachments[i] :
++         i == count ? subpass->ds_attachment :
++         i == count + 1 ? subpass->ds_resolve_attachment :
++         subpass->resolve_attachments ?
++            subpass->resolve_attachments[i - count - 2] : VK_ATTACHMENT_UNUSED;
++      if (a == VK_ATTACHMENT_UNUSED)
++         continue;
++      const VkExtent3D *size = &attachments[a].image_view->vk.extent;
++      if (area->extent.width != size->width ||
++          area->extent.height != size->height)
++         return false;
++   }
++   return true;
++}
++
+ /* Whether the pass that starts may go on in the job of the record. The caller
+  * looks at what came after that job. Sets rounds if only a pass that does not
+  * read colors may.
+@@ -737,12 +765,14 @@ can_join_ended(struct v3dv_cmd_buffer *cmd_buffer,
+        !job->bcl_flush || list_length(&job->rcl.bo_list) != 1)
+       return false;
+ 
+-   if (!pass_can_join(cmd_buffer) ||
+-       !contains(&join->render_area, &state->render_area))
++   if (!pass_can_join(cmd_buffer))
+       return false;
+ 
+    const struct v3dv_subpass *a = &join->subpass;
+    const struct v3dv_subpass *b = &state->pass->subpasses[0];
++   if (!covers_images(&join->render_area, a, join->attachments) ||
++       !covers_images(&state->render_area, b, state->attachments))
++      return false;
+    if (a->msaa != b->msaa)
+       return false;
+    const bool adds = adds_colors(cmd_buffer, join);
+diff --git a/src/broadcom/vulkan/v3dv_keys.c b/src/broadcom/vulkan/v3dv_keys.c
+index f067860fa9fe4a9df8a0a863f3c12d47a56afae4..79fd47cf965caa1d6d96ca531082ff4b1f36184c 100644
+--- a/src/broadcom/vulkan/v3dv_keys.c
++++ b/src/broadcom/vulkan/v3dv_keys.c
+@@ -537,7 +537,10 @@ v3dv_keys_fs(struct v3d_fs_key *key,
+     */
+    const enum mesa_prim prim = v3dv_pipeline_output_topology(pipeline);
+    key->is_points = prim == MESA_PRIM_POINTS;
+-   key->is_lines = prim >= MESA_PRIM_LINES && prim <= MESA_PRIM_LINE_STRIP;
++   /* Adjacency lines are rasterized as lines: the line coordinate of a
++    * smooth line is read for them too.
++    */
++   key->is_lines = prim_is_line(prim);
+    key->point_coord_upper_left = key->is_points; /* Vulkan's point coordinates */
+    key->line_smoothing = v3dv_keys_line_smooth(pipeline, state->rs);
+ 
+diff --git a/src/broadcom/vulkan/v3dv_pass.c b/src/broadcom/vulkan/v3dv_pass.c
+index 0f8fb05285a4c320c088446587f29355aec51392..5a9e8c4b47a6aae230553a329479a41450128278 100644
+--- a/src/broadcom/vulkan/v3dv_pass.c
++++ b/src/broadcom/vulkan/v3dv_pass.c
+@@ -259,7 +259,17 @@ v3dv_subpass_area_is_tile_aligned(struct v3dv_device *device,
+    assert(subpass_idx < pass->subpass_count);
+    struct v3dv_subpass *subpass = &pass->subpasses[subpass_idx];
+ 
+-   const VkExtent2D granularity = subpass->tile_size[subpass->msaa];
++   /* Tiles are rendered in groups, so what is next to the render area can be
++    * stored too. Without colors ask for the alignment of the largest tile,
++    * also with multisampling, where the tiles are smaller.
++    */
++   bool msaa = false;
++   for (uint32_t i = 0; i < subpass->color_count; i++) {
++      const uint32_t a = subpass->color_attachments[i];
++      msaa |= a != VK_ATTACHMENT_UNUSED &&
++              pass->attachments[a].desc.samples > VK_SAMPLE_COUNT_1_BIT;
++   }
++   const VkExtent2D granularity = subpass->tile_size[msaa];
+ 
+    return area->offset.x % granularity.width == 0 &&
+           area->offset.y % granularity.height == 0 &&
+diff --git a/src/broadcom/vulkan/v3dv_pipeline.c b/src/broadcom/vulkan/v3dv_pipeline.c
+index fc1ba2c70cf8d8f792e76b92f671ea6c8b97c2c3..e387d54fe7a00de70c5d6e43bb32d3f26d2064bf 100644
+--- a/src/broadcom/vulkan/v3dv_pipeline.c
++++ b/src/broadcom/vulkan/v3dv_pipeline.c
+@@ -371,19 +371,18 @@ lower_tlb_input_attachment_instr(nir_builder *b, nir_tex_instr *tex, void *data)
+       return false;
+    }
+ 
+-   /* texture_index is the decoration's input_attachment_index; an array
+-    * element adds its index (descriptor indexing). A dynamically indexed
+-    * element can be any attachment: read it through the texture path.
++   /* texture_index is the decoration's input_attachment_index. The index of
++    * an array element came as texture offset, and nir_opt_constant_folding has
++    * added a constant one already. A dynamically indexed element can be any
++    * attachment: read it through the texture path.
+     */
+    uint32_t index = tex->texture_index;
+    int d = nir_tex_instr_src_index(tex, nir_tex_src_texture_deref);
+    if (d >= 0) {
+       nir_deref_instr *deref = nir_src_as_deref(tex->src[d].src);
+-      if (deref->deref_type == nir_deref_type_array) {
+-         if (!nir_src_is_const(deref->arr.index))
+-            return false;
+-         index += nir_src_as_uint(deref->arr.index);
+-      }
++      if (deref->deref_type == nir_deref_type_array &&
++          !nir_src_is_const(deref->arr.index))
++         return false;
+    }
+ 
+    const struct v3dv_subpass *subpass = data;
+@@ -3129,7 +3128,9 @@ old_v3d_fs_key(struct v3d_fs_key *key,
+ 
+    key->is_points = (topology == MESA_PRIM_POINTS);
+    key->is_lines = (topology >= MESA_PRIM_LINES &&
+-                    topology <= MESA_PRIM_LINE_STRIP);
++                    topology <= MESA_PRIM_LINE_STRIP) ||
++                   topology == MESA_PRIM_LINES_ADJACENCY ||
++                   topology == MESA_PRIM_LINE_STRIP_ADJACENCY;
+ 
+    if (key->is_points) {
+       /* This mask represents state for GL_ARB_point_sprite which is not
+@@ -3719,9 +3720,10 @@ pipeline_hash_compute(const struct v3dv_pipeline *pipeline,
+ }
+ 
+ /* Checks that the pipeline has enough spill size to use for any of their
+- * variants
++ * variants. Without the buffer the first draw or dispatch would read its
++ * address through NULL, so a failed allocation fails pipeline creation.
+  */
+-static void
++static VkResult
+ pipeline_check_spill_size(struct v3dv_pipeline *pipeline)
+ {
+    uint32_t max_spill_size = 0;
+@@ -3746,16 +3748,20 @@ pipeline_check_spill_size(struct v3dv_pipeline *pipeline)
+        */
+       const uint32_t total_spill_size =
+          4 * device->devinfo.qpu_count * max_spill_size;
++      struct v3dv_bo *bo =
++         v3dv_bo_alloc(device, total_spill_size, "spill", true,
++                       VK_OBJECT_TYPE_PIPELINE,
++                       vk_object_to_u64_handle(&pipeline->base));
++      if (!bo)
++         return vk_error(device, VK_ERROR_OUT_OF_DEVICE_MEMORY);
+       if (pipeline->spill.bo) {
+          assert(pipeline->spill.size_per_thread > 0);
+          v3dv_bo_free(device, pipeline->spill.bo);
+       }
+-      pipeline->spill.bo =
+-         v3dv_bo_alloc(device, total_spill_size, "spill", true,
+-                       VK_OBJECT_TYPE_PIPELINE,
+-                       vk_object_to_u64_handle(&pipeline->base));
++      pipeline->spill.bo = bo;
+       pipeline->spill.size_per_thread = max_spill_size;
+    }
++   return VK_SUCCESS;
+ }
+ 
+ /**
+@@ -5154,10 +5160,31 @@ pipeline_compute_bcl_reads(struct v3dv_pipeline *pipeline)
+       pipeline->bcl_buffer_reads = pipeline->bcl_image_reads = 0;
+       return;
+    }
+-   const struct v3dv_descriptor_maps *vs_bin_maps =
+-      pipeline->shared_data->maps[BROADCOM_SHADER_VERTEX_BIN];
+-   const struct v3dv_descriptor_maps *gs_bin_maps =
+-      pipeline->shared_data->maps[BROADCOM_SHADER_GEOMETRY_BIN];
++   /* Every stage that runs while binning: the vertex, tessellation control,
++    * tessellation evaluation and geometry shaders' binning variants.
++    */
++   static const enum broadcom_shader_stage bin_stages[] = {
++      BROADCOM_SHADER_VERTEX_BIN, BROADCOM_SHADER_TESS_CTRL_BIN,
++      BROADCOM_SHADER_TESS_EVAL_BIN, BROADCOM_SHADER_GEOMETRY_BIN,
++   };
++   uint32_t ubos = 0, ssbos = 0, textures = 0, samplers = 0;
++   bool desc_bo = false;
++   for (uint32_t k = 0; k < ARRAY_SIZE(bin_stages); k++) {
++      const struct v3dv_shader_variant *v =
++         pipeline->shared_data->variants[bin_stages[k]];
++      const struct v3dv_descriptor_maps *m =
++         pipeline->shared_data->maps[bin_stages[k]];
++      if (!v)
++         continue;
++      /* The variant first: it is asked even when it has no maps. */
++      desc_bo |= variant_reads_descriptor_bo(v);
++      if (!m)
++         continue;
++      ubos += m->ubo_map.num_desc;
++      ssbos += m->ssbo_map.num_desc;
++      textures += m->texture_map.num_desc;
++      samplers += m->sampler_map.num_desc;
++   }
+ 
+    /* Shader access to memory the maps do not show: bindless descriptors and
+     * buffer device addresses. Ray queries read acceleration structures with
+@@ -5173,9 +5200,7 @@ pipeline_compute_bcl_reads(struct v3dv_pipeline *pipeline)
+       VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR;
+    if (pipeline->uses_buffer_device_address)
+       b |= shader_access;
+-   if (variant_reads_descriptor_bo(vs_bin) ||
+-       variant_reads_descriptor_bo(
+-          pipeline->shared_data->variants[BROADCOM_SHADER_GEOMETRY_BIN])) {
++   if (desc_bo) {
+       b |= shader_access;
+       i |= shader_access;
+    }
+@@ -5192,34 +5217,26 @@ pipeline_compute_bcl_reads(struct v3dv_pipeline *pipeline)
+    /* UBO / SSBO read (acceleration structure descriptors are storage
+     * buffer descriptors, v3dv_descriptor_set.c)
+     */
+-   if (vs_bin_maps->ubo_map.num_desc > 0 ||
+-       vs_bin_maps->ssbo_map.num_desc > 0 ||
+-       (gs_bin_maps && (gs_bin_maps->ubo_map.num_desc > 0 ||
+-                        gs_bin_maps->ssbo_map.num_desc > 0))) {
++   if (ubos > 0 || ssbos > 0) {
+       b |= VK_ACCESS_2_UNIFORM_READ_BIT | VK_ACCESS_2_SHADER_READ_BIT |
+            VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT |
+            VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR;
+    }
+ 
+    /* SSBO write */
+-   if (vs_bin_maps->ssbo_map.num_desc > 0 ||
+-       (gs_bin_maps && gs_bin_maps->ssbo_map.num_desc > 0)) {
++   if (ssbos > 0) {
+       b |= VK_ACCESS_2_SHADER_WRITE_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT |
+            VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+    }
+ 
+    /* Texel buffer read */
+-   if (vs_bin_maps->texture_map.num_desc > 0 ||
+-       (gs_bin_maps && gs_bin_maps->texture_map.num_desc > 0)) {
++   if (textures > 0) {
+       b |= VK_ACCESS_2_SHADER_SAMPLED_READ_BIT | VK_ACCESS_2_SHADER_READ_BIT |
+            VK_ACCESS_2_MEMORY_READ_BIT;
+    }
+ 
+    /* Image load / store */
+-   if (vs_bin_maps->texture_map.num_desc > 0 ||
+-       vs_bin_maps->sampler_map.num_desc > 0 ||
+-       (gs_bin_maps && (gs_bin_maps->texture_map.num_desc > 0 ||
+-                        gs_bin_maps->sampler_map.num_desc > 0))) {
++   if (textures > 0 || samplers > 0) {
+       i |= VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT |
+            VK_ACCESS_2_SHADER_SAMPLED_READ_BIT |
+            VK_ACCESS_2_SHADER_STORAGE_READ_BIT |
+@@ -5275,7 +5292,7 @@ pipeline_binary_info(const void *next)
+ /* Takes the compiled shaders from a pipeline binary, as a pipeline cache hit
+  * would; the shader stages of the create info are ignored.
+  */
+-static void
++static VkResult
+ pipeline_use_binary(struct v3dv_pipeline *pipeline,
+                     const VkPipelineBinaryInfoKHR *info,
+                     const void *next, int64_t start)
+@@ -5292,6 +5309,8 @@ pipeline_use_binary(struct v3dv_pipeline *pipeline,
+             mesa_to_vk_shader_stage(broadcom_shader_stage_to_gl(s));
+    }
+    pipeline->has_gs = binary->data->variants[BROADCOM_SHADER_GEOMETRY] != NULL;
++   /* before pipeline_compute_bcl_reads, which reads it (bin_reads_unknown) */
++   pipeline->has_tess = binary->data->variants[BROADCOM_SHADER_TESS_CTRL] != NULL;
+ 
+    pipeline_check_buffer_device_address(pipeline);
+    pipeline_compute_bcl_reads(pipeline);
+@@ -5308,7 +5327,7 @@ pipeline_use_binary(struct v3dv_pipeline *pipeline,
+             (VkPipelineCreationFeedback) { 0 };
+    }
+ 
+-   pipeline_check_spill_size(pipeline);
++   return pipeline_check_spill_size(pipeline);
+ }
+ 
+ /* Pipeline binaries carry the compiled stages, not the fixed-function
+@@ -5818,8 +5837,11 @@ pipeline_compile_graphics(struct v3dv_pipeline *pipeline,
+       pipeline_binary_info(pCreateInfo->pNext);
+    if (binary_info) {
+       pipeline_setup_attachment_maps(pipeline, pCreateInfo, state);
+-      pipeline_use_binary(pipeline, binary_info, pCreateInfo->pNext,
+-                          pipeline_start);
++      VkResult spill_result =
++         pipeline_use_binary(pipeline, binary_info, pCreateInfo->pNext,
++                             pipeline_start);
++      if (spill_result != VK_SUCCESS)
++         return spill_result;
+       /* A tessellated pipeline needs all four variants. Do not depend on
+        * pStages or dereference pTessellationState for a non-tess binary.
+        */
+@@ -6246,7 +6268,9 @@ pipeline_compile_graphics(struct v3dv_pipeline *pipeline,
+    if (!needs_executable_info)
+       pipeline_free_stages(device, pipeline, pAllocator);
+ 
+-   pipeline_check_spill_size(pipeline);
++   VkResult spill_result = pipeline_check_spill_size(pipeline);
++   if (spill_result != VK_SUCCESS)
++      return spill_result;
+ 
+    return compute_vpm_config(pipeline);
+ }
+@@ -7169,8 +7193,7 @@ pipeline_compile_compute(struct v3dv_pipeline *pipeline,
+ 
+    const VkPipelineBinaryInfoKHR *binary_info = pipeline_binary_info(info->pNext);
+    if (binary_info) {
+-      pipeline_use_binary(pipeline, binary_info, info->pNext, pipeline_start);
+-      return VK_SUCCESS;
++      return pipeline_use_binary(pipeline, binary_info, info->pNext, pipeline_start);
+    }
+ 
+    struct v3dv_pipeline_stage *p_stage =
+@@ -7297,9 +7320,7 @@ success:
+    if (!needs_executable_info)
+       pipeline_free_stages(device, pipeline, alloc);
+ 
+-   pipeline_check_spill_size(pipeline);
+-
+-   return VK_SUCCESS;
++   return pipeline_check_spill_size(pipeline);
+ }
+ 
+ static VkResult
+diff --git a/src/broadcom/vulkan/v3dv_query_stats.c b/src/broadcom/vulkan/v3dv_query_stats.c
+index 7c14f63fb361579bbf6d5b014c4dd23c8e32dc74..2cb303e761ff59b25b4e9d91b259bf963bc85c81 100644
+--- a/src/broadcom/vulkan/v3dv_query_stats.c
++++ b/src/broadcom/vulkan/v3dv_query_stats.c
+@@ -102,12 +102,34 @@ stats_counting(struct v3dv_cmd_buffer *cmd_buffer)
+           !cmd_buffer->state.query.stats_off;
+ }
+ 
++/* The binning shaders add their counts to the query's record with atomics.
++ * The record is zeroed (and written at end and copy) by driver compute jobs,
++ * and a barrier lets the binning job wait for compute only for memory it
++ * reads, which these writes are not. Without the wait a binning job that
++ * starts before the reset has run loses its counts to it.
++ */
++static void
++stats_take_bin_wait(struct v3dv_cmd_buffer *cmd_buffer)
++{
++   struct v3dv_job *job = cmd_buffer->state.job;
++   if (!cmd_buffer->state.query.stats_bin_wait || !job)
++      return;
++   if (job->resuming) {
++      job->resume_bcl_serialize |= V3DV_BARRIER_COMPUTE_BIT;
++   } else {
++      job->serialize |= V3DV_BARRIER_COMPUTE_BIT;
++      job->needs_bcl_sync = true;
++   }
++   cmd_buffer->state.query.stats_bin_wait = false;
++}
++
+ void
+ v3dv_cmd_buffer_stats_draw(struct v3dv_cmd_buffer *cmd_buffer,
+                            uint32_t vertex_count, uint32_t instance_count)
+ {
+    if (!stats_counting(cmd_buffer))
+       return;
++   stats_take_bin_wait(cmd_buffer);
+    struct v3dv_stats_state *s = &cmd_buffer->state.query.active_query.stats;
+    const uint32_t mode = draw_mode(cmd_buffer);
+    const uint32_t n = instance_count * draw_views(cmd_buffer);
+@@ -128,6 +150,7 @@ v3dv_cmd_buffer_stats_draw_indirect(struct v3dv_cmd_buffer *cmd_buffer,
+ {
+    if (!stats_counting(cmd_buffer) || max_draws == 0)
+       return;
++   stats_take_bin_wait(cmd_buffer);
+    struct v3dv_stats_state *s = &cmd_buffer->state.query.active_query.stats;
+    const uint32_t views = draw_views(cmd_buffer);
+    for (uint32_t v = 0; v < views; v++) {
+@@ -228,6 +251,7 @@ v3dv_cmd_buffer_stats_begin(struct v3dv_cmd_buffer *cmd_buffer,
+    assert(!state->query.active_query.stats_pool);
+    state->query.active_query.stats_pool = pool;
+    state->query.active_query.stats_query = query;
++   state->query.stats_bin_wait = true;
+    struct v3dv_stats_state *s = &state->query.active_query.stats;
+    s->verts = s->prims = s->clip = 0;
+    util_dynarray_clear(&s->indirect);
+diff --git a/src/broadcom/vulkan/v3dv_uniforms.c b/src/broadcom/vulkan/v3dv_uniforms.c
+index ebec461466855e25388f44fc1496637a65bba7a3..a3cd87929575cccd443824adb0577a59d0585b9b 100644
+--- a/src/broadcom/vulkan/v3dv_uniforms.c
++++ b/src/broadcom/vulkan/v3dv_uniforms.c
+@@ -645,8 +645,10 @@ vertex_attribute_value(struct stream *s, enum quniform_contents contents,
+    }
+ 
+    /* Vulkan "Vertex Input Address Calculation": the attribute is out of bounds
+-    * when its last byte is past the range, which is first rounded down to a
+-    * whole number of strides.
++    * when its last byte is past the bound range. Only robustBufferAccess may
++    * round that range down to a whole number of strides; robustBufferAccess2,
++    * the only user of this value, checks each attribute against the range
++    * itself, so a last element whose stride ends past the range is still read.
+     */
+    const struct v3dv_vertex_binding *bound =
+       &cmd_buffer->state.vertex_bindings[va->binding];
+@@ -657,8 +659,7 @@ vertex_attribute_value(struct stream *s, enum quniform_contents contents,
+                         vk_format_get_blocksize(va->vk_format);
+    if (stride == 0)
+       return end <= range ? UINT32_MAX : 0;
+-   const uint64_t whole = range - range % stride;
+-   return whole >= end ? MIN2((whole - end) / stride + 1, UINT32_MAX) : 0;
++   return range >= end ? MIN2((range - end) / stride + 1, UINT32_MAX) : 0;
+ }
+ 
+ static uint32_t
+diff --git a/src/broadcom/vulkan/v3dv_video_priv.h b/src/broadcom/vulkan/v3dv_video_priv.h
+index 34456a5f7c7c2a0d823eb19e0bbff12b6fd16059..dbe14cb5e5bd247a20a913db60892ddd05e4540b 100644
+--- a/src/broadcom/vulkan/v3dv_video_priv.h
++++ b/src/broadcom/vulkan/v3dv_video_priv.h
+@@ -186,7 +186,7 @@ struct v3dv_video_job {
+    struct v4l2_ctrl_hevc_scaling_matrix scaling;
+    struct v4l2_ctrl_hevc_decode_params dec;
+    bool has_scaling;
+-   bool malformed;   /* parameter sets beyond the limits: never decoded */
++   bool malformed;   /* unfit parameter sets, or not for this image: never decoded */
+    bool unbound_ref; /* a list names a picture that is not there: I slices only */
+    const struct v3dv_device_memory *src_mem; /* valid while the job is pending */
+    uint64_t src_offset, src_range;
+diff --git a/src/broadcom/vulkan/v3dv_video_queue.cpp b/src/broadcom/vulkan/v3dv_video_queue.cpp
+index 7ffc56222590ac8cb9944d32f26dc000a251dc81..160290f1b827bae51d6055c694fec184ba9b7080 100644
+--- a/src/broadcom/vulkan/v3dv_video_queue.cpp
++++ b/src/broadcom/vulkan/v3dv_video_queue.cpp
+@@ -662,7 +662,8 @@ start_decode(struct v3dv_queue *queue, struct v3dv_video_job *vj, enum when when
+ 
+    if (vj->malformed) {
+       if (in_turn)
+-         v3dv_video_warn(s, "POC %d has malformed parameter sets\n", vj->d.poc);
++         v3dv_video_warn(s, "POC %d has malformed parameter sets, or an image of another depth\n",
++                         vj->d.poc);
+       return REFUSED;
+    }
+    bool oom = false;
+diff --git a/src/broadcom/vulkan/v3dv_video_record.cpp b/src/broadcom/vulkan/v3dv_video_record.cpp
+index fffe55b16784e8bbd255b5e2a5241e5dc15e4f3a..e214dcae9991177e61cacda395aff72328638586 100644
+--- a/src/broadcom/vulkan/v3dv_video_record.cpp
++++ b/src/broadcom/vulkan/v3dv_video_record.cpp
+@@ -210,6 +210,13 @@ v3dv_CmdDecodeVideoKHR(VkCommandBuffer commandBuffer, const VkVideoDecodeInfoKHR
+    const VkVideoPictureResourceInfoKHR *dst = &pDecodeInfo->dstPictureResource;
+    V3DV_FROM_HANDLE(v3dv_image_view, view, dst->imageViewBinding);
+    struct v3dv_image *image = container_of(view->vk.image, struct v3dv_image, vk);
++   /* The TFU converts 10-bit columns to 10-bit samples only. Asked for others,
++    * it can hang the GPU.
++    */
++   vj->malformed |=
++      image->vk.format != (vj->sps.bit_depth_luma_minus8 ?
++                           VK_FORMAT_G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16 :
++                           VK_FORMAT_G8_B8R8_2PLANE_420_UNORM);
+    const uint32_t layer = view->vk.base_array_layer + dst->baseArrayLayer;
+    const uint32_t w = MIN2(dst->codedExtent.width, sps->width);
+    const uint32_t h = MIN2(dst->codedExtent.height, sps->height);
+diff --git a/src/broadcom/vulkan/v3dv_wsi.c b/src/broadcom/vulkan/v3dv_wsi.c
+index 713fdb5fec3e27c10c6c788ee973a05c93508c3d..f66af9c72b3bf191c271888bc45c5deddf56cd27 100644
+--- a/src/broadcom/vulkan/v3dv_wsi.c
++++ b/src/broadcom/vulkan/v3dv_wsi.c
+@@ -26,6 +26,7 @@
+ #include "v3dv_device.h"
+ #include "v3dv_entrypoints.h"
+ #include "vk_util.h"
++#include "drm-uapi/drm_fourcc.h"
+ #include "wsi_common_drm.h"
+ #include "wsi_common_entrypoints.h"
+ 
+@@ -36,6 +37,38 @@ v3dv_wsi_proc_addr(VkPhysicalDevice physicalDevice, const char *pName)
+    return vk_instance_get_proc_addr_unchecked(pdevice->vk.instance, pName);
+ }
+ 
++/* The texture unit reads and writes sampled, storage and input attachment
++ * views as tiled, whatever the image's layout (a view's usage is within the
++ * image's). Such a swapchain image must not be the linear buffer that is
++ * shown: without modifiers (legacy scanout) or when the modifier list the
++ * window system code takes (the first one with a modifier of ours) has
++ * LINEAR but not UIF, present through a copy into a linear buffer instead.
++ */
++static bool
++v3dv_wsi_needs_buffer_blit(const struct wsi_device *wsi,
++                           const VkSwapchainCreateInfoKHR *create_info,
++                           uint32_t num_modifier_lists,
++                           const uint32_t *num_modifiers,
++                           const uint64_t *const *modifiers)
++{
++   if (!(vk_swapchain_usage_flags(create_info) &
++         (VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT |
++          VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT)))
++      return false;
++
++   for (uint32_t l = 0; l < num_modifier_lists; l++) {
++      bool linear = false;
++      for (uint32_t i = 0; i < num_modifiers[l]; i++) {
++         if (modifiers[l][i] == DRM_FORMAT_MOD_BROADCOM_UIF)
++            return false;
++         linear |= modifiers[l][i] == DRM_FORMAT_MOD_LINEAR;
++      }
++      if (linear)
++         return true;
++   }
++   return true;
++}
++
+ static bool
+ v3dv_wsi_can_present_on_device(VkPhysicalDevice _pdevice, int fd)
+ {
+@@ -115,6 +148,7 @@ v3dv_wsi_init(struct v3dv_physical_device *physical_device)
+       return result;
+ 
+    physical_device->wsi_device.supports_modifiers = true;
++   physical_device->wsi_device.needs_buffer_blit = v3dv_wsi_needs_buffer_blit;
+    physical_device->wsi_device.can_present_on_device =
+       v3dv_wsi_can_present_on_device;
+ 
+diff --git a/src/broadcom/vulkan/v3dvx_cmd_buffer.c b/src/broadcom/vulkan/v3dvx_cmd_buffer.c
+index f777e3de681f5b15b58d0085c2e390ae85f20b63..bcc19e940e9b897bae659f111c47645625fccf62 100644
+--- a/src/broadcom/vulkan/v3dvx_cmd_buffer.c
++++ b/src/broadcom/vulkan/v3dvx_cmd_buffer.c
+@@ -3043,8 +3043,23 @@ v3dX(cmd_buffer_emit_gl_shader_state)(struct v3dv_cmd_buffer *cmd_buffer)
+       p_va_count = dvi->va_count;
+    }
+ 
++   const bool cs_uses_builtins = prog_data_vs_bin->uses_iid ||
++                                 prog_data_vs_bin->uses_biid ||
++                                 prog_data_vs_bin->uses_vid;
++   const bool vs_uses_builtins = prog_data_vs->uses_iid ||
++                                 prog_data_vs->uses_biid ||
++                                 prog_data_vs->uses_vid;
++   /* An input that neither shader reads has no record. If it is the first,
++    * and a shader reads a builtin, the shader still skips one value of it
++    * (GFXH-1602): emit a record for that.
++    */
++   const bool first_record_missing =
++      p_va_count > 0 && p_va[0].vk_format == VK_FORMAT_UNDEFINED &&
++      (cs_uses_builtins || vs_uses_builtins);
++
+    /* See GFXH-930 workaround below */
+-   uint32_t num_elements_to_emit = MAX2(p_va_count, 1);
++   uint32_t num_elements_to_emit =
++      MAX2(p_va_count + first_record_missing, 1);
+ 
+    uint32_t shader_state_record_length =
+       cl_packet_length(GL_SHADER_STATE_RECORD);
+@@ -3264,9 +3279,6 @@ v3dX(cmd_buffer_emit_gl_shader_state)(struct v3dv_cmd_buffer *cmd_buffer)
+ 
+    /* Upload vertex element attributes (SHADER_STATE_ATTRIBUTE_RECORD) */
+    bool cs_loaded_any = false;
+-   const bool cs_uses_builtins = prog_data_vs_bin->uses_iid ||
+-                                 prog_data_vs_bin->uses_biid ||
+-                                 prog_data_vs_bin->uses_vid;
+    const uint32_t packet_length =
+       cl_packet_length(GL_SHADER_STATE_ATTRIBUTE_RECORD);
+ 
+@@ -3282,6 +3294,23 @@ v3dX(cmd_buffer_emit_gl_shader_state)(struct v3dv_cmd_buffer *cmd_buffer)
+          vs_loaded_any = true;
+    }
+ 
++   if (first_record_missing) {
++      cl_emit(&job->indirect, GL_SHADER_STATE_ATTRIBUTE_RECORD, attr) {
++         /* Valid address of data whose value will be unused. */
++         attr.address = v3dv_cl_address(cmd_buffer->device->null_bo, 0);
++
++         attr.type = ATTRIBUTE_FLOAT;
++         attr.stride = 0;
++         attr.vec_size = 1;
++         attr.maximum_index = 1;
++
++         attr.number_of_values_read_by_coordinate_shader = cs_uses_builtins;
++         attr.number_of_values_read_by_vertex_shader = vs_uses_builtins;
++      }
++      cs_loaded_any = cs_uses_builtins;
++      vs_loaded_any |= vs_uses_builtins;
++   }
++
+    uint32_t emitted_va_count = 0;
+    for (uint32_t i = 0; emitted_va_count < p_va_count; i++) {
+       assert(i < MAX_VERTEX_ATTRIBS);
+@@ -3309,18 +3338,31 @@ v3dX(cmd_buffer_emit_gl_shader_state)(struct v3dv_cmd_buffer *cmd_buffer)
+                         V3D_MAX_VERTEX_ATTRIB_DIVISOR), c_vb->size, stride);
+       }
+ 
++      /* An attribute may lie outside of its buffer (robustBufferAccess). It
++       * may read any value of the buffer's memory then, or zero, but nothing
++       * else: one that begins outside loads zeros, and the last index is not
++       * larger than that of the last element inside.
++       */
++      const struct v3dv_buffer *vbuf = p_va[i].missing ? NULL : c_vb->buffer;
++      uint64_t start = 0, end = 0;
++      if (vbuf) {
++         start = vbuf->mem_offset + c_vb->offset + p_va[i].offset + moved;
++         end = MIN2(vbuf->mem->bo->size,
++                    vbuf->mem_offset + vbuf->size + V3D_TFU_READAHEAD_SIZE);
++      }
++      /* No attribute has more than 16 bytes: only near the end its real size
++       * is needed.
++       */
++      const bool from_buffer = vbuf &&
++         (start + 16 <= end ||
++          start + vk_format_get_blocksize(p_va[i].vk_format) <= end);
++
+       cl_emit_with_prepacked(&job->indirect, GL_SHADER_STATE_ATTRIBUTE_RECORD,
+                              &p_vertex_attrs[i * packet_length], attr) {
+-         if (p_va[i].missing) {
+-            attr.address = v3dv_cl_address(cmd_buffer->device->null_bo, 0);
+-         } else if (c_vb->buffer) {
++         if (from_buffer) {
+             assert(c_vb->buffer->mem->bo);
+-            attr.address = v3dv_cl_address(c_vb->buffer->mem->bo,
+-                                           c_vb->buffer->mem_offset +
+-                                           p_va[i].offset +
+-                                           c_vb->offset + moved);
++            attr.address = v3dv_cl_address(c_vb->buffer->mem->bo, start);
+          } else {
+-            assert(cmd_buffer->device->null_bo);
+             attr.address = v3dv_cl_address(cmd_buffer->device->null_bo, 0);
+          }
+ 
+@@ -3343,11 +3385,17 @@ v3dX(cmd_buffer_emit_gl_shader_state)(struct v3dv_cmd_buffer *cmd_buffer)
+          if (i == 0 && cs_uses_builtins && !cs_loaded_any) {
+             attr.number_of_values_read_by_coordinate_shader = 1;
+             cs_loaded_any = true;
+-         } else if (i == p_va_count - 1 && !cs_loaded_any) {
++         } else if (emitted_va_count == p_va_count - 1 && !cs_loaded_any) {
+             attr.number_of_values_read_by_coordinate_shader = 1;
+             cs_loaded_any = true;
+          }
+ 
++         if (i == 0 && vs_uses_builtins &&
++             !attr.number_of_values_read_by_vertex_shader) {
++            attr.number_of_values_read_by_vertex_shader = 1;
++            vs_loaded_any = true;
++         }
++
+          if (!vs_loaded_any) {
+             attr.number_of_values_read_by_vertex_shader = 1;
+             if (!attr.number_of_values_read_by_coordinate_shader) {
+@@ -3357,24 +3405,29 @@ v3dX(cmd_buffer_emit_gl_shader_state)(struct v3dv_cmd_buffer *cmd_buffer)
+             vs_loaded_any = true;
+          }
+ 
+-         if (!p_va[i].missing && c_vb->buffer) {
++         if (from_buffer) {
+             v3dv_ranges_add_memory(&job->draw_reads, c_vb->buffer->mem,
+                                    c_vb->buffer->mem_offset + c_vb->offset,
+                                    MAX2(c_vb->size, p_va[i].offset + 32));
+          }
+ 
+-         if (attr.number_of_values_read_by_coordinate_shader &&
+-             !p_va[i].missing && c_vb->buffer) {
++         if (attr.number_of_values_read_by_coordinate_shader && from_buffer) {
+             v3dv_ranges_add_memory(&job->bin_reads, c_vb->buffer->mem,
+                                    c_vb->buffer->mem_offset + c_vb->offset,
+                                    MAX2(c_vb->size, p_va[i].offset + 32));
+          }
+ 
+-         attr.stride = p_va[i].missing ? 0 :
++         attr.stride = p_va[i].missing || (vbuf && !from_buffer) ? 0 :
+             cmd_buffer->vk.dynamic_graphics_state.vi_binding_strides[binding];
+ 
+          attr.maximum_index = attr.stride == 0 ?
+                               1u : MIN2(0xffffffu, (c_vb->size - moved) / attr.stride);
++         if (from_buffer && attr.stride &&
++             start + (uint64_t)attr.maximum_index * attr.stride + 16 > end) {
++            const uint32_t value_size = vk_format_get_blocksize(p_va[i].vk_format);
++            attr.maximum_index = MIN2(attr.maximum_index,
++                                      (end - start - value_size) / attr.stride);
++         }
+       }
+ 
+       emitted_va_count++;
+@@ -3539,7 +3592,9 @@ v3dX(cmd_buffer_emit_index_buffer)(struct v3dv_cmd_buffer *cmd_buffer)
+    struct v3dv_buffer *ibuffer =
+       v3dv_buffer_from_handle(cmd_buffer->state.index_buffer.buffer);
+ 
+-   if (!ibuffer && !cmd_buffer->device->null_bo) {
++   if (!ibuffer &&
++       !cmd_buffer->device->vk.enabled_features.nullDescriptor &&
++       !cmd_buffer->device->vk.enabled_features.maintenance6) {
+       /* No index buffer was bound and null index buffers aren't enabled
+        * (neither nullDescriptor nor maintenance6)
+        */
+diff --git a/src/compiler/nir/nir_lower_shader_calls.c b/src/compiler/nir/nir_lower_shader_calls.c
+index a626491b49a0aa025c17abfb031a6e04b5f34cd5..904ebd93fbbd6474ab92cfadeece6058f2d4bb24 100644
+--- a/src/compiler/nir/nir_lower_shader_calls.c
++++ b/src/compiler/nir/nir_lower_shader_calls.c
+@@ -1595,6 +1595,9 @@ nir_opt_sort_and_pack_stack(nir_shader *shader,
+    struct util_dynarray ops;
+    util_dynarray_init(&ops, mem_ctx);
+ 
++   /* The shader needs the stack of its largest call, whichever that is */
++   unsigned max_scratch_size = align(start_call_scratch, stack_alignment);
++
+    for (unsigned call_idx = 0; call_idx < num_calls; call_idx++) {
+       _mesa_hash_table_u64_clear(value_id_to_item);
+       util_dynarray_clear(&ops);
+@@ -1647,7 +1650,8 @@ nir_opt_sort_and_pack_stack(nir_shader *shader,
+          scratch_size = item->new_offset + (item->bit_size * item->num_components) / 8;
+          _mesa_hash_table_u64_insert(value_id_to_item, item->value, item);
+       }
+-      shader->scratch_size = align(scratch_size, stack_alignment);
++      scratch_size = align(scratch_size, stack_alignment);
++      max_scratch_size = MAX2(max_scratch_size, scratch_size);
+ 
+       /* Update offsets in the instructions */
+       nir_foreach_block_safe(block, impl) {
+@@ -1676,7 +1680,7 @@ nir_opt_sort_and_pack_stack(nir_shader *shader,
+             case nir_intrinsic_rt_resume:
+                if (nir_intrinsic_call_idx(intrin) != call_idx)
+                   continue;
+-               nir_intrinsic_set_stack_size(intrin, shader->scratch_size);
++               nir_intrinsic_set_stack_size(intrin, scratch_size);
+                break;
+ 
+             default:
+@@ -1686,6 +1690,8 @@ nir_opt_sort_and_pack_stack(nir_shader *shader,
+       }
+    }
+ 
++   shader->scratch_size = max_scratch_size;
++
+    ralloc_free(mem_ctx);
+ 
+    nir_shader_preserve_all_metadata(shader);
+diff --git a/src/gallium/drivers/v3d/v3dx_draw.c b/src/gallium/drivers/v3d/v3dx_draw.c
+index 454102c8ccd5ee189e010bae4164b94ec88f138e..12c603cd466c127843700f2c439b57bdd0240dce 100644
+--- a/src/gallium/drivers/v3d/v3dx_draw.c
++++ b/src/gallium/drivers/v3d/v3dx_draw.c
+@@ -1436,6 +1436,10 @@ v3d_emit_gl_shader_state(struct v3d_context *v3d,
+         const bool cs_uses_builtins = v3d->prog.cs->prog_data.vs->uses_iid ||
+                                       v3d->prog.cs->prog_data.vs->uses_biid ||
+                                       v3d->prog.cs->prog_data.vs->uses_vid;
++        bool vs_loaded_any = false;
++        const bool vs_uses_builtins = v3d->prog.vs->prog_data.vs->uses_iid ||
++                                      v3d->prog.vs->prog_data.vs->uses_biid ||
++                                      v3d->prog.vs->prog_data.vs->uses_vid;
+         for (int i = 0; i < vtx->num_elements; i++) {
+                 struct pipe_vertex_element *elem = &vtx->pipe[i];
+                 struct pipe_vertex_buffer *vb =
+@@ -1478,6 +1482,18 @@ v3d_emit_gl_shader_state(struct v3d_context *v3d,
+                                 attr.number_of_values_read_by_coordinate_shader = 1;
+                                 cs_loaded_any = true;
+                         }
++
++                        /* The same two for the VS, which may not read an
++                         * attribute that the application gives it.
++                         */
++                        if (v3d->prog.vs->prog_data.vs->vattr_sizes[i]) {
++                                vs_loaded_any = true;
++                        } else if ((i == 0 && vs_uses_builtins) ||
++                                   (i == vtx->num_elements - 1 &&
++                                    !vs_loaded_any)) {
++                                attr.number_of_values_read_by_vertex_shader = 1;
++                                vs_loaded_any = true;
++                        }
+                         attr.maximum_index = 0xffffff;
+                 }
+                 STATIC_ASSERT(sizeof(vtx->attrs) >= V3D_MAX_VS_INPUTS / 4 * size);
+diff --git a/src/vulkan/runtime/vk_queue.c b/src/vulkan/runtime/vk_queue.c
+index d0ec1ad1f377f5e211841163af8d4c738061c84b..103655136ceb21212cd8e9bd2088fd34546f26f9 100644
+--- a/src/vulkan/runtime/vk_queue.c
++++ b/src/vulkan/runtime/vk_queue.c
+@@ -24,6 +24,7 @@
+ #include "vk_queue.h"
+ 
+ #include "util/perf/cpu_trace.h"
++#include "util/os_time.h"
+ #include "util/u_debug.h"
+ #include "util/u_thread.h"
+ #include <inttypes.h>
+@@ -773,6 +774,45 @@ done:
+    return result;
+ }
+ 
++DEBUG_GET_ONCE_NUM_OPTION(max_timeout, "MESA_VK_MAX_TIMEOUT", 0)
++
++/* Waits until everything that the submit waits for was submitted.
++ *
++ * After a device loss nobody may ever submit it, and vkDestroyDevice() has to
++ * end all the same: wait in pieces, and look whether the queue is destroyed.
++ * vk_queue_drain() leaves submits on the list only after a loss. Until then a
++ * signal that still comes sends its submit, as it always did.
++ */
++static VkResult
++vk_queue_submit_thread_wait(struct vk_queue *queue,
++                            struct vk_queue_submit *submit)
++{
++   /* This debug option looks at the length of a single wait */
++   const bool limited = debug_get_option_max_timeout() != 0;
++
++   while (true) {
++      VkResult result =
++         vk_sync_wait_many(queue->base.device,
++                           submit->wait_count, submit->waits,
++                           VK_SYNC_WAIT_PENDING,
++                           limited ? UINT64_MAX :
++                           os_time_get_absolute_timeout(100000000));
++      if (result != VK_TIMEOUT)
++         return result;
++
++      if (!vk_device_is_lost_no_report(queue->base.device))
++         continue;
++
++      /* vk_queue_drain() may sleep since before the loss */
++      mtx_lock(&queue->submit.mutex);
++      cnd_broadcast(&queue->submit.pop);
++      const bool stop = !queue->submit.thread_run;
++      mtx_unlock(&queue->submit.mutex);
++      if (stop)
++         return VK_ERROR_DEVICE_LOST;
++   }
++}
++
+ static int
+ vk_queue_submit_thread_func(void *_data)
+ {
+@@ -801,9 +841,7 @@ vk_queue_submit_thread_func(void *_data)
+       /* Drop the lock while we wait */
+       mtx_unlock(&queue->submit.mutex);
+ 
+-      result = vk_sync_wait_many(queue->base.device,
+-                                 submit->wait_count, submit->waits,
+-                                 VK_SYNC_WAIT_PENDING, UINT64_MAX);
++      result = vk_queue_submit_thread_wait(queue, submit);
+       if (unlikely(result != VK_SUCCESS)) {
+          vk_queue_set_lost(queue, "Wait for time points failed");
+          goto lost;
+@@ -877,7 +915,9 @@ vk_queue_stop_submit_thread(struct vk_queue *queue)
+ 
+    thrd_join(queue->submit.thread, NULL);
+ 
+-   assert(list_is_empty(&queue->submit.submits));
++   /* After a loss vk_queue_finish() destroys what is left */
++   assert(list_is_empty(&queue->submit.submits) ||
++          vk_device_is_lost_no_report(queue->base.device));
+    queue->submit.mode = VK_QUEUE_SUBMIT_MODE_IMMEDIATE;
+ }
+ 
+diff --git a/src/vulkan/wsi/wsi_common.c b/src/vulkan/wsi/wsi_common.c
+index c07ca7fc7ddbbfd37b4d2c7901d588735f77ec7f..ae47a0563adff097c87ca4135c18cac0f1966fe6 100644
+--- a/src/vulkan/wsi/wsi_common.c
++++ b/src/vulkan/wsi/wsi_common.c
+@@ -408,6 +408,7 @@ wsi_device_setup_syncobj_fd(struct wsi_device *wsi_device,
+ 
+ static enum wsi_swapchain_blit_type
+ get_blit_type(const struct wsi_device *wsi,
++              const VkSwapchainCreateInfoKHR *create_info,
+               const struct wsi_base_image_params *params,
+               VkDevice device)
+ {
+@@ -422,7 +423,7 @@ get_blit_type(const struct wsi_device *wsi,
+    case WSI_IMAGE_TYPE_DRM: {
+       const struct wsi_drm_image_params *drm_params =
+          container_of(params, const struct wsi_drm_image_params, base);
+-      return wsi_drm_image_needs_buffer_blit(wsi, drm_params) ?
++      return wsi_drm_image_needs_buffer_blit(wsi, create_info, drm_params) ?
+          WSI_SWAPCHAIN_BUFFER_BLIT : WSI_SWAPCHAIN_NO_BLIT;
+    }
+ #endif
+@@ -517,7 +518,7 @@ wsi_swapchain_init(const struct wsi_device *wsi,
+    chain->wsi = wsi;
+    chain->device = _device;
+    chain->alloc = *pAllocator;
+-   chain->blit.type = get_blit_type(wsi, image_params, _device);
++   chain->blit.type = get_blit_type(wsi, pCreateInfo, image_params, _device);
+    chain->present_wait_enabled =
+       device->enabled_features.presentWait ||
+       (pCreateInfo->flags & VK_SWAPCHAIN_CREATE_PRESENT_WAIT_2_BIT_KHR);
+diff --git a/src/vulkan/wsi/wsi_common.h b/src/vulkan/wsi/wsi_common.h
+index fef8aeef8bfca1e45a80beabaa0c2aea8453a5ca..9a0f41096e2a41b610dab0292b3b39e8bb7a867d 100644
+--- a/src/vulkan/wsi/wsi_common.h
++++ b/src/vulkan/wsi/wsi_common.h
+@@ -90,6 +90,17 @@ struct wsi_device {
+     */
+    bool supports_scanout;
+ 
++   /* Optional (NULL: never): whether a swapchain must take the prime blit
++    * path although its images could be shared directly. Called with the
++    * swapchain's create info and the DRM modifier lists the window system
++    * offers (none: legacy scanout), for a device that is the presenting one.
++    */
++   bool (*needs_buffer_blit)(const struct wsi_device *wsi,
++                             const VkSwapchainCreateInfoKHR *create_info,
++                             uint32_t num_modifier_lists,
++                             const uint32_t *num_modifiers,
++                             const uint64_t *const *modifiers);
++
+    bool supports_protected[VK_ICD_WSI_PLATFORM_MAX];
+ 
+    bool supports_modifiers;
+diff --git a/src/vulkan/wsi/wsi_common_drm.c b/src/vulkan/wsi/wsi_common_drm.c
+index 002ef7ecd1aa00400bb893476f1cf11b03fabce8..010f80f7f0c6c9ea7499588eefbc0bb5a5ffb3b7 100644
+--- a/src/vulkan/wsi/wsi_common_drm.c
++++ b/src/vulkan/wsi/wsi_common_drm.c
+@@ -906,6 +906,7 @@ wsi_configure_prime_image(UNUSED const struct wsi_swapchain *chain,
+ 
+ bool
+ wsi_drm_image_needs_buffer_blit(const struct wsi_device *wsi,
++                                const VkSwapchainCreateInfoKHR *create_info,
+                                 const struct wsi_drm_image_params *params)
+ {
+    if (WSI_DEBUG & WSI_DEBUG_BUFFER)
+@@ -914,6 +915,11 @@ wsi_drm_image_needs_buffer_blit(const struct wsi_device *wsi,
+    if (!params->same_gpu)
+       return true;
+ 
++   if (wsi->needs_buffer_blit &&
++       wsi->needs_buffer_blit(wsi, create_info, params->num_modifier_lists,
++                              params->num_modifiers, params->modifiers))
++      return true;
++
+    if (params->num_modifier_lists > 0 || wsi->supports_scanout)
+       return false;
+ 
+diff --git a/src/vulkan/wsi/wsi_common_private.h b/src/vulkan/wsi/wsi_common_private.h
+index 9a2fd74b2680b3cf06c9c4a40c31a267ccdbfa0b..4ca5544b3cdbf7d318113cc1d1d413cb85d51322 100644
+--- a/src/vulkan/wsi/wsi_common_private.h
++++ b/src/vulkan/wsi/wsi_common_private.h
+@@ -392,6 +392,7 @@ wsi_select_device_memory_type(const struct wsi_device *wsi,
+ 
+ bool
+ wsi_drm_image_needs_buffer_blit(const struct wsi_device *wsi,
++                                const VkSwapchainCreateInfoKHR *create_info,
+                                 const struct wsi_drm_image_params *params);
+ 
+ enum wsi_swapchain_blit_type

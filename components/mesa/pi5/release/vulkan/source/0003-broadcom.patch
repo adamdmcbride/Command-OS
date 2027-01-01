@@ -1,0 +1,1184 @@
+From: Command OS contributors <noreply@localhost>
+Subject: broadcom: the parts that both drivers share
+
+Part of the driver for the Raspberry Pi 5. The patches of this folder belong together:
+one part alone need not build.
+
+Based on Mesa merge request !43506 by JaeHoon Lee.
+---
+diff --git a/src/broadcom/cle/v3d_decoder.c b/src/broadcom/cle/v3d_decoder.c
+index 42fac9d736873c1fbc45b1be2e5cf029bbd2182a..747a48d6505c705a7475a1388ea69dac14657835 100644
+--- a/src/broadcom/cle/v3d_decoder.c
++++ b/src/broadcom/cle/v3d_decoder.c
+@@ -39,6 +39,7 @@
+ #include <util/log.h>
+ #include <util/macros.h>
+ #include <util/ralloc.h>
++#include <util/simple_mtx.h>
+ #include <util/u_debug.h>
+ 
+ #include "v3d_packet_helpers.h"
+@@ -75,7 +76,6 @@ struct parser_context {
+         XML_Parser parser;
+         const struct v3d_device_info *devinfo;
+         struct log_stream *stream;
+-        int foo;
+         struct location loc;
+ 
+         struct v3d_group *group;
+@@ -98,12 +98,6 @@ v3d_group_get_name(struct v3d_group *group)
+         return group->name;
+ }
+ 
+-uint8_t
+-v3d_group_get_opcode(struct v3d_group *group)
+-{
+-        return group->opcode;
+-}
+-
+ struct v3d_group *
+ v3d_spec_find_struct(struct v3d_spec *spec, const char *name)
+ {
+@@ -114,27 +108,6 @@ v3d_spec_find_struct(struct v3d_spec *spec, const char *name)
+         return NULL;
+ }
+ 
+-struct v3d_group *
+-v3d_spec_find_register(struct v3d_spec *spec, uint32_t offset)
+-{
+-        for (int i = 0; i < spec->nregisters; i++)
+-                if (spec->registers[i]->register_offset == offset)
+-                        return spec->registers[i];
+-
+-        return NULL;
+-}
+-
+-struct v3d_group *
+-v3d_spec_find_register_by_name(struct v3d_spec *spec, const char *name)
+-{
+-        for (int i = 0; i < spec->nregisters; i++) {
+-                if (strcmp(spec->registers[i]->name, name) == 0)
+-                        return spec->registers[i];
+-        }
+-
+-        return NULL;
+-}
+-
+ struct v3d_enum *
+ v3d_spec_find_enum(struct v3d_spec *spec, const char *name)
+ {
+@@ -549,8 +522,9 @@ end_element(void *data, const char *name)
+                  * be specified in any order, but we'll want to iterate from
+                  * the bottom.
+                  */
+-                qsort(group->fields, group->nfields, sizeof(*group->fields),
+-                      field_offset_compare);
++                if (group->nfields > 1)
++                        qsort(group->fields, group->nfields, sizeof(*group->fields),
++                              field_offset_compare);
+ 
+                 assert(spec->ncommands < ARRAY_SIZE(spec->commands));
+                 assert(spec->nstructs < ARRAY_SIZE(spec->structs));
+@@ -577,11 +551,6 @@ end_element(void *data, const char *name)
+         }
+ }
+ 
+-static void
+-character_data(void *data, const XML_Char *s, int len)
+-{
+-}
+-
+ static uint32_t zlib_inflate(const void *compressed_data,
+                              uint32_t compressed_len,
+                              void **out_ptr)
+@@ -632,13 +601,10 @@ static uint32_t zlib_inflate(const void *compressed_data,
+ 
+ #endif /* WITH_LIBEXPAT */
+ 
+-struct v3d_spec *
+-v3d_spec_load(const struct v3d_device_info *devinfo)
++static struct v3d_spec *
++spec_load(const struct v3d_device_info *devinfo)
+ {
+-        static struct v3d_spec *spec = NULL;
+-        if (spec)
+-                return spec;
+-        spec = calloc(1, sizeof(struct v3d_spec));
++        struct v3d_spec *spec = calloc(1, sizeof(struct v3d_spec));
+         if (!spec)
+                 return NULL;
+ 
+@@ -670,15 +636,14 @@ v3d_spec_load(const struct v3d_device_info *devinfo)
+         memset(&ctx, 0, sizeof ctx);
+         ctx.parser = XML_ParserCreate(NULL);
+         ctx.devinfo = devinfo;
+-        XML_SetUserData(ctx.parser, &ctx);
+         if (ctx.parser == NULL) {
+                 mesa_loge("Failed to create parser");
+                 free(spec);
+                 return NULL;
+         }
++        XML_SetUserData(ctx.parser, &ctx);
+ 
+         XML_SetElementHandler(ctx.parser, start_element, end_element);
+-        XML_SetCharacterDataHandler(ctx.parser, character_data);
+ 
+         ctx.spec = spec;
+ 
+@@ -713,6 +678,22 @@ v3d_spec_load(const struct v3d_device_info *devinfo)
+ #endif /* !WITH_LIBEXPAT */
+ }
+ 
++/* The packet descriptions are read once per process and never freed. */
++struct v3d_spec *
++v3d_spec_load(const struct v3d_device_info *devinfo)
++{
++        static simple_mtx_t lock = SIMPLE_MTX_INITIALIZER;
++        static struct v3d_spec *spec = NULL;
++
++        simple_mtx_lock(&lock);
++        if (!spec)
++                spec = spec_load(devinfo);
++        struct v3d_spec *loaded = spec;
++        simple_mtx_unlock(&lock);
++
++        return loaded;
++}
++
+ struct v3d_group *
+ v3d_spec_find_instruction(struct v3d_spec *spec, const uint8_t *p)
+ {
+@@ -875,12 +856,12 @@ v3d_field_iterator_next(struct clif_dump *clif, struct v3d_field_iterator *iter)
+                 break;
+         }
+         case V3D_TYPE_UINT: {
+-                uint32_t value = __gen_unpack_uint(iter->p, s, e);
++                uint64_t value = __gen_unpack_uint(iter->p, s, e);
+                 if (iter->field->minus_one)
+                         value++;
+                 if (strcmp(iter->field->name, "Vec size") == 0 && value == 0)
+                         value = 1 << (e - s + 1);
+-                snprintf(iter->value, sizeof(iter->value), "%u", value);
++                snprintf(iter->value, sizeof(iter->value), "%" PRIu64, value);
+                 enum_name = v3d_get_enum_name(&iter->field->inline_enum, value);
+                 break;
+         }
+diff --git a/src/broadcom/cle/v3d_decoder.h b/src/broadcom/cle/v3d_decoder.h
+index b5ead383bd8beae9cf668b80377efb9a48883fa5..84177b43707abfaff3264b16bf0be529afad9af7 100644
+--- a/src/broadcom/cle/v3d_decoder.h
++++ b/src/broadcom/cle/v3d_decoder.h
+@@ -39,11 +39,8 @@ struct clif_dump;
+ struct v3d_group *v3d_spec_find_struct(struct v3d_spec *spec, const char *name);
+ struct v3d_spec *v3d_spec_load(const struct v3d_device_info *devinfo);
+ struct v3d_group *v3d_spec_find_instruction(struct v3d_spec *spec, const uint8_t *p);
+-struct v3d_group *v3d_spec_find_register(struct v3d_spec *spec, uint32_t offset);
+-struct v3d_group *v3d_spec_find_register_by_name(struct v3d_spec *spec, const char *name);
+ int v3d_group_get_length(struct v3d_group *group);
+ const char *v3d_group_get_name(struct v3d_group *group);
+-uint8_t v3d_group_get_opcode(struct v3d_group *group);
+ struct v3d_enum *v3d_spec_find_enum(struct v3d_spec *spec, const char *name);
+ 
+ struct v3d_field_iterator {
+diff --git a/src/broadcom/cle/v3d_packet_helpers.h b/src/broadcom/cle/v3d_packet_helpers.h
+index a71eac8cb34a18ccc9d5b2eb15abbe4f7499809a..1fb8e1f4821330e651efa5957d4b02c6fb1d7775 100644
+--- a/src/broadcom/cle/v3d_packet_helpers.h
++++ b/src/broadcom/cle/v3d_packet_helpers.h
+@@ -52,10 +52,11 @@ __gen_unpack_uint(const uint8_t *restrict cl, uint32_t start, uint32_t end)
+ {
+    uint64_t val = 0;
+    const int width = end - start + 1;
+-   const uint32_t mask = (width == 32 ? ~0 : (1 << width) - 1 );
++   assert(width > 0 && start % 8 + width <= 64);
++   const uint64_t mask = ~0ull >> (64 - width);
+ 
+    for (uint32_t byte = start / 8; byte <= end / 8; byte++) {
+-      val |= cl[byte] << ((byte - start / 8) * 8);
++      val |= (uint64_t)cl[byte] << ((byte - start / 8) * 8);
+    }
+ 
+    return (val >> (start % 8)) & mask;
+diff --git a/src/broadcom/clif/clif_dump.c b/src/broadcom/clif/clif_dump.c
+index 111972219859ad416c441f0037343e8ec889980f..fbf3e1aca2a3e146a890e8671d2aee62a94721dc 100644
+--- a/src/broadcom/clif/clif_dump.c
++++ b/src/broadcom/clif/clif_dump.c
+@@ -130,36 +130,39 @@ clif_dump_cl(struct clif_dump *clif, uint32_t start, uint32_t end,
+                 return 0;
+         }
+ 
+-        void *start_vaddr = bo->vaddr + start - bo->offset;
+-
+-        /* The end address is optional (for example, a BRANCH instruction
+-         * won't set an end), but is used for BCL/RCL termination.
+-         */
+-        void *end_vaddr = NULL;
+-        if (end && !clif_lookup_vaddr(clif, end, &end_vaddr)) {
+-                mesa_log_stream_printf(clif->stream,
+-                                       "Failed to look up address 0x%08x\n",
+-                                       end);
+-                return 0;
+-        }
+-
+         if (!reloc_mode) {
+                 mesa_log_stream_printf(clif->stream,
+                                        "@format ctrllist  /* [%s+0x%08x] */\n",
+                                        bo->name, start - bo->offset);
+         }
+ 
+-        uint32_t size;
+-        uint8_t *cl = start_vaddr;
+-        while (clif_dump_packet(clif, start, cl, &size, reloc_mode)) {
+-                cl += size;
+-                start += size;
+-
+-                if (cl == end_vaddr)
++        /* The end is optional and can be in another BO, if the list goes on
++         * there.
++         */
++        const uint8_t *vaddr = bo->vaddr;
++        uint32_t offset = start - bo->offset;
++        clif->cl_end = end;
++        clif->cl_left_bo = false;
++        while (offset < bo->size && bo->offset + offset != end &&
++               !clif->cl_left_bo) {
++                /* A list without a known end can reach the end of its BO.
++                 * Decode the last bytes from a copy followed by zeroes, which
++                 * read as Halt.
++                 */
++                uint8_t tail[256] = {0};
++                const uint8_t *cl = vaddr + offset;
++                if (bo->size - offset < sizeof(tail))
++                        cl = memcpy(tail, cl, bo->size - offset);
++
++                uint32_t size;
++                bool more = clif_dump_packet(clif, bo->offset + offset, cl,
++                                             &size, reloc_mode);
++                if (!more)
+                         break;
++                offset += size;
+         }
+ 
+-        return (void *)cl - bo->vaddr;
++        return MIN2(offset, bo->size);
+ }
+ 
+ /* Walks the worklist, parsing the relocs for any memory regions that might
+@@ -205,8 +208,9 @@ clif_dump_gl_shader_state_record(struct clif_dump *clif,
+ static void
+ clif_process_worklist(struct clif_dump *clif)
+ {
+-        list_for_each_entry_safe(struct reloc_worklist_entry, reloc,
+-                                 &clif->worklist, link) {
++        /* Entries are added while walking, also behind the last one. */
++        list_for_each_entry(struct reloc_worklist_entry, reloc,
++                            &clif->worklist, link) {
+                 void *vaddr;
+                 if (!clif_lookup_vaddr(clif, reloc->addr, &vaddr)) {
+                         mesa_log_stream_printf(clif->stream,
+@@ -234,8 +238,10 @@ clif_process_worklist(struct clif_dump *clif)
+ static int
+ worklist_entry_compare(const void *a, const void *b)
+ {
+-        return ((*(struct reloc_worklist_entry **)a)->addr -
+-                (*(struct reloc_worklist_entry **)b)->addr);
++        uint32_t addr_a = (*(struct reloc_worklist_entry **)a)->addr;
++        uint32_t addr_b = (*(struct reloc_worklist_entry **)b)->addr;
++
++        return (addr_a > addr_b) - (addr_a < addr_b);
+ }
+ 
+ static bool
+@@ -281,8 +287,9 @@ clif_dump_binary(struct clif_dump *clif, struct clif_bo *bo,
+                         return;
+ 
+                 if (end - offset >= 4) {
+-                        mesa_log_stream_printf(clif->stream, "0x%08x ",
+-                                               *(uint32_t *)(bo->vaddr + offset));
++                        uint32_t word;
++                        memcpy(&word, bo->vaddr + offset, sizeof(word));
++                        mesa_log_stream_printf(clif->stream, "0x%08x ", word);
+                         offset += 4;
+                 } else {
+                         mesa_log_stream_printf(clif->stream, "0x%02x ",
+@@ -350,8 +357,8 @@ clif_dump_buffers(struct clif_dump *clif)
+                         bo->dumped = true;
+                 }
+ 
+-                int reloc_offset = reloc->addr - bo->offset;
+-                if (offset != reloc_offset)
++                uint32_t reloc_offset = reloc->addr - bo->offset;
++                if (offset < reloc_offset)
+                         clif_dump_binary(clif, bo, offset, reloc_offset);
+                 offset = reloc_offset;
+ 
+@@ -400,13 +407,17 @@ clif_dump_add_cl(struct clif_dump *clif, uint32_t start, uint32_t end)
+         struct reloc_worklist_entry *entry =
+                 clif_dump_add_address_to_worklist(clif, reloc_cl, start);
+ 
+-        entry->cl.end = end;
++        if (entry)
++                entry->cl.end = end;
+ }
+ 
+ static int
+ clif_bo_offset_compare(const void *a, const void *b)
+ {
+-        return ((struct clif_bo *)a)->offset - ((struct clif_bo *)b)->offset;
++        uint32_t offset_a = ((struct clif_bo *)a)->offset;
++        uint32_t offset_b = ((struct clif_bo *)b)->offset;
++
++        return (offset_a > offset_b) - (offset_a < offset_b);
+ }
+ 
+ void
+diff --git a/src/broadcom/clif/clif_private.h b/src/broadcom/clif/clif_private.h
+index 03d2ade056f6e99d0c3dc5641947765611d79aa4..9c3348868a7fc17fd54605a9843dc3973f84ec1a 100644
+--- a/src/broadcom/clif/clif_private.h
++++ b/src/broadcom/clif/clif_private.h
+@@ -46,6 +46,11 @@ struct clif_dump {
+         /* List of struct reloc_worklist_entry */
+         struct list_head worklist;
+ 
++        /* End address of the control list being walked, 0 if not known */
++        uint32_t cl_end;
++        /* The last packet was a Branch */
++        bool cl_left_bo;
++
+         struct clif_bo *bo;
+         int bo_count;
+         int bo_array_size;
+diff --git a/src/broadcom/clif/v3dx_dump.c b/src/broadcom/clif/v3dx_dump.c
+index cfce46c502c492d64f4e34b35e74892e01a9534a..3c0c3e70af2b8cd31a8f06578f12a80acf6e600c 100644
+--- a/src/broadcom/clif/v3dx_dump.c
++++ b/src/broadcom/clif/v3dx_dump.c
+@@ -96,7 +96,6 @@ v3dX(clif_dump_packet)(struct clif_dump *clif, uint32_t offset,
+                 return true;
+         }
+ 
+-#if V3D_VERSION >= 41
+         case V3DX(GL_SHADER_STATE_INCLUDING_GS_opcode): {
+                 struct V3DX(GL_SHADER_STATE_INCLUDING_GS) values;
+                 V3DX(GL_SHADER_STATE_INCLUDING_GS_unpack)(cl, &values);
+@@ -113,20 +112,7 @@ v3dX(clif_dump_packet)(struct clif_dump *clif, uint32_t offset,
+                 }
+                 return true;
+         }
+-#endif /* V3D_VERSION >= 41 */
+ 
+-#if V3D_VERSION < 40
+-        case V3DX(STORE_MULTI_SAMPLE_RESOLVED_TILE_COLOR_BUFFER_EXTENDED_opcode): {
+-                struct V3DX(STORE_MULTI_SAMPLE_RESOLVED_TILE_COLOR_BUFFER_EXTENDED) values;
+-                V3DX(STORE_MULTI_SAMPLE_RESOLVED_TILE_COLOR_BUFFER_EXTENDED_unpack)(cl, &values);
+-
+-                if (values.last_tile_of_frame)
+-                        return false;
+-                break;
+-        }
+-#endif /* V3D_VERSION < 40 */
+-
+-#if V3D_VERSION > 40
+         case V3DX(TRANSFORM_FEEDBACK_SPECS_opcode): {
+                 struct V3DX(TRANSFORM_FEEDBACK_SPECS) values;
+                 V3DX(TRANSFORM_FEEDBACK_SPECS_unpack)(cl, &values);
+@@ -146,36 +132,6 @@ v3dX(clif_dump_packet)(struct clif_dump *clif, uint32_t offset,
+                         mesa_log_stream_printf(clif->stream, "@format ctrllist\n");
+                 break;
+         }
+-#else /* V3D_VERSION < 40 */
+-        case V3DX(TRANSFORM_FEEDBACK_ENABLE_opcode): {
+-                struct V3DX(TRANSFORM_FEEDBACK_ENABLE) values;
+-                V3DX(TRANSFORM_FEEDBACK_ENABLE_unpack)(cl, &values);
+-                struct v3d_group *spec = v3d_spec_find_struct(clif->spec,
+-                                                              "Transform Feedback Output Data Spec");
+-                struct v3d_group *addr = v3d_spec_find_struct(clif->spec,
+-                                                              "Transform Feedback Output Address");
+-                assert(spec);
+-                assert(addr);
+-
+-                cl += *size;
+-
+-                for (int i = 0; i < values.number_of_16_bit_output_data_specs_following; i++) {
+-                        if (!reloc_mode)
+-                                v3d_print_group(clif, spec, 0, cl);
+-                        cl += v3d_group_get_length(spec);
+-                        *size += v3d_group_get_length(spec);
+-                }
+-
+-                for (int i = 0; i < values.number_of_32_bit_output_buffer_address_following; i++) {
+-                        if (!reloc_mode)
+-                                v3d_print_group(clif, addr, 0, cl);
+-                        cl += v3d_group_get_length(addr);
+-                        *size += v3d_group_get_length(addr);
+-                }
+-                break;
+-        }
+-#endif /* V3D_VERSION < 40 */
+-
+         case V3DX(START_ADDRESS_OF_GENERIC_TILE_LIST_opcode): {
+                 struct V3DX(START_ADDRESS_OF_GENERIC_TILE_LIST) values;
+                 V3DX(START_ADDRESS_OF_GENERIC_TILE_LIST_unpack)(cl, &values);
+@@ -183,7 +139,23 @@ v3dX(clif_dump_packet)(struct clif_dump *clif, uint32_t offset,
+                         clif_dump_add_address_to_worklist(clif,
+                                                           reloc_generic_tile_list,
+                                                           values.start);
+-                reloc->generic_tile_list.end = values.end;
++                if (reloc)
++                        reloc->generic_tile_list.end = values.end;
++                break;
++        }
++
++        case V3DX(BRANCH_opcode): {
++                /* A chained list goes on in another BO, up to the same end. */
++                struct V3DX(BRANCH) values;
++                V3DX(BRANCH_unpack)(cl, &values);
++                if (reloc_mode) {
++                        struct reloc_worklist_entry *reloc =
++                                clif_dump_add_address_to_worklist(clif, reloc_cl,
++                                                                  values.address);
++                        if (reloc)
++                                reloc->cl.end = clif->cl_end;
++                }
++                clif->cl_left_bo = true;
+                 break;
+         }
+ 
+diff --git a/src/broadcom/common/v3d_csd.h b/src/broadcom/common/v3d_csd.h
+index dc1bd11efc57e93723854b7a82400d7d97d53b5e..44ac89ed95747e33f6a02047a46140f216df7119 100644
+--- a/src/broadcom/common/v3d_csd.h
++++ b/src/broadcom/common/v3d_csd.h
+@@ -24,6 +24,9 @@
+ #ifndef V3D_CSD_H
+ #define V3D_CSD_H
+ 
++#include <stdbool.h>
++#include <stdint.h>
++
+ #define V3D_CSD_CFG012_WG_COUNT_SHIFT 16
+ #define V3D_CSD_CFG012_WG_OFFSET_SHIFT 0
+ /* Allow this dispatch to start while the last one is still running. */
+@@ -40,4 +43,84 @@
+ #define V3D_CSD_CFG5_SINGLE_SEG (1 << 1)
+ #define V3D_CSD_CFG5_THREADING (1 << 0)
+ 
++/* How many supergroups of a dispatch may run at once: CFG3 MAX_SG_ID plus one.
++ * With MAX_SG_ID at 0 the hardware runs them one after the other. Found by
++ * Project Malum (MIT, Cam396/ProjectMalum), measured on V3D 7.1.10 only, so
++ * older versions keep one. Three limits:
++ *
++ * - Shared variables: a group finds its copy with the wg_in_mem bits of the
++ *   payload, 10 for up to 64 invocations, 9 up to 128, 8 up to 256. An ID may
++ *   stand for 16 groups, so more IDs than that would let two running groups
++ *   use one copy.
++ * - Control barriers: every admitted supergroup must fit in the QPU threads as
++ *   a whole. Otherwise one that waits at a barrier for batches without a
++ *   thread can block another that spins until it is done, as the groups of
++ *   vk_runtime's morton_sort.comp do.
++ * - IDs above the number of supergroups have no shared memory.
++ *
++ * wg_size is the compiled group size. num_sgs is 0 if not known yet (indirect).
++ */
++static inline uint32_t
++v3d_csd_max_supergroups(uint32_t ver, uint32_t qpu_count, uint32_t threads,
++                        bool has_tsy_barrier, uint32_t wg_size,
++                        uint32_t batches_per_sg, uint32_t num_sgs)
++{
++   if (ver < 71)
++      return 1;
++
++   uint32_t sgs = wg_size <= 64 ? 64 : wg_size <= 128 ? 32 : 16;
++   if (has_tsy_barrier) {
++      const uint32_t resident = qpu_count * threads / batches_per_sg;
++      if (resident < sgs)
++         sgs = resident ? resident : 1;
++   }
++   if (num_sgs && num_sgs < sgs)
++      sgs = num_sgs;
++   return sgs;
++}
++
++/* The same number, lowered for dispatches with shared variables, whose copies
++ * must stay in the GPU's cache together. Measured on a Pi 5 with groups of 64
++ * (4 batches, all QPU threads busy) that use 4 KB: twice the speed of one
++ * supergroup at a time if the copies are 4096 or 4160 bytes apart, half of it
++ * if they are 32768 apart. Whether the cache's sets or its address translation
++ * is the limit is not known. So go only as far as what was measured to help:
++ * copies up to 4160 bytes, and no more bytes of running groups than that test
++ * had. Larger copies run one supergroup at a time, as before.
++ */
++#define V3D_CSD_SHARED_PROVEN_SIZE 4160
++
++static inline uint32_t
++v3d_csd_max_supergroups_shared(uint32_t max_sgs, uint32_t qpu_count,
++                               uint32_t threads, uint32_t wg_size,
++                               uint32_t wgs_per_sg, uint32_t shared_size)
++{
++   if (!shared_size)
++      return max_sgs;
++   if (shared_size > V3D_CSD_SHARED_PROVEN_SIZE)
++      return 1;
++
++   const uint32_t span = qpu_count * threads / 4 * V3D_CSD_SHARED_PROVEN_SIZE;
++   /* Groups that have threads, however many IDs there are. */
++   const uint32_t running = (qpu_count * threads * 16 + wg_size - 1) / wg_size;
++   if (shared_size * running <= span)
++      return max_sgs;
++
++   const uint32_t fit = span / (shared_size * wgs_per_sg);
++   return fit >= max_sgs ? max_sgs : fit ? fit : 1;
++}
++
++/* Copies of the shared variables that a dispatch can address: at least one for
++ * each group, 16 for each supergroup ID, and never more than the shader's
++ * wg_in_mem mask reaches (slots).
++ */
++static inline uint32_t
++v3d_csd_shared_copies(uint64_t groups, uint32_t max_sgs, uint32_t slots)
++{
++   uint64_t copies = 16ull * max_sgs;
++   if (copies < groups)
++      copies = groups;
++   return copies < slots ? (uint32_t) copies : slots;
++}
++
+ #endif
+diff --git a/src/broadcom/common/v3d_csd_sg.cpp b/src/broadcom/common/v3d_csd_sg.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..2c953cb409efd057031081c2d998691c2605287b
+--- /dev/null
++++ b/src/broadcom/common/v3d_csd_sg.cpp
+@@ -0,0 +1,35 @@
++/*
++ * Copyright 2026 Command OS contributors
++ * SPDX-License-Identifier: MIT
++ *
++ * Supergroup packing for compute dispatches whose workgroups already fill
++ * whole 16-lane batches.
++ *
++ * Measured on the Pi 5 (V3D 7.1.10.2): a 1920x1080 storage-image write costs
++ * about 280 ns of CSD time per dispatched supergroup on top of about 20 ns per
++ * batch, whatever the memory layout (UIF, raster and SSBO writes all cost the
++ * same). With one workgroup per supergroup an 8x8 workgroup pass takes 10.7 ms
++ * and a 4x4 one 40 ms, against 1.2 ms for the same pixels from a fragment
++ * shader. Packing several workgroups into one supergroup spreads that fixed
++ * cost: the lanes are full either way, so nothing else about the dispatch
++ * changes (shared memory is already allocated per workgroup, and the
++ * compiler derives the local workgroup index inside the supergroup).
++ */
++#include <cstdint>
++
++#include <algorithm>
++
++extern "C" uint32_t /* declared in v3d_util.h */
++v3d_csd_pack_whole_batches(bool has_tsy_barrier, uint32_t num_wgs,
++                           uint32_t wg_size)
++{
++   /* A barrier waits for the whole supergroup; keep those as they were. */
++   if (has_tsy_barrier || wg_size == 0)
++      return 1;
++
++   constexpr uint32_t max_wgs_per_sg = 16;    /* CFG3 WGS_PER_SG is 4 bits */
++   constexpr uint32_t max_batches_per_sg = 256; /* BATCHES_PER_SG_M1 is 8 bits */
++   const uint32_t by_batches = max_batches_per_sg * 16 / wg_size;
++
++   return std::max<uint32_t>(1, std::min({max_wgs_per_sg, by_batches, num_wgs}));
++}
+diff --git a/src/broadcom/common/v3d_limits.h b/src/broadcom/common/v3d_limits.h
+index d8dd7b9e7b81262ee7bd3f837195aa7a762d77e3..6bc428d90904fdb421eef68335565d3dc874b106 100644
+--- a/src/broadcom/common/v3d_limits.h
++++ b/src/broadcom/common/v3d_limits.h
+@@ -31,9 +31,11 @@
+ 
+ #define V3D_MAX_FS_INPUTS 64
+ #define V3D_MAX_GS_INPUTS 64
++#define V3D_MAX_TS_INPUTS 64
+ #define V3D_MAX_VS_INPUTS 64
+-#define V3D_MAX_ANY_STAGE_INPUTS MAX3(V3D_MAX_VS_INPUTS, \
+-                                      V3D_MAX_GS_INPUTS, \
++#define V3D_MAX_ANY_STAGE_INPUTS MAX4(V3D_MAX_VS_INPUTS,  \
++                                      V3D_MAX_TS_INPUTS, \
++                                      V3D_MAX_GS_INPUTS,  \
+                                       V3D_MAX_FS_INPUTS)
+ 
+ #define V3D_MAX_TEXTURE_SAMPLERS 24
+@@ -108,4 +110,80 @@
+  */
+ #define V3D_DEFAULT_MAX_BO_CACHE_SIZE 64
+ 
++/* Texel offset word of a texel buffer (QUNIFORM_TEXEL_BUFFER_OFFSET,
++ * V3D_BINDLESS_INFO_TEXEL_OFFSET): the texel offset in the low 16 bits, and
++ * this bit for R32G32B32 views, which are bound as a 32-bit single-channel
++ * texture with 3 texels per element (v3d_nir_lower_texel_buffer_offset).
++ */
++#define V3D_TEXEL_BUFFER_RGB32 (1u << 16)
++
++/* Bindless sampler handles are addresses of sampler state records. This
++ * many bytes after the record the driver keeps the TMU config parameter 1
++ * bits that come from the sampler object rather than from the state record
++ * (unnormalized coordinates); shaders OR them into the handle.
++ */
++#define V3D_BINDLESS_SAMPLER_P1_OFFSET 24
++
++/* samplerFilterMinmax (v3d_nir_lower_sampler_reduction): a sampler slot is
++ * 64 bytes. After the state record and the P1 word the driver keeps the
++ * reduction word, a copy of the state with nearest filters and no LOD bias
++ * or clamp (32-byte aligned, used to fetch single texels), the LOD bias
++ * (float) and minLod / maxLod (two unsigned 8.8 fixed-point halves).
++ */
++#define V3D_SAMPLER_SLOT_SIZE 64
++#define V3D_SAMPLER_REDUCTION_OFFSET 28
++#define V3D_SAMPLER_NEAREST_OFFSET 32
++#define V3D_SAMPLER_LOD_BIAS_OFFSET 56
++#define V3D_SAMPLER_LOD_CLAMP_OFFSET 60
++#define V3D_SAMPLER_REDUCE_MIN 1u       /* reduction mode, bits 0-1 */
++#define V3D_SAMPLER_REDUCE_MAX 2u
++#define V3D_SAMPLER_MAG_LINEAR (1u << 2)
++#define V3D_SAMPLER_MIN_LINEAR (1u << 3)
++#define V3D_SAMPLER_MIPMAP_LINEAR (1u << 4)
++/* VK_SAMPLER_CREATE_NON_SEAMLESS_CUBE_MAP_BIT_EXT (v3d_nir_lower_cube_non_seamless) */
++#define V3D_SAMPLER_NON_SEAMLESS (1u << 5)
++
++/* Explicit-LOD lookups (v3d_nir_lower_tex_min_lod): with the device's
++ * extended samplers (minLod enabled, VK_EXT_image_view_min_lod) a sampler
++ * slot is twice as large and its second half holds two more copies of the
++ * state, without LOD bias or clamp: one whose filters are both the
++ * magnification filter, one whose filters are both the minification
++ * filter. A lookup at an LOD the shader computed takes the copy of the
++ * filter that LOD selects, whatever level the clamp moved it to.
++ */
++#define V3D_SAMPLER_EXT_SLOT_SIZE 128
++#define V3D_SAMPLER_MAG_STATE_OFFSET 64
++#define V3D_SAMPLER_MIN_STATE_OFFSET 96
++
++/* The texture shader state record is 24 bytes in its 32-byte slot. Image
++ * views keep two words in the rest, so that shaders find them with the
++ * state wherever it is (descriptor, copies, the cube array state below):
++ * the view's minLod relative to its base level as a float,
++ * max(minLod - baseMipLevel, 0) (VK_EXT_image_view_min_lod), and flags for
++ * robustImageAccess2 gathers below minLodInteger. DEPTH_UNORM: the view
++ * format is a UNORM depth format (the reference is clamped to [0, 1]); bit
++ * ONE_SHIFT + i: component i of the zero texel seen through the view
++ * (format and swizzle) is one.
++ */
++#define V3D_TEXTURE_MIN_LOD_OFFSET 24
++#define V3D_TEXTURE_FLAGS_OFFSET 28
++#define V3D_TEXTURE_FLAG_DEPTH_UNORM (1u << 0)
++#define V3D_TEXTURE_FLAG_ONE_SHIFT 8
++
++/* With nonSeamlessCubeMap enabled, sampled image descriptors (and the image
++ * half of combined image samplers) have V3D_TEXTURE_EXT_SIZE more bytes
++ * after the info block, V3D_TEXTURE_ALT_STATE_OFFSET from the texture state:
++ * for cube array views, their state as the 2D array of all their layers
++ * (v3d_nir_lower_cube_non_seamless).
++ */
++#define V3D_TEXTURE_ALT_STATE_OFFSET 64
++#define V3D_TEXTURE_EXT_SIZE 32
++
++/* nir_tex_instr::backend_flags of lookups that have a sampler (the field
++ * only matters for those without one): a lookup v3d_nir_lower_tex_min_lod
++ * leaves alone, because v3d_nir_lower_sampler_reduction or the pass itself
++ * made it at an LOD that already has the clamps. The pass clears it.
++ */
++#define V3D_TEX_LOD_DONE (1u << 31)
++
+ #endif /* V3D_LIMITS_H */
+diff --git a/src/broadcom/common/v3d_priority.cpp b/src/broadcom/common/v3d_priority.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..b69c5f5b04b690a175d426045579ffe06b495302
+--- /dev/null
++++ b/src/broadcom/common/v3d_priority.cpp
+@@ -0,0 +1,37 @@
++/*
++ * Copyright © 2026 Command OS contributors
++ * SPDX-License-Identifier: MIT
++ */
++
++#include "common/v3d_priority.h"
++#include "drm-uapi/v3d_drm.h"
++
++namespace {
++constexpr uint32_t bit(v3d_priority p) { return 1u << p; }
++static_assert(V3D_PRIORITY_LOW == DRM_V3D_PRIORITY_LOW && V3D_PRIORITY_NORMAL == DRM_V3D_PRIORITY_NORMAL &&
++              V3D_PRIORITY_HIGH == DRM_V3D_PRIORITY_HIGH, "priority values follow the kernel UAPI");
++}
++
++uint32_t v3d_priority_mask(int fd, v3d_ioctl_fun ioctl_fn)
++{
++   drm_v3d_get_param p{};
++   p.param = DRM_V3D_PARAM_PRIORITY_MASK;
++   if (ioctl_fn(fd, DRM_IOCTL_V3D_GET_PARAM, &p) != 0)
++      return bit(V3D_PRIORITY_NORMAL);
++   return (uint32_t(p.value) & (bit(V3D_PRIORITY_LOW) | bit(V3D_PRIORITY_NORMAL) | bit(V3D_PRIORITY_HIGH))) |
++          bit(V3D_PRIORITY_NORMAL);
++}
++
++uint32_t v3d_priority_submit_flags(v3d_priority priority)
++{
++   switch (priority) {
++   case V3D_PRIORITY_LOW: return DRM_V3D_SUBMIT_PRIORITY_LOW;
++   case V3D_PRIORITY_HIGH: return DRM_V3D_SUBMIT_PRIORITY_HIGH;
++   default: return 0;
++   }
++}
++
++uint32_t v3d_priority_apply(uint32_t flags, uint32_t priority_flags)
++{
++   return (flags & ~DRM_V3D_SUBMIT_PRIORITY_MASK) | priority_flags;
++}
+diff --git a/src/broadcom/common/v3d_priority.h b/src/broadcom/common/v3d_priority.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..4470302d1fbe819a4b8006a0609ebd0e9ad0e605
+--- /dev/null
++++ b/src/broadcom/common/v3d_priority.h
+@@ -0,0 +1,40 @@
++/*
++ * Copyright © 2026 Command OS contributors
++ * SPDX-License-Identifier: MIT
++ */
++
++/* GPU scheduling priority of v3d submissions (kernel DRM_V3D_SUBMIT_PRIORITY_* flags). */
++
++#ifndef V3D_PRIORITY_H
++#define V3D_PRIORITY_H
++
++#include <stdbool.h>
++#include <stdint.h>
++#include "common/v3d_device_info.h"
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++enum v3d_priority {
++   V3D_PRIORITY_LOW = 0,
++   V3D_PRIORITY_NORMAL = 1,
++   V3D_PRIORITY_HIGH = 2,
++};
++
++/* Bit (1 << enum v3d_priority) for each priority this file may submit at. NORMAL only on a
++ * kernel without submission priorities.
++ */
++uint32_t v3d_priority_mask(int fd, v3d_ioctl_fun ioctl_fn);
++
++/* The submit-ioctl flag bits for a priority (0 for NORMAL). */
++uint32_t v3d_priority_submit_flags(enum v3d_priority priority);
++
++/* Replaces the priority bits of a submit ioctl's flags. */
++uint32_t v3d_priority_apply(uint32_t flags, uint32_t priority_flags);
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif
+diff --git a/src/broadcom/common/v3d_util.c b/src/broadcom/common/v3d_util.c
+index c967ede6153fa70b58c300a525e1cd7c6984b52e..80dfb73f2157244560af1ee456014162173c26cf 100644
+--- a/src/broadcom/common/v3d_util.c
++++ b/src/broadcom/common/v3d_util.c
+@@ -48,7 +48,7 @@ v3d_csd_choose_workgroups_per_supergroup(struct v3d_device_info *devinfo,
+     * the lane occupancy is already maximized.
+     */
+    if (wg_size % 16 == 0)
+-      return 1;
++      return v3d_csd_pack_whole_batches(has_tsy_barrier, num_wgs, wg_size);
+ 
+    /* Compute maximum number of batches in a supergroup for this workgroup size.
+     * Each batch is 16 elements, and we can have up to 16 work groups in a
+@@ -226,9 +226,17 @@ v3d_translate_pipe_swizzle(enum pipe_swizzle swizzle)
+    }
+ }
+ 
+-/* Translates a pipe primitive type to a hw value we can use in the various
+- * draw packets.
+- */
++uint32_t
++v3d_hw_prim_type_patches(uint32_t patch_control_points)
++{
++   assert(patch_control_points >= 1 && patch_control_points <= 32);
++   /* Bit 5 of the primitive mode selects patches; the low bits then hold the
++    * number of control points minus one. Without bit 5 they are a primitive
++    * type, and type 7 hangs the GPU.
++    */
++   return (1u<<5) | (patch_control_points - 1);
++}
++
+ uint32_t
+ v3d_hw_prim_type(enum mesa_prim prim_type)
+ {
+@@ -282,11 +290,11 @@ v3d_tile_alloc_sizes(uint32_t layers,
+     * of tile binning. The size must match the initial block size
+     * configured in the TILE_BINNING_MODE_CFG packet.
+     */
+-   uint32_t tiles_size =
+-      layers * tiles_x * tiles_y * V3D_TILE_ALLOC_INITIAL_BLOCK_SIZE;
++   const uint64_t tiles = (uint64_t)layers * tiles_x * tiles_y;
++   const uint64_t tiles_size = tiles * V3D_TILE_ALLOC_INITIAL_BLOCK_SIZE;
+ 
+    /* The PTB allocates in aligned 4k chunks after the initial setup. */
+-   uint32_t alloc_size = align(tiles_size, 4096);
++   uint64_t alloc_size = align64(tiles_size, 4096);
+ 
+    /* Include the first two chunk allocations that the PTB does so that
+     * we definitely clear the OOM condition before triggering one (the HW
+@@ -305,11 +313,15 @@ v3d_tile_alloc_sizes(uint32_t layers,
+     * changed it needs to be adjusted.
+     */
+    STATIC_ASSERT(V3D_TILE_ALLOC_INITIAL_BLOCK_SIZE == 128);
+-   alloc_size += MIN2((tiles_size * draws) / 2, 512 * 1024);
+-   alloc_size = align(alloc_size, page_size);
++   alloc_size += MIN2(tiles_size * draws / 2, 512 * 1024);
++   alloc_size = align64(alloc_size, page_size);
+ 
+-   *tile_alloc_size = alloc_size;
+-   *tile_state_size = layers * tiles_x * tiles_y * 256;
++   /* Sizes that do not fit must fail to allocate, not wrap to a small buffer
++    * the GPU then writes past.
++    */
++   const uint32_t too_big = ~(page_size - 1);
++   *tile_alloc_size = MIN2(alloc_size, too_big);
++   *tile_state_size = MIN2(tiles * 256, too_big);
+ }
+ 
+ uint32_t
+diff --git a/src/broadcom/common/v3d_util.h b/src/broadcom/common/v3d_util.h
+index 7b60d938faf7856e720696f734f6a331ec2dc212..d5be035dfc42933cbae9a51872ee18d9a9534040 100644
+--- a/src/broadcom/common/v3d_util.h
++++ b/src/broadcom/common/v3d_util.h
+@@ -51,6 +51,10 @@
+         v3d_X_thing;                                            \
+ })
+ 
++uint32_t
++v3d_csd_pack_whole_batches(bool has_tsy_barrier, uint32_t num_wgs,
++                           uint32_t wg_size);
++
+ uint32_t
+ v3d_csd_choose_workgroups_per_supergroup(struct v3d_device_info *devinfo,
+                                          bool can_use_supergroups,
+@@ -75,6 +79,9 @@ v3d_translate_pipe_swizzle(enum pipe_swizzle swizzle);
+ uint32_t
+ v3d_hw_prim_type(enum mesa_prim prim_type);
+ 
++uint32_t
++v3d_hw_prim_type_patches(uint32_t patch_control_points);
++
+ uint32_t
+ v3d_internal_bpp_words(uint32_t internal_bpp);
+ 
+diff --git a/src/broadcom/meson.build b/src/broadcom/meson.build
+index 03c854ba6375cde833b0e3227595115200e62a18..f214fe2a96d4172999abba5b65587a5430ef6b18 100644
+--- a/src/broadcom/meson.build
++++ b/src/broadcom/meson.build
+@@ -61,7 +61,8 @@ libv3d_neon = static_library(
+ libbroadcom_v3d = static_library(
+   'broadcom_v3d',
+   [
+-    files('common/v3d_debug.c', 'common/v3d_device_info.c', 'common/v3d_submit_util.c', 'clif/clif_dump.c', 'common/v3d_util.c'),
++    files('common/v3d_debug.c', 'common/v3d_device_info.c', 'common/v3d_submit_util.c', 'clif/clif_dump.c', 'common/v3d_util.c', 'common/v3d_csd_sg.cpp'),
++    files('common/v3d_priority.cpp'),
+     v3d_xml_pack,
+   ],
+   include_directories : [inc_include, inc_src, inc_broadcom],
+diff --git a/src/broadcom/perfcntrs/v3d_perfcntrs.c b/src/broadcom/perfcntrs/v3d_perfcntrs.c
+index 0cb8b943f4d9b3bbcfb9468817c4fb4c4cee2f57..29dc9301f8bcb9d3edac3074b79c4734d326f83c 100644
+--- a/src/broadcom/perfcntrs/v3d_perfcntrs.c
++++ b/src/broadcom/perfcntrs/v3d_perfcntrs.c
+@@ -32,30 +32,17 @@ v3d_perfcntrs_init(const struct v3d_device_info *devinfo, int fd)
+ 
+         perfcounters->name_table = _mesa_hash_table_create(NULL, _mesa_hash_string, _mesa_key_string_equal);
+         if (!perfcounters->name_table) {
+-                v3d_perfcntrs_fini(perfcounters);
++                ralloc_free(perfcounters);
+                 return NULL;
+         }
+ 
++        simple_mtx_init(&perfcounters->lock, mtx_plain);
+         perfcounters->fd = fd;
+         perfcounters->devinfo = devinfo;
+ 
+         perfcounters->max_perfcnt = v3d_X(perfcounters->devinfo, perfcounters_num)(perfcounters->devinfo);
+         assert(perfcounters->max_perfcnt);
+ 
+-        perfcounters->perfcnt = rzalloc_array(perfcounters, struct v3d_perfcntr_desc *, perfcounters->max_perfcnt);
+-        if (!perfcounters->perfcnt) {
+-                mesa_loge("Error allocating performance counters names");
+-                v3d_perfcntrs_fini(perfcounters);
+-                return NULL;
+-        }
+-
+-        /* pre-fill our array and hash_table */
+-        for (unsigned i = 0; i < perfcounters->max_perfcnt; i++) {
+-                struct v3d_perfcntr_desc *desc = v3d_X(perfcounters->devinfo, perfcounters_get)(perfcounters, i);
+-
+-                _mesa_hash_table_insert(perfcounters->name_table, desc->name, desc);
+-        }
+-
+         return perfcounters;
+ }
+ 
+@@ -66,5 +53,55 @@ v3d_perfcntrs_fini(struct v3d_perfcntrs *perfcounters)
+                 return;
+ 
+         _mesa_hash_table_destroy(perfcounters->name_table, NULL);
++        simple_mtx_destroy(&perfcounters->lock);
+         ralloc_free(perfcounters);
+ }
++
++/* Asking the kernel for every name takes one ioctl per counter, and few programs want them. */
++static bool
++load_counters(struct v3d_perfcntrs *perfcounters)
++{
++        simple_mtx_lock(&perfcounters->lock);
++        if (!perfcounters->perfcnt) {
++                struct v3d_perfcntr_desc **perfcnt =
++                        rzalloc_array(perfcounters, struct v3d_perfcntr_desc *, perfcounters->max_perfcnt);
++
++                for (unsigned i = 0; perfcnt && i < perfcounters->max_perfcnt; i++) {
++                        perfcnt[i] = v3d_X(perfcounters->devinfo, perfcounters_get)(perfcounters, i);
++                        if (!perfcnt[i]) {
++                                ralloc_free(perfcnt);
++                                perfcnt = NULL;
++                                break;
++                        }
++                        _mesa_hash_table_insert(perfcounters->name_table, perfcnt[i]->name, perfcnt[i]);
++                }
++
++                if (!perfcnt)
++                        mesa_loge("Error allocating performance counters names");
++                perfcounters->perfcnt = perfcnt;
++        }
++        bool loaded = perfcounters->perfcnt != NULL;
++        simple_mtx_unlock(&perfcounters->lock);
++
++        return loaded;
++}
++
++struct v3d_perfcntr_desc *
++v3d_perfcntrs_get_by_index(struct v3d_perfcntrs *perfcounters, unsigned index)
++{
++        if (index >= perfcounters->max_perfcnt || !load_counters(perfcounters))
++                return NULL;
++
++        return perfcounters->perfcnt[index];
++}
++
++struct v3d_perfcntr_desc *
++v3d_perfcntrs_get_by_name(struct v3d_perfcntrs *perfcounters, const char *name)
++{
++        if (!load_counters(perfcounters))
++                return NULL;
++
++        struct hash_entry *entry = _mesa_hash_table_search(perfcounters->name_table, name);
++
++        return entry ? entry->data : NULL;
++}
+diff --git a/src/broadcom/perfcntrs/v3d_perfcntrs.h b/src/broadcom/perfcntrs/v3d_perfcntrs.h
+index a0cdd70c7e37f660dc1e19b260c99162fd3e7bcb..b33edf7ae3ce655714d4f27bc0571b215919388d 100644
+--- a/src/broadcom/perfcntrs/v3d_perfcntrs.h
++++ b/src/broadcom/perfcntrs/v3d_perfcntrs.h
+@@ -6,6 +6,7 @@
+ #pragma once
+ 
+ #include "util/hash_table.h"
++#include "util/simple_mtx.h"
+ 
+ struct v3d_device_info;
+ 
+@@ -20,6 +21,9 @@ struct v3d_perfcntrs {
+         int fd;
+         unsigned max_perfcnt;
+         const struct v3d_device_info *devinfo;
++
++        /* Filled on first use, under the lock. */
++        simple_mtx_t lock;
+         struct v3d_perfcntr_desc **perfcnt;
+         struct hash_table *name_table;
+ };
+@@ -34,22 +38,12 @@ v3d_perfcntrs_init(const struct v3d_device_info *devinfo, int fd);
+ void
+ v3d_perfcntrs_fini(struct v3d_perfcntrs *perfcounters);
+ 
+-static inline struct v3d_perfcntr_desc *
+-v3d_perfcntrs_get_by_index(struct v3d_perfcntrs *perfcounters, unsigned index)
+-{
+-        if (index >= perfcounters->max_perfcnt)
+-                return NULL;
+-
+-        return perfcounters->perfcnt[index];
+-}
++/* NULL if there is no such counter. */
++struct v3d_perfcntr_desc *
++v3d_perfcntrs_get_by_index(struct v3d_perfcntrs *perfcounters, unsigned index);
+ 
+-static inline struct v3d_perfcntr_desc *
+-v3d_perfcntrs_get_by_name(struct v3d_perfcntrs *perfcounters, const char *name)
+-{
+-        struct hash_entry *entry = _mesa_hash_table_search(perfcounters->name_table, name);
+-
+-        return entry ? (struct v3d_perfcntr_desc *)entry->data : NULL;
+-}
++struct v3d_perfcntr_desc *
++v3d_perfcntrs_get_by_name(struct v3d_perfcntrs *perfcounters, const char *name);
+ 
+ #ifdef __cplusplus
+ }
+diff --git a/src/broadcom/perfcntrs/v3dx_counter.c b/src/broadcom/perfcntrs/v3dx_counter.c
+index 0774bd1ae8c273d8babb9d4f4a7bcc29811b5a1b..68bad72786057370f6831fd37462054556dc23ca 100644
+--- a/src/broadcom/perfcntrs/v3dx_counter.c
++++ b/src/broadcom/perfcntrs/v3dx_counter.c
+@@ -28,11 +28,9 @@ v3dX(perfcounters_num)(const struct v3d_device_info *devinfo)
+ struct v3d_perfcntr_desc *
+ v3dX(perfcounters_get)(struct v3d_perfcntrs *perfcounters, unsigned index)
+ {
+-        const unsigned max_perfcnt = perfcounters->max_perfcnt;
+         struct v3d_perfcntr_desc *counter;
+ 
+-        assert(index < max_perfcnt);
+-        assert(perfcounters->perfcnt[index] == NULL);
++        assert(index < perfcounters->max_perfcnt);
+ 
+         counter = ralloc(perfcounters, struct v3d_perfcntr_desc);
+         if (!counter)
+@@ -44,13 +42,18 @@ v3dX(perfcounters_get)(struct v3d_perfcntrs *perfcounters, unsigned index)
+                 };
+                 int ret = v3d_ioctl(perfcounters->fd, DRM_IOCTL_V3D_PERFMON_GET_COUNTER, &req);
+                 if (ret != 0) {
+-                        mesa_loge("Failed to get performance counter %d: %s\n", index, strerror(errno));
+-                        return NULL;
++                        /* The counter still works, only its name is not known. */
++                        mesa_loge("Failed to get performance counter %u: %s", index, strerror(errno));
++                        snprintf((char *) req.name, sizeof(req.name), "counter-%u", index);
+                 }
+ 
+-                counter->name = ralloc_strdup(perfcounters->perfcnt, (const char *) req.name);
+-                counter->category = ralloc_strdup(perfcounters->perfcnt, (const char *) req.category);
+-                counter->description = ralloc_strdup(perfcounters->perfcnt, (const char *) req.description);
++                counter->name = ralloc_strdup(counter, (const char *) req.name);
++                counter->category = ralloc_strdup(counter, (const char *) req.category);
++                counter->description = ralloc_strdup(counter, (const char *) req.description);
++                if (!counter->name || !counter->category || !counter->description) {
++                        ralloc_free(counter);
++                        return NULL;
++                }
+         } else {
+                 counter->name = v3d_performance_counters[index][V3D_PERFCNT_NAME];
+                 counter->category = v3d_performance_counters[index][V3D_PERFCNT_CATEGORY];
+@@ -58,7 +61,6 @@ v3dX(perfcounters_get)(struct v3d_perfcntrs *perfcounters, unsigned index)
+         }
+ 
+         counter->index = index;
+-        perfcounters->perfcnt[index] = counter;
+ 
+         return counter;
+ }
+diff --git a/src/broadcom/simulator/v3d_simulator.c b/src/broadcom/simulator/v3d_simulator.c
+index 06a8ee371f58376c75b4c0b0832909ec0d34de7b..cc2c003b6ac1ffc59412e8ec2eeec083e2b3e5eb 100644
+--- a/src/broadcom/simulator/v3d_simulator.c
++++ b/src/broadcom/simulator/v3d_simulator.c
+@@ -163,10 +163,13 @@ static uint32_t
+ perfmons_next_id(struct v3d_simulator_file *sim_file) {
+         sim_state.last_perfid++;
+         if (sim_state.last_perfid > sim_file->perfmons_size) {
+-                sim_file->perfmons_size += PERFMONS_ALLOC_SIZE;
+-                sim_file->perfmons = reralloc(sim_file,
++                /* IDs count over all files, so this file can be far behind. */
++                uint32_t old_size = sim_file->perfmons_size;
++                sim_file->perfmons_size = sim_state.last_perfid + PERFMONS_ALLOC_SIZE;
++                sim_file->perfmons = rerzalloc(sim_file,
+                                               sim_file->perfmons,
+                                               struct v3d_simulator_perfmon *,
++                                              old_size,
+                                               sim_file->perfmons_size);
+         }
+ 
+@@ -440,8 +443,8 @@ v3d_get_simulator_perfmon(int fd, uint32_t perfid)
+         struct v3d_simulator_file *file = v3d_get_simulator_file_for_fd(fd);
+ 
+         simple_mtx_lock(&sim_state.mutex);
+-        assert(perfid <= file->perfmons_size);
+-        struct v3d_simulator_perfmon *perfmon = file->perfmons[perfid - 1];
++        struct v3d_simulator_perfmon *perfmon =
++                perfid <= file->perfmons_size ? file->perfmons[perfid - 1] : NULL;
+         simple_mtx_unlock(&sim_state.mutex);
+ 
+         return perfmon;
+@@ -675,7 +678,9 @@ v3d_simulator_submit_tfu_ioctl(int fd, struct drm_v3d_submit_tfu *args)
+         v3d_simulator_copy_in_handle(file, args->bo_handles[2]);
+         v3d_simulator_copy_in_handle(file, args->bo_handles[3]);
+ 
++        mtx_lock(&sim_state.submit_lock);
+         ret = v3d_X_simulator(submit_tfu_ioctl)(sim_state.v3d, args);
++        mtx_unlock(&sim_state.submit_lock);
+ 
+         v3d_simulator_copy_out_handle(file, args->bo_handles[0]);
+ 
+@@ -700,10 +705,11 @@ v3d_simulator_submit_csd_ioctl(int fd, struct drm_v3d_submit_csd *args)
+         for (int i = 0; i < args->bo_handle_count; i++)
+                 v3d_simulator_copy_in_handle(file, bo_handles[i]);
+ 
++        mtx_lock(&sim_state.submit_lock);
+         v3d_simulator_perfmon_switch(fd, args->perfmon_id);
+-
+         ret = v3d_X_simulator(submit_csd_ioctl)(sim_state.v3d, args,
+                                                 file->gmp->ofs);
++        mtx_unlock(&sim_state.submit_lock);
+ 
+         for (int i = 0; i < args->bo_handle_count; i++)
+                 v3d_simulator_copy_out_handle(file, bo_handles[i]);
+@@ -798,7 +804,8 @@ v3d_reset_timestamp_queries(int fd,
+ 	struct v3d_simulator_bo *bo = v3d_get_simulator_bo(file, bo_handles[0]);
+ 	uint32_t *syncs = (void *)(uintptr_t) reset->syncs;
+ 
+-        v3d_hw_set_mem(sim_state.v3d, bo->sim_addr + reset->offset, 0, reset->count);
++        v3d_hw_set_mem(sim_state.v3d, bo->sim_addr + reset->offset, 0,
++                       reset->count * sizeof(uint64_t));
+ 
+ 	drmSyncobjReset(fd, syncs, reset->count);
+ }
+@@ -956,7 +963,7 @@ v3d_copy_performance_query(int fd,
+ 		p += copy->stride;
+ 	}
+ 
+-	v3d_hw_write_mem(sim_state.v3d, bo->sim_addr + copy->offset, data, copy->count + copy->stride);
++	v3d_hw_write_mem(sim_state.v3d, bo->sim_addr + copy->offset, data, copy->count * copy->stride);
+ 	free(data);
+ }
+ 
+@@ -1184,6 +1191,8 @@ v3d_simulator_init_global()
+                 return;
+         }
+ 
++        mtx_init(&sim_state.submit_lock, mtx_plain);
++
+         sim_state.v3d = v3d_hw_auto_new(NULL);
+         v3d_hw_alloc_mem(sim_state.v3d, 1024 * 1024 * 1024);
+         v3d_hw_get_mem(sim_state.v3d, &sim_state.mem_size);
+@@ -1266,6 +1275,7 @@ v3d_simulator_destroy(struct v3d_simulator_file *sim_file)
+                 _mesa_hash_table_destroy(sim_state.fd_map, NULL);
+                 util_dynarray_fini(&sim_state.bin_oom);
+                 u_mmDestroy(sim_state.heap);
++                mtx_destroy(&sim_state.submit_lock);
+                 /* No memsetting the sim_state struct, because it contains the
+                  * mutex. */
+         }
+diff --git a/src/broadcom/simulator/v3dx_simulator.c b/src/broadcom/simulator/v3dx_simulator.c
+index 5d0300af92458351420ba4643532bf957a229938..fe5bfb3135cc0fbfe7c5450735962f539bcc61df 100644
+--- a/src/broadcom/simulator/v3dx_simulator.c
++++ b/src/broadcom/simulator/v3dx_simulator.c
+@@ -32,6 +32,7 @@
+  */
+ 
+ #include <assert.h>
++#include <errno.h>
+ #include <stdbool.h>
+ #include <stdio.h>
+ 
+@@ -319,8 +320,8 @@ v3dX(simulator_get_param_ioctl)(struct v3d_hw *v3d,
+                 return 0;
+         }
+ 
+-        mesa_loge("Unknown DRM_IOCTL_V3D_GET_PARAM(%lld)", (long long)args->value);
+-        abort();
++        /* As the kernel does: drivers ask for parameters it may not know. */
++        return -EINVAL;
+ }
+ 
+ int

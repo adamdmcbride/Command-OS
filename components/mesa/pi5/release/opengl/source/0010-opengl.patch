@@ -1,0 +1,1027 @@
+From: Command OS contributors <noreply@localhost>
+Subject: egl, v3d: two wl_drm extensions, video planes, waits, conditional clears, vertex numbers and HDR levels
+
+Only for the OpenGL package, on top of the nine patches in common/.
+
+EGL_WL_bind_wayland_display and EGL_WL_create_wayland_buffer_from_image are switched on
+wherever EGL is built with Wayland, without the option legacy-wayland. Raspberry Pi OS offers
+both, and Qt's compositor asks for the first one. The header of wl_drm can now be used from
+C++, and a display that was never bound has no buffers.
+
+wl_drm cannot say how a buffer is tiled. A window whose compositor has only wl_drm gets
+its images in rows, and an image in V3D's own tiling is refused with EGL_BAD_MATCH.
+
+Video: the planes of decoded video (SAND) are converted by drawing again, as in released
+Mesa versions. The copy unit of the chip was slower for 4K video.
+
+Conditional rendering: glClear now follows the condition in every case. It could write to
+freed memory when the query was still open in the same job.
+
+Waits: when a compute dispatch came right after glWaitSync or an imported fence, a later
+draw could read its vertices too early.
+
+GL_ARM_shader_framebuffer_fetch_depth_stencil is not offered any more, the shader could get
+wrong values. Reading the colour of the framebuffer stays.
+
+HDR: light levels outside the limits of the Wayland protocol are not sent. They could end the
+connection of the program.
+
+Imported pictures: a linear picture is read through a copy, and the copy could be too old when
+the same program had just drawn into the picture, or had imported its buffer twice.
+
+Vertex numbers: a shader that reads the vertex or instance number, but not the first
+attribute, needs one value of that attribute loaded, skipped and counted (GFXH-1602). That
+was done only in part: points could be missing from the picture, and shaders of the render
+pass could read wrong numbers. Now both vertex shaders load, skip and count it.
+
+Image units: imageLoad, imageStore and the atomics used an imported linear picture as if it
+were tiled, reached the wrong pixels and also memory behind the end of the picture. They now
+work on a tiled copy that is copied back after the draw or dispatch.
+
+Vertex arrays without data: an enabled array whose buffer has no data, or whose pointer is
+NULL, got no entry, so the other arrays were read from wrong places, and the chip could be
+reset. Such an array now reads zeros.
+
+Mipmaps: glGenerateMipmap freed its own sampler while it was still bound when the application
+had no texture bound for the fragment shader. The next draw could read freed memory.
+---
+diff --git a/meson.build b/meson.build
+index 2fee91ef1732dd29f9d9398aff0683e07a6dea8c..8a3aefc3338629747451814f9ec90cb0c7c9e92c 100644
+--- a/meson.build
++++ b/meson.build
+@@ -2314,7 +2314,8 @@ endif
+ 
+ # TODO: symbol mangling
+ 
+-with_wayland_bind_display = with_platform_wayland and get_option('legacy-wayland').contains('bind-wayland-display')
++# EGL has it without the option too: Raspberry Pi OS offers it, and Qt's compositor asks for it
++with_wayland_bind_display = with_platform_wayland and (with_egl or get_option('legacy-wayland').contains('bind-wayland-display'))
+ if with_platform_wayland
+   dep_wl_protocols = dependency('wayland-protocols', version : '>= 1.50', default_options: [ 'tests=false' ])
+   dep_wayland_client = dependency('wayland-client', version : '>=1.18')
+diff --git a/src/broadcom/compiler/nir_to_vir.c b/src/broadcom/compiler/nir_to_vir.c
+index ff51e311616c679d279e003cc266a9712887249f..256333245e4707a8e2ffe8dc601673ba8f37f5ee 100644
+--- a/src/broadcom/compiler/nir_to_vir.c
++++ b/src/broadcom/compiler/nir_to_vir.c
+@@ -3918,8 +3918,7 @@ ntq_emit_load_input(struct v3d_compile *c, nir_intrinsic_instr *instr)
+                        * the driver is expected to program attribute 0 to have a
+                        * size of 1, so here we need to add that.
+                        */
+-                      if (i == 0 && c->vs_key->is_coord &&
+-                          c->vattr_sizes[i] == 0 && index > 0) {
++                      if (i == 0 && c->vattr_sizes[i] == 0 && index > 0) {
+                          index++;
+                       } else {
+                          index += c->vattr_sizes[i];
+diff --git a/src/broadcom/compiler/vir.c b/src/broadcom/compiler/vir.c
+index 5ae796b876c3bb4b24546e94a382dd0732691522..1ca5419a7eac5b896ad2528bc117edf93ded43e3 100644
+--- a/src/broadcom/compiler/vir.c
++++ b/src/broadcom/compiler/vir.c
+@@ -1775,6 +1775,16 @@ v3d_vs_set_prog_data(struct v3d_compile *c,
+         if (prog_data->uses_iid)
+                 prog_data->vpm_input_size++;
+ 
++        /* GFXH-1602: if the shader reads one of these but not attribute 0, the
++         * driver has one value of attribute 0 loaded all the same, and the
++         * load_input case of nir_to_vir.c skips it. It takes a row like any
++         * other.
++         */
++        if (c->vattr_sizes[0] == 0 &&
++            (prog_data->uses_vid || prog_data->uses_biid ||
++             prog_data->uses_iid))
++                prog_data->vpm_input_size++;
++
+         prog_data->writes_psiz =
+             c->s->info.outputs_written & VARYING_BIT_PSIZ;
+ 
+diff --git a/src/broadcom/vulkan/v3dv_device.c b/src/broadcom/vulkan/v3dv_device.c
+index a55d2749f881a6076a1cc2b438e7bac66a6f79a4..aae6d0d623a9a7e38e6d7c0d383a21b47af63c30 100644
+--- a/src/broadcom/vulkan/v3dv_device.c
++++ b/src/broadcom/vulkan/v3dv_device.c
+@@ -3004,8 +3004,10 @@ v3dv_CreateDevice(VkPhysicalDevice physicalDevice,
+       }
+    }
+ 
+-   if (device->vk.enabled_features.nullDescriptor ||
+-       device->vk.enabled_features.maintenance6) {
++   /* Every device has it: attribute records without a buffer of the
++    * application read from it as well.
++    */
++   {
+       const uint32_t null_bo_size =
+          device->vk.enabled_features.maintenance6 ?
+             V3DV_NULL_BO_SIZE_MAINTENANCE6 : 4096;
+diff --git a/src/broadcom/vulkan/v3dv_device.h b/src/broadcom/vulkan/v3dv_device.h
+index 5addb94a1eb857a932ac17141f668d6bd8d5f9b9..50b25691535cdc1d0a968bcc498196dee36a75e3 100644
+--- a/src/broadcom/vulkan/v3dv_device.h
++++ b/src/broadcom/vulkan/v3dv_device.h
+@@ -586,8 +586,8 @@ struct v3dv_device {
+     */
+    struct v3dv_bo *default_attribute_float;
+ 
+-   /* Zeroed BO used for null descriptors (nullDescriptor) and as the
+-    * backing for null index buffers (maintenance6).
++   /* Zeroed BO of every device: for null descriptors (nullDescriptor), null
++    * index buffers (maintenance6) and attribute records without a buffer.
+     */
+    struct v3dv_bo *null_bo;
+ 
+diff --git a/src/broadcom/vulkan/v3dvx_cmd_buffer.c b/src/broadcom/vulkan/v3dvx_cmd_buffer.c
+index f777e3de681f5b15b58d0085c2e390ae85f20b63..926828df5a39d9561a52c3cd8d34e49f63cee5b5 100644
+--- a/src/broadcom/vulkan/v3dvx_cmd_buffer.c
++++ b/src/broadcom/vulkan/v3dvx_cmd_buffer.c
+@@ -3043,8 +3043,23 @@ v3dX(cmd_buffer_emit_gl_shader_state)(struct v3dv_cmd_buffer *cmd_buffer)
+       p_va_count = dvi->va_count;
+    }
+ 
++   const bool cs_uses_builtins = prog_data_vs_bin->uses_iid ||
++                                 prog_data_vs_bin->uses_biid ||
++                                 prog_data_vs_bin->uses_vid;
++   const bool vs_uses_builtins = prog_data_vs->uses_iid ||
++                                 prog_data_vs->uses_biid ||
++                                 prog_data_vs->uses_vid;
++   /* An input that neither shader reads has no record. If it is the first,
++    * and a shader reads a builtin, the shader still skips one value of it
++    * (GFXH-1602): emit a record for that.
++    */
++   const bool first_record_missing =
++      p_va_count > 0 && p_va[0].vk_format == VK_FORMAT_UNDEFINED &&
++      (cs_uses_builtins || vs_uses_builtins);
++
+    /* See GFXH-930 workaround below */
+-   uint32_t num_elements_to_emit = MAX2(p_va_count, 1);
++   uint32_t num_elements_to_emit =
++      MAX2(p_va_count + first_record_missing, 1);
+ 
+    uint32_t shader_state_record_length =
+       cl_packet_length(GL_SHADER_STATE_RECORD);
+@@ -3264,9 +3279,6 @@ v3dX(cmd_buffer_emit_gl_shader_state)(struct v3dv_cmd_buffer *cmd_buffer)
+ 
+    /* Upload vertex element attributes (SHADER_STATE_ATTRIBUTE_RECORD) */
+    bool cs_loaded_any = false;
+-   const bool cs_uses_builtins = prog_data_vs_bin->uses_iid ||
+-                                 prog_data_vs_bin->uses_biid ||
+-                                 prog_data_vs_bin->uses_vid;
+    const uint32_t packet_length =
+       cl_packet_length(GL_SHADER_STATE_ATTRIBUTE_RECORD);
+ 
+@@ -3282,6 +3294,23 @@ v3dX(cmd_buffer_emit_gl_shader_state)(struct v3dv_cmd_buffer *cmd_buffer)
+          vs_loaded_any = true;
+    }
+ 
++   if (first_record_missing) {
++      cl_emit(&job->indirect, GL_SHADER_STATE_ATTRIBUTE_RECORD, attr) {
++         /* Valid address of data whose value will be unused. */
++         attr.address = v3dv_cl_address(cmd_buffer->device->null_bo, 0);
++
++         attr.type = ATTRIBUTE_FLOAT;
++         attr.stride = 0;
++         attr.vec_size = 1;
++         attr.maximum_index = 1;
++
++         attr.number_of_values_read_by_coordinate_shader = cs_uses_builtins;
++         attr.number_of_values_read_by_vertex_shader = vs_uses_builtins;
++      }
++      cs_loaded_any = cs_uses_builtins;
++      vs_loaded_any |= vs_uses_builtins;
++   }
++
+    uint32_t emitted_va_count = 0;
+    for (uint32_t i = 0; emitted_va_count < p_va_count; i++) {
+       assert(i < MAX_VERTEX_ATTRIBS);
+@@ -3320,7 +3349,6 @@ v3dX(cmd_buffer_emit_gl_shader_state)(struct v3dv_cmd_buffer *cmd_buffer)
+                                            p_va[i].offset +
+                                            c_vb->offset + moved);
+          } else {
+-            assert(cmd_buffer->device->null_bo);
+             attr.address = v3dv_cl_address(cmd_buffer->device->null_bo, 0);
+          }
+ 
+@@ -3343,11 +3371,17 @@ v3dX(cmd_buffer_emit_gl_shader_state)(struct v3dv_cmd_buffer *cmd_buffer)
+          if (i == 0 && cs_uses_builtins && !cs_loaded_any) {
+             attr.number_of_values_read_by_coordinate_shader = 1;
+             cs_loaded_any = true;
+-         } else if (i == p_va_count - 1 && !cs_loaded_any) {
++         } else if (emitted_va_count == p_va_count - 1 && !cs_loaded_any) {
+             attr.number_of_values_read_by_coordinate_shader = 1;
+             cs_loaded_any = true;
+          }
+ 
++         if (i == 0 && vs_uses_builtins &&
++             !attr.number_of_values_read_by_vertex_shader) {
++            attr.number_of_values_read_by_vertex_shader = 1;
++            vs_loaded_any = true;
++         }
++
+          if (!vs_loaded_any) {
+             attr.number_of_values_read_by_vertex_shader = 1;
+             if (!attr.number_of_values_read_by_coordinate_shader) {
+@@ -3539,7 +3573,9 @@ v3dX(cmd_buffer_emit_index_buffer)(struct v3dv_cmd_buffer *cmd_buffer)
+    struct v3dv_buffer *ibuffer =
+       v3dv_buffer_from_handle(cmd_buffer->state.index_buffer.buffer);
+ 
+-   if (!ibuffer && !cmd_buffer->device->null_bo) {
++   if (!ibuffer &&
++       !cmd_buffer->device->vk.enabled_features.nullDescriptor &&
++       !cmd_buffer->device->vk.enabled_features.maintenance6) {
+       /* No index buffer was bound and null index buffers aren't enabled
+        * (neither nullDescriptor nor maintenance6)
+        */
+diff --git a/src/egl/drivers/dri2/egl_dri2_wl_buffers.cpp b/src/egl/drivers/dri2/egl_dri2_wl_buffers.cpp
+index 51c5f3c4bc50d80ce5449c3bc636a665aec53487..11539942c1a908a6629ae47775c7f4c1a810e593 100644
+--- a/src/egl/drivers/dri2/egl_dri2_wl_buffers.cpp
++++ b/src/egl/drivers/dri2/egl_dri2_wl_buffers.cpp
+@@ -308,6 +308,10 @@ create_image(struct dri2_egl_surface *surf, int visual, const struct dri2_wl_for
+    if (!can_choose || two_gpus(dpy) || (fit.count == 1 && fit.data[0] == DRM_FORMAT_MOD_INVALID))
+       fit.count = 0;
+ 
++   /* wl_drm has no modifiers. V3D takes a buffer without one as rows. */
++   if (!dpy->wl_dmabuf)
++      use |= __DRI_IMAGE_USE_LINEAR;
++
+    struct dri_image *const image =
+       dri_create_image(screen, surf->base.Width, surf->base.Height, visuals[visual].format,
+                        fit.count ? fit.data : nullptr, fit.count, two_gpus(dpy) ? 0 : use, nullptr);
+@@ -510,6 +514,7 @@ wl_buffer_of(struct dri2_egl_display *dpy, struct dri2_egl_surface *surf, struct
+    if (dri2_query_image(image, __DRI_IMAGE_ATTRIB_MODIFIER_UPPER, &high) &&
+        dri2_query_image(image, __DRI_IMAGE_ATTRIB_MODIFIER_LOWER, &low))
+       modifier = combine_u32_into_u64(high, low);
++   [[maybe_unused]] const bool v3d_tiled = modifier == DRM_FORMAT_MOD_BROADCOM_UIF;
+ 
+    /* If the compositor accepts what the driver chooses, then this. */
+    const bool named = takes(dpy->formats, visual, modifier);
+@@ -522,7 +527,12 @@ wl_buffer_of(struct dri2_egl_display *dpy, struct dri2_egl_surface *surf, struct
+    if (!dmabuf && dpy->wl_drm) {
+       /* This protocol has no modifiers. XXX: many drivers tell one even for an
+        * image that was allocated without, so we cannot see if it needs one.
++       * With V3D's tiling it does: the compositor would show something else.
+        */
++      if (v3d_tiled) {
++         _eglError(EGL_BAD_MATCH, "wayland: a tiled image, and the compositor has only wl_drm");
++         return nullptr;
++      }
+       if (!planes.open(image) || planes.count > 1)
+          return nullptr;
+       return wl_drm_create_prime_buffer(surf ? surf->wl_drm_wrapper : dpy->wl_drm, planes.fds[0], width, height,
+diff --git a/src/egl/drivers/dri2/wl_color.cpp b/src/egl/drivers/dri2/wl_color.cpp
+index 0f0fc47bdeb9b2f6786d1ca4a8f70cc992bef378..bf6af51614e776a0f7998ee2a7e06882a8eded1a 100644
+--- a/src/egl/drivers/dri2/wl_color.cpp
++++ b/src/egl/drivers/dri2/wl_color.cpp
+@@ -88,6 +88,7 @@ const wp_image_description_v1_listener desc_listener = {
+ 
+ struct dri2_wl_color {
+    wp_color_manager_v1 *manager = nullptr;
++   uint32_t version = 1;
+    std::vector<uint32_t> primaries, tfs;
+    bool parametric = false, mastering = false, extended = false, windows_scrgb = false;
+    bool done = false;
+@@ -165,19 +166,30 @@ const wp_color_manager_v1_listener manager_listener = {
+    .done = on_done,
+ };
+ 
+-/* The checks Mesa's Vulkan WSI makes so the compositor never sees metadata
+- * that the protocol rejects (luminance ordering). */
++/* Validate the quantized wire values. An invalid_luminance protocol error
++ * disconnects the client before image-description fallback can run. */
+ bool
+-metadata_legal(const _egl_color_target &t)
++metadata_legal(const dri2_wl_color &c, const Mapping &m, const _egl_color_target &t)
+ {
+-   const uint64_t min = t.has_luminance ? t.min_lum : 0;
+-   const uint32_t max = t.has_luminance ? t.max_lum : 0;
+-   if (t.has_cll && (uint64_t(t.max_cll) * 10000 < min || (max && t.max_cll > max)))
++   const bool explicit_range = c.mastering && t.has_luminance;
++   if (explicit_range && uint64_t(t.max_lum) * 10000 <= t.min_lum)
+       return false;
+-   if (t.has_fall && (uint64_t(t.max_fall) * 10000 < min || (max && t.max_fall > max) ||
+-                      (t.has_cll && t.max_fall > t.max_cll)))
++   if (t.has_cll && t.has_fall && t.max_fall > t.max_cll)
+       return false;
+-   return !max || uint64_t(max) * 10000 > min;
++   if (c.version >= 2)
++      return true;
++
++   /* Only version 1 requires CTA light levels in (min L, max L]. Without
++    * set_mastering_luminance the named TF determines the default range.
++    * Both default minima (0.005 and 0.2) exclude exactly zero whole nits. */
++   const uint32_t min = explicit_range ? t.min_lum : 0;
++   const uint32_t max = explicit_range ? t.max_lum :
++      m.tf == WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_ST2084_PQ ? 10000 :
++      m.tf == WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_HLG ? 1000 : 80;
++   auto in_range = [=](uint32_t level) {
++      return uint64_t(level) * 10000 > min && level <= max;
++   };
++   return (!t.has_cll || in_range(t.max_cll)) && (!t.has_fall || in_range(t.max_fall));
+ }
+ 
+ wp_image_description_v1 *
+@@ -222,6 +234,7 @@ dri2_wl_color_bind(wl_registry *registry, uint32_t name, const char *interface,
+       delete c;
+       return nullptr;
+    }
++   c->version = v;
+    wp_color_manager_v1_add_listener(c->manager, &manager_listener, c);
+    return c;
+ }
+@@ -295,8 +308,8 @@ dri2_wl_color_update(dri2_wl_color *c, dri2_wl_color_surface **state, const _egl
+    /* The applied target already suppresses unchanged swaps after fallback.
+     * A refusal of one description must not suppress a later target. */
+    bool with_metadata = t.has_primaries || t.has_luminance || t.has_cll || t.has_fall;
+-   if (with_metadata && !metadata_legal(t)) {
+-      mesa_log_once(MESA_LOG_WARN, "EGL HDR metadata out of order; not sent to the compositor");
++   if (with_metadata && !metadata_legal(*c, *m, t)) {
++      mesa_log_once(MESA_LOG_WARN, "EGL HDR metadata outside Wayland luminance limits");
+       with_metadata = false;
+    }
+    bool ok = false;
+diff --git a/src/egl/wayland/wayland-drm/wayland-drm.h b/src/egl/wayland/wayland-drm/wayland-drm.h
+index 6997e0d583513e0833ec44faa81bd497d8b06c13..3acc1ef625a0bfc230a7ca4328400f8b53880b12 100644
+--- a/src/egl/wayland/wayland-drm/wayland-drm.h
++++ b/src/egl/wayland/wayland-drm/wayland-drm.h
+@@ -44,16 +44,20 @@ struct wl_drm_buffer {
+ static inline struct wl_drm_buffer *
+ wayland_drm_buffer_get(struct wl_drm *drm, struct wl_resource *resource)
+ {
+-   if (resource == NULL)
++   if (resource == NULL || drm == NULL)
+       return NULL;
+ 
+    if (wl_resource_instance_of(resource, &wl_buffer_interface,
+                                &drm->buffer_interface))
+-      return wl_resource_get_user_data(resource);
++      return (struct wl_drm_buffer *)wl_resource_get_user_data(resource);
+    else
+       return NULL;
+ }
+ 
++#ifdef __cplusplus
++extern "C" {
++#endif
++
+ struct wl_drm *
+ wayland_drm_init(struct wl_display *display, char *device_name,
+                  const struct wayland_drm_callbacks *callbacks, void *user_data);
+@@ -61,4 +65,8 @@ wayland_drm_init(struct wl_display *display, char *device_name,
+ void
+ wayland_drm_uninit(struct wl_drm *drm);
+ 
++#ifdef __cplusplus
++}
++#endif
++
+ #endif
+diff --git a/src/gallium/drivers/v3d/v3d_blit.c b/src/gallium/drivers/v3d/v3d_blit.c
+index bf2905059dbf4a010611d134068e6cee2cc43030..3da0a9f4def5bd68e680a07f181c916ff94173bc 100644
+--- a/src/gallium/drivers/v3d/v3d_blit.c
++++ b/src/gallium/drivers/v3d/v3d_blit.c
+@@ -565,6 +565,11 @@ v3d_draw_level_pairs(struct pipe_context *pctx, struct pipe_resource *prsc,
+         }
+ 
+         util_blitter_custom_shader_end(v3d->blitter);
++        /* This restores nothing if nothing was bound, and the next draw would
++         * read the deleted sampler.
++         */
++        pctx->bind_sampler_states(pctx, MESA_SHADER_FRAGMENT, 0, 0, NULL);
++        pctx->set_sampler_views(pctx, MESA_SHADER_FRAGMENT, 0, 0, 1, NULL);
+         util_blitter_restore_textures(v3d->blitter);
+         pctx->delete_sampler_state(pctx, linear);
+         return level;
+@@ -1447,7 +1452,6 @@ static void
+ v3d_sand8_blit(struct pipe_context *pctx, struct pipe_blit_info *info)
+ {
+         struct v3d_context *v3d = v3d_context(pctx);
+-        struct v3d_device_info *devinfo = &v3d->screen->devinfo;
+         struct v3d_resource *src = v3d_resource(info->src.resource);
+         ASSERTED struct v3d_resource *dst = v3d_resource(info->dst.resource);
+ 
+@@ -1470,13 +1474,9 @@ v3d_sand8_blit(struct pipe_context *pctx, struct pipe_blit_info *info)
+         assert(info->src.box.width == info->dst.box.width);
+         assert(info->src.box.height == info->dst.box.height);
+ 
+-        /* V3D 7.x is able to detile SAND formats in hardware */
+-        if (v3d_X(devinfo, tfu_sand)(pctx, info->dst.resource, info->dst.level,
+-                                     info->src.resource, info->src.level)) {
+-                info->mask &= ~PIPE_MASK_RGBA;
+-                return;
+-        }
+-
++        /* The TFU of V3D 7.x converts SAND as well (tfu_sand()), but for 4K video
++         * it is slower than this draw.
++         */
+         MESA_TRACE_FUNC();
+ 
+         v3d_blitter_save(v3d, info->render_condition_enable ?
+@@ -1732,7 +1732,6 @@ static void
+ v3d_sand30_blit(struct pipe_context *pctx, struct pipe_blit_info *info)
+ {
+         struct v3d_context *v3d = v3d_context(pctx);
+-        struct v3d_device_info *devinfo = &v3d->screen->devinfo;
+         struct v3d_resource *src = v3d_resource(info->src.resource);
+         ASSERTED struct v3d_resource *dst = v3d_resource(info->dst.resource);
+ 
+@@ -1755,13 +1754,7 @@ v3d_sand30_blit(struct pipe_context *pctx, struct pipe_blit_info *info)
+         assert(info->src.box.width == info->dst.box.width);
+         assert(info->src.box.height == info->dst.box.height);
+ 
+-        /* V3D 7.x is able to detile SAND formats in hardware */
+-        if (v3d_X(devinfo, tfu_sand)(pctx, info->dst.resource, info->dst.level,
+-                                     info->src.resource, info->src.level)) {
+-                info->mask &= ~PIPE_MASK_RGBA;
+-                return;
+-        }
+-
++        /* Not by the TFU, see v3d_sand8_blit(). */
+         MESA_TRACE_FUNC();
+ 
+         v3d_blitter_save(v3d, info->render_condition_enable ?
+diff --git a/src/gallium/drivers/v3d/v3d_bufmgr.h b/src/gallium/drivers/v3d/v3d_bufmgr.h
+index d0d913b656cc1cccb061cd01cdf86c04bd9addce..ee8b2f966cc0238e0f8c080609aeced1a7de0f05 100644
+--- a/src/gallium/drivers/v3d/v3d_bufmgr.h
++++ b/src/gallium/drivers/v3d/v3d_bufmgr.h
+@@ -82,6 +82,10 @@ struct v3d_bo {
+         struct v3d_span {
+                 uint32_t start, end;
+         } gpu_span, cpu_span;
++        /** Writes by this screen while the BO is shared, see v3d_bo_written().
++         * Last, so that nothing else moves.
++         */
++        uint64_t shared_writes;
+ };
+ 
+ static inline struct v3d_span
+@@ -115,6 +119,18 @@ v3d_bo_whole(struct v3d_bo *bo)
+         return bo && bo->whole ? bo->whole : bo;
+ }
+ 
++/* A shared BO can have several resources, one for each import. The write
++ * counter of one says nothing about the others, so the BO counts too. A
++ * private BO is not counted: its resource may get another one.
++ */
++static inline void
++v3d_bo_written(struct v3d_bo *bo)
++{
++        bo = v3d_bo_whole(bo);
++        if (bo && !bo->private)
++                bo->shared_writes++;
++}
++
+ static inline struct v3d_bo *
+ v3d_bo_reference(struct v3d_bo *bo)
+ {
+diff --git a/src/gallium/drivers/v3d/v3d_context.h b/src/gallium/drivers/v3d/v3d_context.h
+index 6be2b8b7441fe74041bdff6642e4303b79b25b79..72bc3aa33a3ae536d331ae51d42d26ec45bc615c 100644
+--- a/src/gallium/drivers/v3d/v3d_context.h
++++ b/src/gallium/drivers/v3d/v3d_context.h
+@@ -1117,6 +1117,9 @@ struct v3d_context {
+         int foreign_fence_fd;
+         /** Handle of the syncobj that holds in_fence_fd for submission. */
+         uint32_t in_syncobj;
++        /** A dispatch took over in_fence_fd: the next drawing job has to bin
++         * after out_sync. */
++        bool bin_after_out_sync;
+ 
+         struct util_dynarray global_buffers;
+         unsigned command_base_vertex;
+@@ -1128,6 +1131,13 @@ struct v3d_context {
+         /** @} */
+         /* Nearest/clamp sampler for OpenCL image reads without a sampler. */
+         void *cl_default_sampler;
++        /* The linear texture that the application bound to an image unit, whose
++         * shaderimg[].si[].base.resource is then a tiled copy of it
++         * (v3d_copy_linear_images), and the stages that have one. The
++         * array is made for the first such texture.
++         */
++        struct pipe_resource *(*linear_image)[PIPE_MAX_SHADER_IMAGES];
++        uint32_t linear_image_stages;
+ };
+ 
+ struct v3d_rasterizer_state {
+diff --git a/src/gallium/drivers/v3d/v3d_job.c b/src/gallium/drivers/v3d/v3d_job.c
+index 54d0936dd08e222bc15f77f1f4934845fe60015a..a7326d5da9975fec3a79a59fc26b60f1c0bc92a3 100644
+--- a/src/gallium/drivers/v3d/v3d_job.c
++++ b/src/gallium/drivers/v3d/v3d_job.c
+@@ -876,6 +876,8 @@ v3d_job_submit(struct v3d_context *v3d, struct v3d_job *job)
+                 job->submit.in_sync_bcl = v3d->out_sync;
+         if (v3d_pending_meets(&v3d->render_writes, &job->bin_reads))
+                 job->submit.in_sync_bcl = v3d->out_sync;
++        if (v3d->bin_after_out_sync)
++                job->submit.in_sync_bcl = v3d->out_sync;
+ 
+         v3d_job_add_bo(job, job->tile_alloc);
+         job->submit.qma = job->tile_alloc->offset;
+@@ -890,6 +892,15 @@ v3d_job_submit(struct v3d_context *v3d, struct v3d_job *job)
+                 goto done;
+         }
+ 
++        /* The BOs that the shaders of this job may write through images or
++         * storage buffers.
++         */
++        for (uint32_t i = 0; job->storage_writes.count && i < job->bos.count; i++) {
++                if (v3d_pending_reads(&job->storage_writes,
++                                      &job->bos.handles[i], 1))
++                        v3d_bo_written(job->bos.bos[i]);
++        }
++
+         /* Update the sync object for the last rendering by our context. */
+         job->submit.out_sync = v3d->out_sync;
+         v3d->out_sync_mixed = true;
+@@ -943,8 +954,10 @@ v3d_job_submit(struct v3d_context *v3d, struct v3d_job *job)
+                          * it renders; a later job reading them in binning
+                          * waits for that.
+                          */
+-                        if (ordered)
++                        if (ordered) {
+                                 v3d->render_writes.count = 0;
++                                v3d->bin_after_out_sync = false;
++                        }
+                         v3d_pending_merge(&v3d->render_writes,
+                                           &job->storage_writes);
+                         submitted = true;
+diff --git a/src/gallium/drivers/v3d/v3d_resource.c b/src/gallium/drivers/v3d/v3d_resource.c
+index 79c7c49b1a1e43dc447b29e52b0ab9dbe5057aa7..81fa20d1cde8fdfb20798a187ec5b74fb948a503 100644
+--- a/src/gallium/drivers/v3d/v3d_resource.c
++++ b/src/gallium/drivers/v3d/v3d_resource.c
+@@ -473,6 +473,7 @@ v3d_map_usage_prep(struct pipe_context *pctx,
+ 
+         if (usage & PIPE_MAP_WRITE) {
+                 rsc->writes++;
++                v3d_bo_written(rsc->bo);
+                 rsc->invalidated = false;
+                 rsc->graphics_written = true;
+                 rsc->stencil_unused = false;
+@@ -1545,8 +1546,16 @@ v3d_update_shadow_texture(struct pipe_context *pctx,
+ 
+         assert(view->texture != pview->texture);
+ 
++        /* A draw is counted when its job is submitted, so a job that is still
++         * open has to go first. The copy would submit it anyway.
++         */
++        v3d_flush_jobs_writing_resource(v3d, &orig->base, V3D_FLUSH_DEFAULT,
++                                        false);
++        const uint64_t writes = orig->writes +
++                                v3d_bo_whole(orig->bo)->shared_writes;
++
+         if (v3d_shadow_is_current(orig->bo->private, shadow->writes,
+-                                  orig->writes, shadow->ext_epoch,
++                                  writes, shadow->ext_epoch,
+                                   &v3d->screen->ext_epoch))
+                 return;
+         shadow->ext_epoch = v3d_external_epoch_read(&v3d->screen->ext_epoch);
+@@ -1593,7 +1602,7 @@ v3d_update_shadow_texture(struct pipe_context *pctx,
+                 v3d_context(pctx)->noop_bypass--;
+         }
+ 
+-        shadow->writes = orig->writes;
++        shadow->writes = writes;
+ }
+ 
+ static void
+diff --git a/src/gallium/drivers/v3d/v3d_screen.c b/src/gallium/drivers/v3d/v3d_screen.c
+index 4646905d92a5d63d68ae08116929ca42c6c0a48c..9d17a996de51cf1cb53e38301b7a11ac0dc27a0b 100644
+--- a/src/gallium/drivers/v3d/v3d_screen.c
++++ b/src/gallium/drivers/v3d/v3d_screen.c
+@@ -531,11 +531,6 @@ v3d_init_screen_caps(struct v3d_screen *screen)
+         caps->fbfetch_coherent = true;
+         /* v3d_nir_lower_blend.c, with the coherent tile buffer reads above */
+         caps->blend_equation_advanced_nv = true;
+-        /* The TLB also returns the stored depth and stencil to the QPU
+-         * (TLB_TYPE_DEPTH / TLB_TYPE_STENCIL_ALPHA reads, as v3dv uses for
+-         * depth/stencil input attachments).
+-         */
+-        caps->fbfetch_zs = true;
+         /* ARB_shader_stencil_export: the stencil reference is a TLB write
+          * (TLB_TYPE_STENCIL_ALPHA) after Z; see emit_frag_end.
+          */
+diff --git a/src/gallium/drivers/v3d/v3dx_draw.c b/src/gallium/drivers/v3d/v3dx_draw.c
+index 454102c8ccd5ee189e010bae4164b94ec88f138e..93f335c2aeb3077e71e281728db92845f3658ced 100644
+--- a/src/gallium/drivers/v3d/v3dx_draw.c
++++ b/src/gallium/drivers/v3d/v3dx_draw.c
+@@ -1331,13 +1331,15 @@ v3d_emit_gl_shader_state(struct v3d_context *v3d,
+         }
+         job->tmu_dirty_rcl |= v3d->prog.fs->prog_data.fs->base.tmu_dirty_rcl;
+ 
+-        uint32_t num_elements_to_emit = 0;
++        /* An element without a buffer has a record as well: the shaders count
++         * the rows of every element.
++         */
++        uint32_t num_elements_to_emit = vtx->num_elements;
++        bool buffer_missing = false;
+         for (int i = 0; i < vtx->num_elements; i++) {
+                 struct pipe_vertex_element *elem = &vtx->pipe[i];
+-                struct pipe_vertex_buffer *vb =
+-                        &vertexbuf->vb[elem->vertex_buffer_index];
+-                if (vb->buffer.resource)
+-                        num_elements_to_emit++;
++                if (!vertexbuf->vb[elem->vertex_buffer_index].buffer.resource)
++                        buffer_missing = true;
+         }
+ 
+         uint32_t shader_state_record_length =
+@@ -1359,10 +1361,18 @@ v3d_emit_gl_shader_state(struct v3d_context *v3d,
+         /* See GFXH-930 workaround below */
+         uint32_t shader_rec_offset =
+                     v3d_cl_ensure_space(&job->indirect,
++                                    (buffer_missing ? 32 : 0) +
+                                     shader_state_record_length +
+                                     MAX2(num_elements_to_emit, 1) *
+                                     cl_packet_length(GL_SHADER_STATE_ATTRIBUTE_RECORD),
+                                     32);
++        const uint32_t zeros = shader_rec_offset;
++        if (buffer_missing) {
++                /* What those elements read: one zero for every vertex */
++                memset(cl_start(&job->indirect), 0, 32);
++                cl_advance(&job->indirect.next, 32);
++                shader_rec_offset += 32;
++        }
+ 
+         /* XXX perf: We should move most of the SHADER_STATE_RECORD setup to
+          * compile time, so that we mostly just have to OR the VS and FS
+@@ -1436,23 +1446,25 @@ v3d_emit_gl_shader_state(struct v3d_context *v3d,
+         const bool cs_uses_builtins = v3d->prog.cs->prog_data.vs->uses_iid ||
+                                       v3d->prog.cs->prog_data.vs->uses_biid ||
+                                       v3d->prog.cs->prog_data.vs->uses_vid;
++        bool vs_loaded_any = false;
++        const bool vs_uses_builtins = v3d->prog.vs->prog_data.vs->uses_iid ||
++                                      v3d->prog.vs->prog_data.vs->uses_biid ||
++                                      v3d->prog.vs->prog_data.vs->uses_vid;
+         for (int i = 0; i < vtx->num_elements; i++) {
+                 struct pipe_vertex_element *elem = &vtx->pipe[i];
+                 struct pipe_vertex_buffer *vb =
+                         &vertexbuf->vb[elem->vertex_buffer_index];
+                 struct v3d_resource *rsc = v3d_resource(vb->buffer.resource);
+ 
+-                if (!rsc)
+-                        continue;
+-
+                 enum { size = cl_packet_length(GL_SHADER_STATE_ATTRIBUTE_RECORD) };
+                 cl_emit_with_prepacked(records,
+                                        GL_SHADER_STATE_ATTRIBUTE_RECORD,
+                                        &vtx->attrs[i * size], attr) {
+-                        attr.stride = elem->src_stride;
+-                        attr.address = cl_read_address(rsc->bo,
+-                                                       vb->buffer_offset +
+-                                                       elem->src_offset);
++                        attr.stride = rsc ? elem->src_stride : 0;
++                        attr.address = rsc ?
++                                cl_read_address(rsc->bo, vb->buffer_offset +
++                                                         elem->src_offset) :
++                                cl_own_address(&job->indirect, zeros);
+                         attr.number_of_values_read_by_coordinate_shader =
+                                 v3d->prog.cs->prog_data.vs->vattr_sizes[i];
+                         attr.number_of_values_read_by_vertex_shader =
+@@ -1478,6 +1490,18 @@ v3d_emit_gl_shader_state(struct v3d_context *v3d,
+                                 attr.number_of_values_read_by_coordinate_shader = 1;
+                                 cs_loaded_any = true;
+                         }
++
++                        /* The same two for the VS, which may not read an
++                         * attribute that the application gives it.
++                         */
++                        if (v3d->prog.vs->prog_data.vs->vattr_sizes[i]) {
++                                vs_loaded_any = true;
++                        } else if ((i == 0 && vs_uses_builtins) ||
++                                   (i == vtx->num_elements - 1 &&
++                                    !vs_loaded_any)) {
++                                attr.number_of_values_read_by_vertex_shader = 1;
++                                vs_loaded_any = true;
++                        }
+                         attr.maximum_index = 0xffffff;
+                 }
+                 STATIC_ASSERT(sizeof(vtx->attrs) >= V3D_MAX_VS_INPUTS / 4 * size);
+@@ -1500,7 +1524,7 @@ v3d_emit_gl_shader_state(struct v3d_context *v3d,
+                         attr.number_of_values_read_by_vertex_shader = 1;
+                 }
+                 num_elements_to_emit = 1;
+-        } else if (plain && num_elements_to_emit == vtx->num_elements) {
++        } else if (plain && !buffer_missing) {
+                 v3d->last_record.job = job->serial;
+                 v3d->last_record.vcm_bin = vpm_cfg_bin.Vc;
+                 v3d->last_record.vcm = vpm_cfg.Vc;
+@@ -2915,6 +2939,8 @@ v3d_launch_grid(struct pipe_context *pctx, const struct pipe_grid_info *info)
+                         goto release_shared;
+                 } else {
+                         ++v3d->patches.accepted_grids;
++                        /* This orders later binning only through out_sync. */
++                        v3d->bin_after_out_sync |= v3d->in_fence_fd >= 0;
+                         v3d_sync_submitted(&v3d->compute_writes, &v3d->in_fence_fd,
+                                            false);
+                         if (v3d->active_perfmon)
+@@ -2939,6 +2965,7 @@ v3d_launch_grid(struct pipe_context *pctx, const struct pipe_grid_info *info)
+                 struct v3d_resource *rsc = v3d_resource(
+                         v3d->ssbo[MESA_SHADER_COMPUTE].sb[i].buffer);
+                 rsc->writes++;
++                v3d_bo_written(rsc->bo);
+                 if (rsc->bo)
+                         v3d_pending_write(&v3d->compute_writes, rsc->bo->handle);
+         }
+@@ -2948,6 +2975,7 @@ v3d_launch_grid(struct pipe_context *pctx, const struct pipe_grid_info *info)
+                 struct v3d_resource *rsc = v3d_resource(
+                         v3d->shaderimg[MESA_SHADER_COMPUTE].si[i].base.resource);
+                 rsc->writes++;
++                v3d_bo_written(rsc->bo);
+                 rsc->invalidated = false;
+                 if (rsc->bo)
+                         v3d_pending_write(&v3d->compute_writes, rsc->bo->handle);
+@@ -2958,6 +2986,7 @@ v3d_launch_grid(struct pipe_context *pctx, const struct pipe_grid_info *info)
+                 if (!rsc)
+                         continue;
+                 rsc->writes++;
++                v3d_bo_written(rsc->bo);
+                 if (rsc->bo)
+                         v3d_pending_write(&v3d->compute_writes, rsc->bo->handle);
+         }
+@@ -2966,6 +2995,7 @@ v3d_launch_grid(struct pipe_context *pctx, const struct pipe_grid_info *info)
+                 if (!rsc)
+                         continue;
+                 rsc->writes++;
++                v3d_bo_written(rsc->bo);
+                 if (rsc->bo)
+                         v3d_pending_write(&v3d->compute_writes, rsc->bo->handle);
+         }
+@@ -3309,6 +3339,13 @@ v3d_clear(struct pipe_context *pctx, unsigned buffers,
+         struct v3d_context *v3d = v3d_context(pctx);
+         if (v3d_blackhole(v3d))
+                 return;
++
++        /* Before there is a job: the check can submit and free the one that
++         * holds the query. The condition also holds for clears in the tile
++         * buffer.
++         */
++        if (!v3d_render_condition_check(v3d))
++                return;
+ #if V3D_VERSION == 71
+         if (!v3d->fb_window &&
+             (v3d->framebuffer.width > V3D_MAX_FRAMEBUFFER_SIZE(71) ||
+@@ -3338,7 +3375,7 @@ v3d_clear(struct pipe_context *pctx, unsigned buffers,
+ 
+         buffers &= ~v3d_tlb_clear(job, buffers, color, depth, stencil);
+ 
+-        if (!buffers || !v3d_render_condition_check(v3d))
++        if (!buffers)
+                 return;
+ 
+         v3d_draw_clear(v3d, job, buffers, color, depth, stencil);
+@@ -3494,6 +3531,57 @@ v3d_clear_depth_stencil_whole(struct pipe_context *pctx, struct pipe_surface *ps
+         v3d->dirty |= V3D_DIRTY_UNCOMPILED_FS;
+ }
+ 
++/* Copies between the linear images that the bound programs of these stages use
++ * and the tiled copies that their units have: into the copies before a draw or
++ * a dispatch, and back after it from those that may have been written. The TFU
++ * waits for the writers of its source, and its write is counted, so everyone
++ * who has the linear texture sees it.
++ */
++static void
++v3d_copy_linear_images(struct v3d_context *v3d, uint32_t stages, bool back)
++{
++        u_foreach_bit(s, v3d->linear_image_stages & stages) {
++                u_foreach_bit64(i, v3d_used_images(v3d, v3d_bound_shader(v3d, s), s)) {
++                        const struct pipe_image_view *v =
++                                &v3d->shaderimg[s].si[i].base;
++                        struct pipe_resource *linear = v3d->linear_image[s][i];
++                        const unsigned level = v->u.tex.level;
++
++                        if (!linear ||
++                            (back && !(v->access & PIPE_IMAGE_ACCESS_WRITE)))
++                                continue;
++
++                        struct pipe_resource *dst = back ? linear : v->resource;
++                        struct pipe_resource *src = back ? v->resource : linear;
++                        for (unsigned l = v->u.tex.first_layer;
++                             l <= v->u.tex.last_layer; l++) {
++                                if (!v3dX(tfu)(&v3d->base, dst, src, level, level,
++                                               level, l, l, false))
++                                        mesa_loge("v3d: linear image not copied");
++                        }
++                }
++        }
++}
++
++static void
++v3d_draw_vbo_images(struct pipe_context *pctx, const struct pipe_draw_info *info,
++                    unsigned drawid_offset,
++                    const struct pipe_draw_indirect_info *indirect,
++                    const struct pipe_draw_start_count_bias *draws,
++                    unsigned num_draws)
++{
++        struct v3d_context *v3d = v3d_context(pctx);
++        const uint32_t graphics = BITFIELD_MASK(MESA_SHADER_COMPUTE);
++
++        if (likely(!(v3d->linear_image_stages & graphics))) {
++                v3d_draw_vbo(pctx, info, drawid_offset, indirect, draws, num_draws);
++                return;
++        }
++        v3d_copy_linear_images(v3d, graphics, false);
++        v3d_draw_vbo(pctx, info, drawid_offset, indirect, draws, num_draws);
++        v3d_copy_linear_images(v3d, graphics, true);
++}
++
+ /* image2d_from_buffer copies around the launch (cl_tex2d_buf.cpp) */
+ static void
+ v3d_launch_grid_cl(struct pipe_context *pctx, const struct pipe_grid_info *info)
+@@ -3513,7 +3601,9 @@ v3d_launch_grid_cl(struct pipe_context *pctx, const struct pipe_grid_info *info)
+                         v3d_cl_sampler_from_buf_in(pctx, t->textures[i]->texture);
+         }
+ 
++        v3d_copy_linear_images(v3d, BITFIELD_BIT(MESA_SHADER_COMPUTE), false);
+         v3d_launch_grid_cl_units(pctx, info);
++        v3d_copy_linear_images(v3d, BITFIELD_BIT(MESA_SHADER_COMPUTE), true);
+ 
+         BITSET_FOREACH_SET(i, si->enabled_mask, PIPE_MAX_SHADER_IMAGES) {
+                 if (si->si[i].cl_alias)
+@@ -3525,7 +3615,7 @@ v3d_launch_grid_cl(struct pipe_context *pctx, const struct pipe_grid_info *info)
+ void
+ v3dX(draw_init)(struct pipe_context *pctx)
+ {
+-        pctx->draw_vbo = v3d_draw_vbo;
++        pctx->draw_vbo = v3d_draw_vbo_images;
+         pctx->draw_vbo_buffers = util_draw_vbo_buffers;
+         pctx->clear = v3d_clear;
+         pctx->clear_render_target = v3d_clear_render_target_whole;
+diff --git a/src/gallium/drivers/v3d/v3dx_rcl.c b/src/gallium/drivers/v3d/v3dx_rcl.c
+index 0e58c8e78b364354e52b0d09f04e771a1f79da4e..65bb66ab90063a5866e6782c9bb67d6d59da9fe5 100644
+--- a/src/gallium/drivers/v3d/v3dx_rcl.c
++++ b/src/gallium/drivers/v3d/v3dx_rcl.c
+@@ -177,6 +177,7 @@ store_general(struct v3d_job *job,
+         rsc->invalidated = false;
+         v3d_resource(psurf->texture)->invalidated = false;
+         rsc->writes++;
++        v3d_bo_written(rsc->bo);
+         rsc->graphics_written = true;
+         if (pipe_bit & ~PIPE_CLEAR_DEPTH &
+             ~(psurf == &job->zsbuf ? job->filled_zs : 0))
+diff --git a/src/gallium/drivers/v3d/v3dx_state.c b/src/gallium/drivers/v3d/v3dx_state.c
+index b8c6159604a16e8195df4ce6649c931d6a4867fe..7294fe8d234e1a26c5c5b0e59644ffd528a08dba 100644
+--- a/src/gallium/drivers/v3d/v3dx_state.c
++++ b/src/gallium/drivers/v3d/v3dx_state.c
+@@ -1662,6 +1662,76 @@ is_quadrant(struct pipe_resource *prsc)
+                v3d_resource(prsc)->quad_nx;
+ }
+ 
++/* The TMU has no layout for a linear image but 1D: it would read and write the
++ * buffer as if it were tiled, also behind its end. An image unit gets a tiled
++ * copy instead, the same one in all units of the context that have the same
++ * texture. NULL: this image cannot be bound.
++ */
++static struct pipe_resource *
++v3d_tiled_image(struct v3d_context *v3d, struct pipe_resource *prsc)
++{
++        struct pipe_resource *copy = NULL;
++
++        for (unsigned s = 0; v3d->linear_image && s < MESA_SHADER_STAGES; s++) {
++                unsigned i;
++                BITSET_FOREACH_SET(i, v3d->shaderimg[s].enabled_mask,
++                                   PIPE_MAX_SHADER_IMAGES) {
++                        if (v3d->linear_image[s][i] == prsc) {
++                                pipe_resource_reference(&copy,
++                                        v3d->shaderimg[s].si[i].base.resource);
++                                return copy;
++                        }
++                }
++        }
++
++        /* Nothing writes a SAND image. */
++        if (v3d_resource(prsc)->sand_col128_stride)
++                return NULL;
++
++        struct pipe_resource tmpl = {
++                .target = prsc->target,
++                .format = v3d_yuv_plane_format(prsc->format),
++                .width0 = prsc->width0,
++                .height0 = prsc->height0,
++                .depth0 = prsc->depth0,
++                .array_size = prsc->array_size,
++                .last_level = prsc->last_level,
++                .bind = PIPE_BIND_SAMPLER_VIEW | PIPE_BIND_SHADER_IMAGE,
++        };
++        copy = v3d->base.screen->resource_create(v3d->base.screen, &tmpl);
++        if (copy && (!v3d_resource(copy)->tiled ||
++                     v3d_resource(copy)->tmu_layer_zero_only))
++                pipe_resource_reference(&copy, NULL);
++        return copy;
++}
++
++/* Keeps the linear texture of an image unit, or NULL. False: no memory. */
++static bool
++v3d_set_linear_image(struct v3d_context *v3d, mesa_shader_stage s, unsigned i,
++                     struct pipe_resource *prsc)
++{
++        if (!v3d->linear_image) {
++                if (!prsc)
++                        return true;
++                v3d->linear_image = rzalloc_array_size(v3d,
++                                                       sizeof(v3d->linear_image[0]),
++                                                       MESA_SHADER_STAGES);
++                if (!v3d->linear_image)
++                        return false;
++        }
++        pipe_resource_reference(&v3d->linear_image[s][i], prsc);
++        return true;
++}
++
++static bool
++v3d_image_is_linear(const struct pipe_resource *prsc)
++{
++        return !v3d_resource((struct pipe_resource *)prsc)->tiled &&
++               prsc->target != PIPE_BUFFER &&
++               prsc->target != PIPE_TEXTURE_1D &&
++               prsc->target != PIPE_TEXTURE_1D_ARRAY;
++}
++
+ static void
+ v3d_set_shader_images(struct pipe_context *pctx,
+                       mesa_shader_stage shader,
+@@ -1681,6 +1751,8 @@ v3d_set_shader_images(struct pipe_context *pctx,
+                         struct v3d_image_view *iview = &so->si[n];
+                         quadrants |= is_quadrant(iview->base.resource) ||
+                                      is_quadrant(images[i].resource);
++                        struct pipe_image_view in = images[i];
++                        struct pipe_resource *copy = NULL;
+ 
+                         if (images[i].resource &&
+                             (images[i].access & PIPE_IMAGE_ACCESS_TEX2D_FROM_BUFFER)) {
+@@ -1688,6 +1760,7 @@ v3d_set_shader_images(struct pipe_context *pctx,
+                                 struct pipe_resource *alias =
+                                         v3d_cl_image_view_from_buf(pctx, &images[i], &tmp);
+                                 changed = true;
++                                v3d_set_linear_image(v3d, shader, n, NULL);
+                                 pipe_resource_reference(&iview->cl_alias, alias);
+                                 pipe_resource_reference(&alias, NULL);
+                                 if (iview->cl_alias) {
+@@ -1706,7 +1779,13 @@ v3d_set_shader_images(struct pipe_context *pctx,
+ 
+                         if (images[i].resource) {
+                                 struct v3d_resource *r = v3d_resource(images[i].resource);
+-                                if (r->tmu_layer_zero_only &&
++                                const bool linear = v3d_image_is_linear(images[i].resource);
++                                if (linear)
++                                        in.resource = copy = v3d_tiled_image(v3d, images[i].resource);
++                                if (!v3d_set_linear_image(v3d, shader, n,
++                                                          copy ? images[i].resource : NULL))
++                                        pipe_resource_reference(&copy, NULL);
++                                if (linear ? !copy : r->tmu_layer_zero_only &&
+                                     !v3d_layer_zero_image(r, &images[i])) {
+                                         /* Drop any stale binding as for an unbound unit. */
+                                         BITSET_CLEAR(so->enabled_mask, n);
+@@ -1715,17 +1794,22 @@ v3d_set_shader_images(struct pipe_context *pctx,
+                                         changed = true;
+                                         continue;
+                                 }
++                        } else {
++                                v3d_set_linear_image(v3d, shader, n, NULL);
+                         }
+-                        if ((iview->tex_state || !images[i].resource) &&
+-                            (iview->base.resource == images[i].resource) &&
+-                            (iview->base.format == images[i].format) &&
+-                            (iview->base.access == images[i].access) &&
+-                            !memcmp(&iview->base.u, &images[i].u,
+-                                    sizeof(iview->base.u)))
++                        if ((iview->tex_state || !in.resource) &&
++                            (iview->base.resource == in.resource) &&
++                            (iview->base.format == in.format) &&
++                            (iview->base.access == in.access) &&
++                            !memcmp(&iview->base.u, &in.u,
++                                    sizeof(iview->base.u))) {
++                                pipe_resource_reference(&copy, NULL);
+                                 continue;
++                        }
+ 
+                         changed = true;
+-                        util_copy_image_view(&iview->base, &images[i]);
++                        util_copy_image_view(&iview->base, &in);
++                        pipe_resource_reference(&copy, NULL);
+ 
+                         if (iview->base.resource) {
+                                 BITSET_SET(so->enabled_mask, n);
+@@ -1747,11 +1831,19 @@ v3d_set_shader_images(struct pipe_context *pctx,
+                         pipe_resource_reference(&iview->base.resource, NULL);
+                         pipe_resource_reference(&iview->tex_state, NULL);
+                         pipe_resource_reference(&iview->cl_alias, NULL);
++                        v3d_set_linear_image(v3d, shader, n, NULL);
+                 }
+ 
+                 BITSET_CLEAR_COUNT(so->enabled_mask, start, count);
+         }
+ 
++        v3d->linear_image_stages &= ~BITFIELD_BIT(shader);
++        unsigned bound;
++        BITSET_FOREACH_SET(bound, so->enabled_mask, PIPE_MAX_SHADER_IMAGES) {
++                if (v3d->linear_image && v3d->linear_image[shader][bound])
++                        v3d->linear_image_stages |= BITFIELD_BIT(shader);
++        }
++
+         note_storage_stage(v3d, shader);
+         v3d->dirty |= V3D_DIRTY_SHADER_IMAGE;
+         /* Image formats can change the program. A compute binding must
+diff --git a/src/gallium/drivers/v3d/v3dx_tfu.c b/src/gallium/drivers/v3d/v3dx_tfu.c
+index 64363e4587c1977b6c9eb848e6fd3c7796c9c917..4ced89e4e3bb753167b7d81138f950dd9c98e68f 100644
+--- a/src/gallium/drivers/v3d/v3dx_tfu.c
++++ b/src/gallium/drivers/v3d/v3dx_tfu.c
+@@ -55,6 +55,7 @@ submit_tfu(struct v3d_context *v3d, struct drm_v3d_submit_tfu *tfu,
+ {
+         assert(tfu->bo_handles[0] == dst->handle);
+         dst->gpu_written = true;
++        v3d_bo_written(dst);
+         wait_for_foreign(v3d, tfu);
+         return v3d_ioctl(v3d->fd, DRM_IOCTL_V3D_SUBMIT_TFU, tfu);
+ }

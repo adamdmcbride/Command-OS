@@ -17,6 +17,12 @@ The default path compiles Mesa 26.3.2 from source. No personal disk image, SSH c
 
 For the custom builds, select [`pi5-command` or `intel-command`](builder/clean/BOARD.md). These compile the Command Linux kernel, matching modules and Mesa 27 development drivers from the public source series. The Pi image pairs r28 with V3D and V3DV. The Intel image pairs HSW14 with Joint V for both Steam client architectures.
 
+## Drivers for the Raspberry Pi 5
+
+We are working on faster and more complete Vulkan, OpenGL and OpenCL drivers for the Raspberry Pi 5. They are Mesa's drivers with our changes and those of many others. They are unofficial and not conformance tested.
+
+**[Download](https://github.com/adamdmcbride/Command-OS/releases/tag/pi5-drivers-1.0)** · [Read this first](components/mesa/pi5/release/README.md) · [Vulkan](components/mesa/pi5/release/vulkan) · [OpenGL](components/mesa/pi5/release/opengl) · [OpenCL](components/mesa/pi5/release/opencl) · [Whose work is in here](LICENSES.md) · [Share something with us](CONTRIBUTING.md)
+
 ## Explore the source
 
 See [Rebuild Command driver sources](builder/drivers/README.md) for the separate Pi and Intel Mesa development trees.

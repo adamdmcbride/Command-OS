@@ -1,0 +1,292 @@
+From: Command OS contributors <noreply@localhost>
+Subject: build files and all other parts
+
+Part of the driver for the Raspberry Pi 5. The patches of this folder belong together:
+one part alone need not build.
+---
+diff --git a/docs/envvars.rst b/docs/envvars.rst
+index b2a5b1c2fbca27223be1b8b2477bb058ec3c0dfd..95abd6bce7baee994d2896b9edac8978bcad453b 100644
+--- a/docs/envvars.rst
++++ b/docs/envvars.rst
+@@ -391,7 +391,7 @@ Core Mesa environment variables
+ 
+    overrides the WSI present mode clients specify in
+    ``VkSwapchainCreateInfoKHR::presentMode``. Values can be ``fifo``,
+-   ``relaxed``, ``mailbox`` or ``immediate``.
++   ``relaxed``, ``mailbox``, ``latest_ready`` or ``immediate``.
+ 
+ .. envvar:: MESA_VK_WSI_HEADLESS_SWAPCHAIN
+ 
+diff --git a/include/GL/mesa_glinterop.h b/include/GL/mesa_glinterop.h
+index 89c42c0e1801c24d6e0e899544c2fa980c2ebd32..cbb08f666f56780a3bb15f21fedce17bc671d03e 100644
+--- a/include/GL/mesa_glinterop.h
++++ b/include/GL/mesa_glinterop.h
+@@ -312,9 +312,34 @@ struct mesa_glinterop_flush_out {
+ 
+    /* fence_fd to use in CL, caller set it to non-NULL to be filled */
+    int *fence_fd;
++
++   /* Version 2: a GL sync object of the context's share group (OpenCL
++    * cl_khr_gl_event). When non-NULL, fence_fd returns a native fence that
++    * signals with this sync object (-1 if it has already signalled) and no
++    * objects are flushed. Callers using it pass count 0; with count 0 the
++    * out pointer is always this struct.
++    */
++   GLsync export_sync;
+ };
+ 
+ 
++/**
++ * Output of MesaGLInteropEGLExportImage: a single-plane EGLImage as a dma-buf
++ * (OpenCL cl_khr_egl_image).
++ */
++struct mesa_glinterop_image_out {
++   /* The caller sets the version it supports; the callee may lower it. */
++   uint32_t version;  /* 1 */
++   uint32_t width;
++   uint32_t height;
++   uint32_t fourcc;   /* DRM_FORMAT_* */
++   uint64_t modifier; /* DRM_FORMAT_MOD_* */
++   int fd;            /* dma-buf of plane 0, owned by the caller */
++   uint32_t stride;
++   uint32_t offset;
++   uint32_t num_planes;
++};
++
+ /**
+  * Query device information.
+  *
+@@ -408,6 +433,16 @@ MesaGLInteropEGLFlushObjects(EGLDisplay dpy, EGLContext context,
+                              unsigned count, struct mesa_glinterop_export_in *resources,
+                              struct mesa_glinterop_flush_out *out);
+ 
++/**
++ * Export an EGLImage of dpy as a dma-buf with its size and layout.
++ *
++ * \return MESA_GLINTEROP_SUCCESS, MESA_GLINTEROP_INVALID_DISPLAY,
++ *         MESA_GLINTEROP_INVALID_OBJECT or MESA_GLINTEROP_UNSUPPORTED
++ */
++int
++MesaGLInteropEGLExportImage(EGLDisplay dpy, void *image,
++                            struct mesa_glinterop_image_out *out);
++
+ /**
+ * Same as MesaGLInteropGLXFlushObjects except that it accepts
+ * HDC and HGLRC.
+@@ -442,6 +477,8 @@ typedef int (*PFNMESAGLINTEROPEGLFLUSHOBJECTSPROC)(EGLDisplay dpy, EGLContext co
+ typedef int (*PFNWGLMESAGLINTEROPFLUSHOBJECTSPROC)(HDC dpy, HGLRC context,
+                                                    unsigned count, struct mesa_glinterop_export_in *resources,
+                                                    struct mesa_glinterop_flush_out *out);
++typedef int (*PFNMESAGLINTEROPEGLEXPORTIMAGEPROC)(EGLDisplay dpy, void *image,
++                                                  struct mesa_glinterop_image_out *out);
+ 
+ #ifdef __cplusplus
+ }
+diff --git a/include/drm-uapi/v3d_drm.h b/include/drm-uapi/v3d_drm.h
+index 2750a6fbb6b8bec8d515dd7971f4fe4225ef3b8f..2c66d93a40754f242a6e8e9f2dff379026fd7c83 100644
+--- a/include/drm-uapi/v3d_drm.h
++++ b/include/drm-uapi/v3d_drm.h
+@@ -791,6 +791,27 @@ struct drm_v3d_perfmon_set_global {
+ 	__u32 id;
+ };
+ 
++/* Command-private get_param value (outside the enum so that it cannot collide with
++ * parameters upstream adds next): bit N is set if this file may submit at priority N.
++ */
++#define DRM_V3D_PARAM_PRIORITY_MASK 0x1000
++
++#define DRM_V3D_PRIORITY_LOW    0
++#define DRM_V3D_PRIORITY_NORMAL 1
++#define DRM_V3D_PRIORITY_HIGH   2
++
++/* Command-private submit flag bits (top bits, clear of the flags upstream adds from the
++ * bottom), accepted by the CL, TFU, CSD and CPU submit ioctls. They choose the GPU
++ * scheduling priority of the jobs of this submission: their jobs are picked ahead of
++ * (HIGH) or behind (LOW) waiting NORMAL jobs; running jobs are not preempted. Each
++ * priority has its own scheduler entities per file, so a context's priority does not
++ * affect other contexts that share the file. HIGH needs CAP_SYS_NICE or DRM master.
++ */
++#define DRM_V3D_SUBMIT_PRIORITY_SHIFT 30
++#define DRM_V3D_SUBMIT_PRIORITY_MASK  (3u << DRM_V3D_SUBMIT_PRIORITY_SHIFT)
++#define DRM_V3D_SUBMIT_PRIORITY_LOW   (1u << DRM_V3D_SUBMIT_PRIORITY_SHIFT)
++#define DRM_V3D_SUBMIT_PRIORITY_HIGH  (2u << DRM_V3D_SUBMIT_PRIORITY_SHIFT)
++
+ #if defined(__cplusplus)
+ }
+ #endif
+diff --git a/meson.build b/meson.build
+index 7b656caccd8ba686452b942a0e910a7c048e1c6d..2fee91ef1732dd29f9d9398aff0683e07a6dea8c 100644
+--- a/meson.build
++++ b/meson.build
+@@ -754,7 +754,7 @@ if with_gallium_d3d12 and not _with_gallium_d3d12_video.disabled()
+   pre_args += '-DHAVE_GALLIUM_D3D12_VIDEO'
+ endif
+ 
+-with_bvh = with_amd_vk or with_intel_vk or with_swrast_vk or with_freedreno_vk
++with_bvh = with_amd_vk or with_intel_vk or with_swrast_vk or with_freedreno_vk or with_broadcom_vk
+ _glslang_preamble_version = '12.2'
+ 
+ # GLSL has interesting version output and Meson doesn't parse it correctly as of
+@@ -762,7 +762,7 @@ _glslang_preamble_version = '12.2'
+ prog_glslang = find_program(
+   'glslangValidator',
+   native : true,
+-  required : with_vulkan_overlay_layer or with_aco_tests or with_bvh
++  required : with_vulkan_overlay_layer or with_aco_tests or with_bvh or with_broadcom_vk
+ )
+ 
+ if prog_glslang.found()
+@@ -951,6 +951,15 @@ if with_gallium_rusticl
+   endif
+ endif
+ 
++with_gallium_opencl = get_option('gallium-opencl')
++with_gallium_opencl_spirv = get_option('gallium-opencl-spirv')
++if with_gallium_opencl_spirv and not with_gallium_v3d
++  error('The OpenCL library for SPIR-V alone is only made for V3D.')
++endif
++if with_gallium_opencl and not with_gallium
++  error('The OpenCL front end requires at least one gallium driver.')
++endif
++
+ with_virtgpu_kumquat = get_option('virtgpu_kumquat') and with_gfxstream_vk
+ 
+ with_any_rust = [
+@@ -1049,7 +1058,7 @@ with_driver_using_cl = [
+   with_gallium_iris, with_gallium_crocus, with_intel_vk, with_intel_hasvk,
+   with_gallium_asahi, with_asahi_vk, with_tools.contains('asahi'),
+   with_gallium_panfrost, with_panfrost_vk,
+-  with_gallium_rusticl,
++  with_gallium_rusticl, with_gallium_opencl,
+   with_nouveau_vk, with_imagination_vk,
+   with_kosmickrisp_vk,
+ ].contains(true)
+@@ -1057,8 +1066,8 @@ with_driver_using_cl = [
+ if get_option('mesa-clc') == 'system'
+   prog_mesa_clc = find_program('mesa_clc', native : true)
+   prog_vtn_bindgen2 = find_program('vtn_bindgen2', native : true)
+-  # Even with mesa-clc already built, rusticl still needs clc.
+-  with_clc = with_gallium_rusticl
++  # Even with mesa-clc already built, the OpenCL front ends still need clc.
++  with_clc = with_gallium_rusticl or with_gallium_opencl
+ else
+   with_clc = get_option('mesa-clc') != 'auto' or \
+              with_microsoft_clc or \
+@@ -1074,7 +1083,7 @@ with_poly = [
+ ].contains(true)
+ 
+ dep_clc = null_dep
+-if with_gallium_rusticl or with_microsoft_clc
++if with_gallium_rusticl or with_gallium_opencl or with_microsoft_clc
+   dep_clc = dependency('mesa-libclc', required : false,
+     not_found_message :
+     'mesa-libclc not found. Build will fall back to upstream libclc, however ' +
+@@ -1088,6 +1097,7 @@ with_gfx_compute = [
+   with_any_opengl,
+   with_any_vk,
+   with_clc,
++  with_gallium_opencl_spirv,
+   with_gallium_va and with_video_encode,
+   with_gallium_mediafoundation and with_video_encode,
+ ].contains(true)
+@@ -2855,6 +2865,9 @@ if with_gallium
+   if with_gallium_rusticl
+     gallium_frontends += 'rusticl'
+   endif
++  if with_gallium_opencl
++    gallium_frontends += 'opencl'
++  endif
+   gallium_summary += {'Frontends': gallium_frontends}
+   gallium_summary += {'HUD lm-sensors': dep_lmsensors.found()}
+   gallium_summary += {'GFX/Compute': with_gfx_compute}
+diff --git a/meson.options b/meson.options
+index f3b9e887c45e1bb347b4d0a694ecc9ea6959ef34..84cf0bc0d21b9e88d099b51bcb6ea032f5eef451 100644
+--- a/meson.options
++++ b/meson.options
+@@ -140,11 +140,25 @@ option(
+   'gallium-rusticl-enable-drivers',
+   type : 'array',
+   value : ['auto'],
+-  choices : ['auto', 'asahi', 'freedreno', 'panfrost', 'radeonsi'],
++  choices : ['auto', 'asahi', 'freedreno', 'panfrost', 'radeonsi', 'v3d'],
+   description : 'List of gallium drivers for which rusticl will be enabled ' +
+                 'by default',
+ )
+ 
++option(
++  'gallium-opencl',
++  type : 'boolean',
++  value : false,
++  description : 'build the gallium OpenCL frontend in C++.',
++)
++
++option(
++  'gallium-opencl-spirv',
++  type : 'boolean',
++  value : false,
++  description : 'add the target libGalliumOpenCLgpu.so: the same frontend without clc and LLVM, for tests. It takes SPIR-V only and is not installed.',
++)
++
+ option(
+   'gallium-wgl-dll-name',
+   type : 'string',
+diff --git a/src/drm-shim/drm_shim.c b/src/drm-shim/drm_shim.c
+index a4b2c2a8f2a0e9d5effd8b16b3ff101bde9df2af..efca8dcf5382c3a411bc9e0fa29507e225f1abd8 100644
+--- a/src/drm-shim/drm_shim.c
++++ b/src/drm-shim/drm_shim.c
+@@ -850,6 +850,19 @@ dup(int fd)
+    return ret;
+ }
+ 
++/* Honour MAP_FIXED (VK_EXT_map_memory_placed) by moving the BO mapping to
++ * the requested address.
++ */
++static void *
++drm_shim_mmap_at(struct shim_fd *shim_fd, void *addr, size_t length, int prot,
++                 int flags, int fd, off64_t offset)
++{
++   void *p = drm_shim_mmap(shim_fd, length, prot, flags & ~MAP_FIXED, fd, offset);
++   if (p == MAP_FAILED || !(flags & MAP_FIXED) || p == addr)
++      return p;
++   return mremap(p, length, length, MREMAP_MAYMOVE | MREMAP_FIXED, addr);
++}
++
+ PUBLIC void *
+ mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offset)
+ {
+@@ -857,7 +870,7 @@ mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offset)
+ 
+    struct shim_fd *shim_fd = drm_shim_fd_lookup(fd);
+    if (shim_fd)
+-      return drm_shim_mmap(shim_fd, length, prot, flags, fd, offset);
++      return drm_shim_mmap_at(shim_fd, addr, length, prot, flags, fd, offset);
+ 
+    return real_mmap(addr, length, prot, flags, fd, offset);
+ }
+@@ -869,7 +882,7 @@ mmap64(void* addr, size_t length, int prot, int flags, int fd, off64_t offset)
+ 
+    struct shim_fd *shim_fd = drm_shim_fd_lookup(fd);
+    if (shim_fd)
+-      return drm_shim_mmap(shim_fd, length, prot, flags, fd, offset);
++      return drm_shim_mmap_at(shim_fd, addr, length, prot, flags, fd, offset);
+ 
+    return real_mmap64(addr, length, prot, flags, fd, offset);
+ }
+diff --git a/src/gallium/meson.build b/src/gallium/meson.build
+index 0a89af7eb29e0bbb88b23738482f8649ea8aad14..de4cd4c87c83d692d397782e954654c3d23e9320 100644
+--- a/src/gallium/meson.build
++++ b/src/gallium/meson.build
+@@ -226,6 +226,13 @@ if with_gallium_rusticl
+   subdir('frontends/rusticl')
+   subdir('targets/rusticl')
+ endif
++if with_gallium_opencl
++  subdir('frontends/opencl')
++  subdir('targets/opencl')
++endif
++if with_gallium_opencl_spirv
++  subdir('targets/opencl-gpu')
++endif
+ if with_gallium_va
+   subdir('frontends/va')
+   if not with_dri
